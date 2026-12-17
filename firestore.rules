@@ -1,0 +1,787 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: default deny all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Reusable Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isDeveloperAdmin() {
+      return isSignedIn() &&
+             'email' in request.auth.token &&
+             request.auth.token.email is string &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email.lower() == 'saoblood77@gmail.com';
+    }
+
+    function isBanned(uid) {
+      return exists(/databases/$(database)/documents/user_bans/$(uid)) &&
+             get(/databases/$(database)/documents/user_bans/$(uid)).data.banned == true;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidHexColor(hex) {
+      return hex is string && hex.size() >= 4 && hex.size() <= 9 && hex.matches('^#[0-9a-fA-F]{6,8}$');
+    }
+
+    function isValidModularFrame(frame) {
+      return frame is map &&
+             frame.keys().hasAll([
+               'shape', 'strokeStyle', 'primaryColorHex', 'secondaryColorHex',
+               'tertiaryColorHex', 'strokeWidthDp', 'glowRadiusDp', 'doubleRing',
+               'ornament', 'speedMultiplier'
+             ]) &&
+             frame.keys().hasOnly([
+               'shape', 'strokeStyle', 'primaryColorHex', 'secondaryColorHex',
+               'tertiaryColorHex', 'strokeWidthDp', 'glowRadiusDp', 'doubleRing',
+               'ornament', 'speedMultiplier'
+             ]) &&
+             frame.shape in ['CIRCLE', 'SQUIRCLE', 'HEXAGON', 'OCTAGON'] &&
+             frame.strokeStyle in ['SOLID', 'ROTATING_GRADIENT', 'NEON_PULSE', 'DOUBLE_PRISM'] &&
+             isValidHexColor(frame.primaryColorHex) &&
+             isValidHexColor(frame.secondaryColorHex) &&
+             isValidHexColor(frame.tertiaryColorHex) &&
+             frame.strokeWidthDp is number && frame.strokeWidthDp >= 1.5 && frame.strokeWidthDp <= 8.0 &&
+             frame.glowRadiusDp is number && frame.glowRadiusDp >= 0.0 && frame.glowRadiusDp <= 24.0 &&
+             frame.doubleRing is bool &&
+             frame.ornament in ['NONE', 'CARDINAL_DOTS', 'CORNER_SPARKS', 'ORBIT_GEMS', 'CYBER_BRACKETS'] &&
+             frame.speedMultiplier is number && frame.speedMultiplier >= 0.25 && frame.speedMultiplier <= 3.0;
+    }
+
+    function isValidModularEffect(effect) {
+      return effect is map &&
+             effect.keys().hasAll([
+               'effectType', 'accentColorHex', 'secondaryColorHex',
+               'speedMultiplier', 'intensity'
+             ]) &&
+             effect.keys().hasOnly([
+               'effectType', 'accentColorHex', 'secondaryColorHex',
+               'speedMultiplier', 'intensity'
+             ]) &&
+             effect.effectType in ['NONE', 'ORBIT_HALO', 'PULSE_AURA', 'CYBER_SCAN', 'RISING_PARTICLES', 'PRISM_WAVE'] &&
+             isValidHexColor(effect.accentColorHex) &&
+             isValidHexColor(effect.secondaryColorHex) &&
+             effect.speedMultiplier is number && effect.speedMultiplier >= 0.25 && effect.speedMultiplier <= 3.0 &&
+             effect.intensity is number && effect.intensity >= 0.1 && effect.intensity <= 1.0;
+    }
+
+    // Validation Helper: UserProfile
+    function isValidUserProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 80)) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             data.themePresetId is string && data.themePresetId.size() >= 1 && data.themePresetId.size() <= 40 &&
+             data.preferredAudio in ['SUB', 'DUB'] &&
+             data.preferredServer is string && data.preferredServer.size() >= 1 && data.preferredServer.size() <= 40 &&
+             data.seekSeconds is int && data.seekSeconds >= 5 && data.seekSeconds <= 60 &&
+             data.autoPlayNext is bool &&
+             data.compactGrid is bool &&
+             data.dailyGoalMinutes is int && data.dailyGoalMinutes >= 15 && data.dailyGoalMinutes <= 360 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: SavedAnimeRecord
+    function isValidSavedAnime(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 160 &&
+             data.animeId is string && data.animeId.size() <= 64 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+             data.synopsis is string && data.synopsis.size() <= 4000 &&
+             data.categoryId is int && data.categoryId >= 0 && data.categoryId <= 20 &&
+             data.categoryName is string && data.categoryName.size() <= 60 &&
+             data.posterUrl is string && data.posterUrl.size() <= 600 &&
+             (!('score' in data) || (data.score is number && data.score >= 0 && data.score <= 10)) &&
+             data.episodesCount is int && data.episodesCount >= 0 && data.episodesCount <= 10000 &&
+             data.watchStatus in ['WATCHING', 'PLAN_TO_WATCH', 'COMPLETED'] &&
+             data.lastWatchedEpisode is int && data.lastWatchedEpisode >= 0 && data.lastWatchedEpisode <= 10000 &&
+             data.addedAtMs is int && data.addedAtMs >= 0 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: WatchHistoryRecord
+    function isValidWatchHistory(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.entryKey is string && data.entryKey.size() >= 1 && data.entryKey.size() <= 180 &&
+             data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 160 &&
+             data.animeTitle is string && data.animeTitle.size() >= 1 && data.animeTitle.size() <= 240 &&
+             data.posterUrl is string && data.posterUrl.size() <= 600 &&
+             data.categoryId is int && data.categoryId >= 0 && data.categoryId <= 20 &&
+             data.episodeNumber is int && data.episodeNumber >= 0 && data.episodeNumber <= 10000 &&
+             data.positionMs is int && data.positionMs >= 0 &&
+             data.durationMs is int && data.durationMs >= 0 &&
+             data.watchedAtMs is int && data.watchedAtMs >= 0 &&
+             data.completed is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: PlaybackSessionRecord
+    function isValidPlaybackSession(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.sessionKey is string && data.sessionKey.size() >= 1 && data.sessionKey.size() <= 128 &&
+             data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 160 &&
+             data.animeTitle is string && data.animeTitle.size() >= 1 && data.animeTitle.size() <= 240 &&
+             data.posterUrl is string && data.posterUrl.size() <= 600 &&
+             data.categoryId is int && data.categoryId >= 0 && data.categoryId <= 20 &&
+             data.episodeNumber is int && data.episodeNumber >= 0 && data.episodeNumber <= 10000 &&
+             data.startedAtMs is int && data.startedAtMs >= 0 &&
+             data.endedAtMs is int && data.endedAtMs >= data.startedAtMs &&
+             data.watchedDurationMs is int && data.watchedDurationMs > 0 && data.watchedDurationMs <= 86400000 &&
+             data.playbackSpeed is number && data.playbackSpeed >= 0.25 && data.playbackSpeed <= 4.0 &&
+             data.dayKey is int && data.dayKey >= 19700101 && data.dayKey <= 29991231 &&
+             data.hourOfDay is int && data.hourOfDay >= 0 && data.hourOfDay <= 23 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: PublicUserProfile
+    function isValidPublicProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.username is string && data.username.size() >= 1 && data.username.size() <= 40 &&
+             data.bio is string && data.bio.size() <= 240 &&
+             (!('currentStatus' in data) || (data.currentStatus is string && data.currentStatus.size() <= 100)) &&
+             data.avatarType in ['PRESET', 'DATA_URI', 'HTTPS_URL'] &&
+             data.avatarValue is string && data.avatarValue.size() <= 200000 &&
+             data.bannerType in ['PRESET', 'DATA_URI', 'HTTPS_URL'] &&
+             data.bannerValue is string && data.bannerValue.size() <= 250000 &&
+             (!('bannerAlignX' in data) || (data.bannerAlignX is number && data.bannerAlignX >= -1.0 && data.bannerAlignX <= 1.0)) &&
+             (!('bannerAlignY' in data) || (data.bannerAlignY is number && data.bannerAlignY >= -1.0 && data.bannerAlignY <= 1.0)) &&
+             (!('frameScale' in data) || (data.frameScale is number && data.frameScale >= 0.85 && data.frameScale <= 1.15)) &&
+             data.showPublicLibrary is bool &&
+             data.visibleStatuses is list && data.visibleStatuses.size() <= 3 &&
+             (data.visibleStatuses.size() == 0 || data.visibleStatuses[0] is string) &&
+             data.badges is list && data.badges.size() <= 4 &&
+             (data.badges.size() == 0 || data.badges[0] is string) &&
+             (!('pinnedFavorites' in data) || (data.pinnedFavorites is list && data.pinnedFavorites.size() <= 5)) &&
+             (!('genreStats' in data) || (data.genreStats is list && data.genreStats.size() <= 6)) &&
+             (!('recentActivityTitle' in data) || (data.recentActivityTitle is string && data.recentActivityTitle.size() <= 240)) &&
+             (!('recentActivityDetail' in data) || (data.recentActivityDetail is string && data.recentActivityDetail.size() <= 160)) &&
+             (!('totalWatchMinutes' in data) || (data.totalWatchMinutes is int && data.totalWatchMinutes >= 0 && data.totalWatchMinutes <= 10000000)) &&
+             isValidModularFrame(data.activeFrame) &&
+             isValidModularEffect(data.activeEffect) &&
+             data.savedCount is int && data.savedCount >= 0 && data.savedCount <= 10000 &&
+             data.watchingCount is int && data.watchingCount >= 0 && data.watchingCount <= 10000 &&
+             data.completedCount is int && data.completedCount >= 0 && data.completedCount <= 10000 &&
+             data.watchedEpisodesCount is int && data.watchedEpisodesCount >= 0 && data.watchedEpisodesCount <= 100000 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: StoreCosmeticItem (Developer Admin catalog)
+    function isValidStoreCosmetic(data, itemId) {
+      return data.itemId is string && data.itemId == itemId &&
+             data.category in ['AVATAR', 'BANNER', 'FRAME', 'EFFECT'] &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 50 &&
+             data.description is string && data.description.size() <= 180 &&
+             data.rarity in ['ESSENTIAL', 'FEATURED', 'LIMITED'] &&
+             data.pricePoints is int && data.pricePoints >= 0 && data.pricePoints <= 100000 &&
+             data.mediaType in ['PRESET', 'DATA_URI', 'HTTPS_URL'] &&
+             data.mediaValue is string && data.mediaValue.size() <= 200000 &&
+             isValidModularFrame(data.frameConfig) &&
+             isValidModularEffect(data.effectConfig) &&
+             data.active is bool &&
+             data.featured is bool &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: StoreWalletState
+    function isValidStoreWallet(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.ownedItemIds is list && data.ownedItemIds.size() <= 300 &&
+             data.spentPoints is int && data.spentPoints >= 0 && data.spentPoints <= 10000000 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: PublicLibraryItem
+    function isValidPublicLibraryItem(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 160 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+             data.categoryId is int && data.categoryId >= 0 && data.categoryId <= 20 &&
+             data.categoryName is string && data.categoryName.size() <= 60 &&
+             data.posterUrl is string && data.posterUrl.size() <= 600 &&
+             (!('score' in data) || (data.score is number && data.score >= 0 && data.score <= 10)) &&
+             data.episodesCount is int && data.episodesCount >= 0 && data.episodesCount <= 10000 &&
+             data.watchStatus in ['WATCHING', 'PLAN_TO_WATCH', 'COMPLETED'] &&
+             data.lastWatchedEpisode is int && data.lastWatchedEpisode >= 0 && data.lastWatchedEpisode <= 10000 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: CommunityCosmeticPreset
+    function isValidCommunityCosmetic(data, cosmeticId) {
+      return data.cosmeticId is string && data.cosmeticId == cosmeticId &&
+             data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 40 &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 50 &&
+             data.description is string && data.description.size() <= 160 &&
+             data.kind in ['FRAME', 'PROFILE_EFFECT', 'BUNDLE'] &&
+             isValidModularFrame(data.frameConfig) &&
+             isValidModularEffect(data.effectConfig) &&
+             data.usageCount is int && data.usageCount >= 0 && data.usageCount <= 1000000 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: StoreCatalogConfig
+    function isValidStoreCatalogConfig(data, docId) {
+      return data.docId is string && data.docId == docId &&
+             data.deletedItemIds is list && data.deletedItemIds.size() <= 300 &&
+             (data.deletedItemIds.size() == 0 || data.deletedItemIds[0] is string) &&
+             data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: GlobalEventAnnouncement
+    function isValidGlobalEvent(data, eventId) {
+      return data.eventId is string && data.eventId == eventId &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 80 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 280 &&
+             data.badgeLabel is string && data.badgeLabel.size() >= 1 && data.badgeLabel.size() <= 24 &&
+             isValidHexColor(data.accentColorHex) &&
+             data.bonusPointsHint is int && data.bonusPointsHint >= 0 && data.bonusPointsHint <= 100000 &&
+             data.active is bool &&
+             data.pinned is bool &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: UserAdminGrant
+    function isValidAdminGrant(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.bonusPoints is int && data.bonusPoints >= 0 && data.bonusPoints <= 10000000 &&
+             data.giftedItemIds is list && data.giftedItemIds.size() <= 300 &&
+             (data.giftedItemIds.size() == 0 || data.giftedItemIds[0] is string) &&
+             data.lastGiftNote is string && data.lastGiftNote.size() <= 160 &&
+             data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: UserBanRecord
+    function isValidUserBan(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.username is string && data.username.size() <= 40 &&
+             data.banned is bool &&
+             data.reason is string && data.reason.size() <= 240 &&
+             data.bannedBy is string && data.bannedBy.size() >= 1 && data.bannedBy.size() <= 128 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Collection: /users/{userId}
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId) &&
+                       isOwner(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'themePresetId', 'preferredAudio', 'preferredServer',
+                         'seekSeconds', 'autoPlayNext', 'compactGrid', 'dailyGoalMinutes',
+                         'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'email', 'photoUrl',
+                         'themePresetId', 'preferredAudio', 'preferredServer',
+                         'seekSeconds', 'autoPlayNext', 'compactGrid', 'dailyGoalMinutes',
+                         'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isValidId(userId) &&
+                       isOwner(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'email', 'photoUrl',
+                         'themePresetId', 'preferredAudio', 'preferredServer',
+                         'seekSeconds', 'autoPlayNext', 'compactGrid', 'dailyGoalMinutes',
+                         'updatedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // Subcollection: /users/{userId}/saved_anime/{docId}
+      match /saved_anime/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) &&
+                         isValidId(docId) &&
+                         isOwner(userId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'slug', 'animeId', 'title', 'synopsis',
+                           'categoryId', 'categoryName', 'posterUrl', 'episodesCount',
+                           'watchStatus', 'lastWatchedEpisode', 'addedAtMs', 'updatedAtMs',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'slug', 'animeId', 'title', 'synopsis',
+                           'categoryId', 'categoryName', 'posterUrl', 'score', 'episodesCount',
+                           'watchStatus', 'lastWatchedEpisode', 'addedAtMs', 'updatedAtMs',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidSavedAnime(incoming(), userId);
+
+        allow update: if isValidId(userId) &&
+                         isValidId(docId) &&
+                         isOwner(userId) &&
+                         isValidSavedAnime(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().slug == existing().slug &&
+                         incoming().addedAtMs == existing().addedAtMs &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'animeId', 'title', 'synopsis', 'categoryId', 'categoryName',
+                           'posterUrl', 'score', 'episodesCount', 'watchStatus',
+                           'lastWatchedEpisode', 'updatedAtMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+      }
+
+      // Subcollection: /users/{userId}/watch_history/{docId}
+      match /watch_history/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) &&
+                         isValidId(docId) &&
+                         isOwner(userId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'entryKey', 'slug', 'animeTitle', 'posterUrl',
+                           'categoryId', 'episodeNumber', 'positionMs', 'durationMs',
+                           'watchedAtMs', 'completed', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'entryKey', 'slug', 'animeTitle', 'posterUrl',
+                           'categoryId', 'episodeNumber', 'positionMs', 'durationMs',
+                           'watchedAtMs', 'completed', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidWatchHistory(incoming(), userId);
+
+        allow update: if isValidId(userId) &&
+                         isValidId(docId) &&
+                         isOwner(userId) &&
+                         isValidWatchHistory(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().entryKey == existing().entryKey &&
+                         incoming().slug == existing().slug &&
+                         incoming().episodeNumber == existing().episodeNumber &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'animeTitle', 'posterUrl', 'categoryId', 'positionMs',
+                           'durationMs', 'watchedAtMs', 'completed', 'updatedAt'
+                         ]);
+
+        allow delete: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+      }
+
+      // Subcollection: /users/{userId}/playback_sessions/{sessionId}
+      match /playback_sessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) &&
+                         isValidId(sessionId) &&
+                         isOwner(userId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'sessionKey', 'slug', 'animeTitle', 'posterUrl',
+                           'categoryId', 'episodeNumber', 'startedAtMs', 'endedAtMs',
+                           'watchedDurationMs', 'playbackSpeed', 'dayKey', 'hourOfDay',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'sessionKey', 'slug', 'animeTitle', 'posterUrl',
+                           'categoryId', 'episodeNumber', 'startedAtMs', 'endedAtMs',
+                           'watchedDurationMs', 'playbackSpeed', 'dayKey', 'hourOfDay',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPlaybackSession(incoming(), userId);
+
+        allow update: if isValidId(userId) &&
+                         isValidId(sessionId) &&
+                         isOwner(userId) &&
+                         isValidPlaybackSession(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().sessionKey == existing().sessionKey &&
+                         incoming().slug == existing().slug &&
+                         incoming().startedAtMs == existing().startedAtMs &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'animeTitle', 'posterUrl', 'categoryId', 'episodeNumber',
+                           'endedAtMs', 'watchedDurationMs', 'playbackSpeed',
+                           'dayKey', 'hourOfDay', 'updatedAt'
+                         ]);
+
+        allow delete: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+      }
+
+      // Subcollection: /users/{userId}/store_wallet/{docId}
+      match /store_wallet/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) &&
+                         isValidId(docId) &&
+                         isOwner(userId) &&
+                         !isBanned(request.auth.uid) &&
+                         incoming().keys().hasAll([
+                           'userId', 'ownedItemIds', 'spentPoints', 'updatedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'ownedItemIds', 'spentPoints', 'updatedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidStoreWallet(incoming(), userId);
+
+        allow update: if isValidId(userId) &&
+                         isValidId(docId) &&
+                         isOwner(userId) &&
+                         !isBanned(request.auth.uid) &&
+                         isValidStoreWallet(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().spentPoints >= existing().spentPoints &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'ownedItemIds', 'spentPoints', 'updatedAtMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+      }
+    }
+
+    // Collection: /public_profiles/{userId} (PII-free public profiles readable by all, editable only by owner)
+    match /public_profiles/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if true;
+
+      allow create: if isValidId(userId) &&
+                       isOwner(userId) &&
+                       !isBanned(request.auth.uid) &&
+                       incoming().keys().hasAll([
+                         'userId', 'username', 'bio', 'avatarType', 'avatarValue',
+                         'bannerType', 'bannerValue', 'showPublicLibrary', 'visibleStatuses',
+                         'badges', 'activeFrame', 'activeEffect', 'savedCount',
+                         'watchingCount', 'completedCount', 'watchedEpisodesCount',
+                         'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'username', 'bio', 'currentStatus',
+                         'avatarType', 'avatarValue', 'bannerType', 'bannerValue',
+                         'bannerAlignX', 'bannerAlignY', 'frameScale',
+                         'showPublicLibrary', 'visibleStatuses', 'badges',
+                         'pinnedFavorites', 'genreStats', 'recentActivityTitle',
+                         'recentActivityDetail', 'totalWatchMinutes',
+                         'activeFrame', 'activeEffect', 'savedCount',
+                         'watchingCount', 'completedCount', 'watchedEpisodesCount',
+                         'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidPublicProfile(incoming(), userId);
+
+      allow update: if isValidId(userId) &&
+                       isOwner(userId) &&
+                       !isBanned(request.auth.uid) &&
+                       isValidPublicProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'username', 'bio', 'currentStatus',
+                         'avatarType', 'avatarValue', 'bannerType', 'bannerValue',
+                         'bannerAlignX', 'bannerAlignY', 'frameScale',
+                         'showPublicLibrary', 'visibleStatuses', 'badges',
+                         'pinnedFavorites', 'genreStats', 'recentActivityTitle',
+                         'recentActivityDetail', 'totalWatchMinutes',
+                         'activeFrame', 'activeEffect', 'savedCount',
+                         'watchingCount', 'completedCount', 'watchedEpisodesCount',
+                         'updatedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(userId) && (isOwner(userId) || isDeveloperAdmin());
+
+      // Subcollection: /public_profiles/{userId}/public_library/{docId}
+      match /public_library/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId);
+        allow list: if isValidId(userId);
+
+        allow create: if isValidId(userId) &&
+                         isValidId(docId) &&
+                         isOwner(userId) &&
+                         !isBanned(request.auth.uid) &&
+                         incoming().keys().hasAll([
+                           'userId', 'slug', 'title', 'categoryId', 'categoryName',
+                           'posterUrl', 'episodesCount', 'watchStatus', 'lastWatchedEpisode',
+                           'updatedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'slug', 'title', 'categoryId', 'categoryName',
+                           'posterUrl', 'score', 'episodesCount', 'watchStatus',
+                           'lastWatchedEpisode', 'updatedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPublicLibraryItem(incoming(), userId);
+
+        allow update: if isValidId(userId) &&
+                         isValidId(docId) &&
+                         isOwner(userId) &&
+                         !isBanned(request.auth.uid) &&
+                         isValidPublicLibraryItem(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().slug == existing().slug &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'categoryId', 'categoryName', 'posterUrl',
+                           'score', 'episodesCount', 'watchStatus',
+                           'lastWatchedEpisode', 'updatedAtMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+      }
+    }
+
+    // Collection: /community_cosmetics/{cosmeticId} (Shareable modular frame & effect presets)
+    match /community_cosmetics/{cosmeticId} {
+      allow get: if isValidId(cosmeticId);
+      allow list: if true;
+
+      allow create: if isValidId(cosmeticId) &&
+                       isSignedIn() &&
+                       !isBanned(request.auth.uid) &&
+                       incoming().authorId == request.auth.uid &&
+                       incoming().usageCount == 0 &&
+                       incoming().keys().hasAll([
+                         'cosmeticId', 'authorId', 'authorName', 'name', 'description',
+                         'kind', 'frameConfig', 'effectConfig', 'usageCount',
+                         'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'cosmeticId', 'authorId', 'authorName', 'name', 'description',
+                         'kind', 'frameConfig', 'effectConfig', 'usageCount',
+                         'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidCommunityCosmetic(incoming(), cosmeticId);
+
+      allow update: if isValidId(cosmeticId) &&
+                       isSignedIn() &&
+                       !isBanned(request.auth.uid) &&
+                       isValidCommunityCosmetic(incoming(), cosmeticId) &&
+                       incoming().cosmeticId == existing().cosmeticId &&
+                       incoming().authorId == existing().authorId &&
+                       incoming().createdAt == existing().createdAt && (
+                         (
+                           existing().authorId == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'authorName', 'name', 'description', 'kind',
+                             'frameConfig', 'effectConfig', 'updatedAtMs', 'updatedAt'
+                           ])
+                         ) || (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'updatedAt']) &&
+                           incoming().usageCount == existing().usageCount + 1
+                         )
+                       );
+
+      allow delete: if isValidId(cosmeticId) &&
+                       isSignedIn() &&
+                       !isBanned(request.auth.uid) &&
+                       existing().authorId == request.auth.uid;
+    }
+
+    // Collection: /store_cosmetics/{itemId} (Global curated store catalog; write restricted to saoblood77@gmail.com)
+    match /store_cosmetics/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if true;
+
+      allow create: if isValidId(itemId) &&
+                       isDeveloperAdmin() &&
+                       incoming().keys().hasAll([
+                         'itemId', 'category', 'title', 'description', 'rarity', 'pricePoints',
+                         'mediaType', 'mediaValue', 'frameConfig', 'effectConfig',
+                         'active', 'featured', 'createdBy', 'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'itemId', 'category', 'title', 'description', 'rarity', 'pricePoints',
+                         'mediaType', 'mediaValue', 'frameConfig', 'effectConfig',
+                         'active', 'featured', 'createdBy', 'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidStoreCosmetic(incoming(), itemId);
+
+      allow update: if isValidId(itemId) &&
+                       isDeveloperAdmin() &&
+                       isValidStoreCosmetic(incoming(), itemId) &&
+                       incoming().itemId == existing().itemId &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'category', 'title', 'description', 'rarity', 'pricePoints',
+                         'mediaType', 'mediaValue', 'frameConfig', 'effectConfig',
+                         'active', 'featured', 'updatedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(itemId) && isDeveloperAdmin();
+    }
+
+    // Collection: /store_config/{docId} (Global store deleted starter IDs; write strictly admin-only)
+    match /store_config/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if true;
+
+      allow create: if isValidId(docId) &&
+                       isDeveloperAdmin() &&
+                       incoming().keys().hasAll([
+                         'docId', 'deletedItemIds', 'updatedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'docId', 'deletedItemIds', 'updatedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidStoreCatalogConfig(incoming(), docId);
+
+      allow update: if isValidId(docId) &&
+                       isDeveloperAdmin() &&
+                       isValidStoreCatalogConfig(incoming(), docId) &&
+                       incoming().docId == existing().docId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'deletedItemIds', 'updatedBy', 'updatedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(docId) && isDeveloperAdmin();
+    }
+
+    // Collection: /global_events/{eventId} (Global announcements & events; write strictly admin-only)
+    match /global_events/{eventId} {
+      allow get: if isValidId(eventId);
+      allow list: if true;
+
+      allow create: if isValidId(eventId) &&
+                       isDeveloperAdmin() &&
+                       incoming().keys().hasAll([
+                         'eventId', 'title', 'message', 'badgeLabel', 'accentColorHex',
+                         'bonusPointsHint', 'active', 'pinned', 'createdBy',
+                         'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'eventId', 'title', 'message', 'badgeLabel', 'accentColorHex',
+                         'bonusPointsHint', 'active', 'pinned', 'createdBy',
+                         'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidGlobalEvent(incoming(), eventId);
+
+      allow update: if isValidId(eventId) &&
+                       isDeveloperAdmin() &&
+                       isValidGlobalEvent(incoming(), eventId) &&
+                       incoming().eventId == existing().eventId &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'message', 'badgeLabel', 'accentColorHex',
+                         'bonusPointsHint', 'active', 'pinned', 'updatedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(eventId) && isDeveloperAdmin();
+    }
+
+    // Collection: /admin_grants/{userId} (Bonus coins & gifted store items; owner/admin get, admin list/write)
+    match /admin_grants/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isDeveloperAdmin());
+      allow list: if isDeveloperAdmin();
+
+      allow create: if isValidId(userId) &&
+                       isDeveloperAdmin() &&
+                       incoming().keys().hasAll([
+                         'userId', 'bonusPoints', 'giftedItemIds', 'lastGiftNote',
+                         'updatedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'bonusPoints', 'giftedItemIds', 'lastGiftNote',
+                         'updatedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAdminGrant(incoming(), userId);
+
+      allow update: if isValidId(userId) &&
+                       isDeveloperAdmin() &&
+                       isValidAdminGrant(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'bonusPoints', 'giftedItemIds', 'lastGiftNote',
+                         'updatedBy', 'updatedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(userId) && isDeveloperAdmin();
+    }
+
+    // Collection: /user_bans/{userId} (Account moderation; owner/admin get, admin list/write)
+    match /user_bans/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isDeveloperAdmin());
+      allow list: if isDeveloperAdmin();
+
+      allow create: if isValidId(userId) &&
+                       isDeveloperAdmin() &&
+                       incoming().keys().hasAll([
+                         'userId', 'username', 'banned', 'reason',
+                         'bannedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'username', 'banned', 'reason',
+                         'bannedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserBan(incoming(), userId);
+
+      allow update: if isValidId(userId) &&
+                       isDeveloperAdmin() &&
+                       isValidUserBan(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'username', 'banned', 'reason',
+                         'bannedBy', 'updatedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(userId) && isDeveloperAdmin();
+    }
+  }
+}

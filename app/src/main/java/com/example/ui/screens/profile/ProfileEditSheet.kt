@@ -1,0 +1,652 @@
+package com.example.ui.screens.profile
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.R
+import com.example.core.network.UrlSecurity
+import com.example.data.local.SavedAnimeEntity
+import com.example.domain.model.PinnedFavoriteAnime
+import com.example.domain.model.PublicUserProfile
+import com.example.domain.model.StarterCosmeticsCatalog
+import com.example.domain.model.WatchStatus
+import com.example.ui.components.ModularFramedAvatar
+import com.example.ui.components.ProfileBannerBackdrop
+import com.example.ui.theme.GlassCard
+import com.example.ui.theme.KoriPalette
+import com.example.ui.theme.LocalArcticTheme
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun ProfileEditSheet(
+    profile: PublicUserProfile,
+    savedAnime: List<SavedAnimeEntity>,
+    isSaving: Boolean,
+    viewModel: ProfileViewModel,
+    onDismiss: () -> Unit,
+) {
+    val presetTheme = LocalArcticTheme.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    var username by remember(profile.userId) { mutableStateOf(profile.username) }
+    var bio by remember(profile.userId) { mutableStateOf(profile.bio) }
+    var currentStatus by remember(profile.userId) { mutableStateOf(profile.currentStatus) }
+    var showPublicLibrary by remember(profile.userId) { mutableStateOf(profile.showPublicLibrary) }
+    val selectedStatuses = remember(profile.userId) {
+        mutableStateListOf<WatchStatus>().apply { addAll(profile.visibleStatuses) }
+    }
+    val selectedBadges = remember(profile.userId) {
+        mutableStateListOf<String>().apply {
+            addAll(profile.badges.filter { !it.equals("Otaku", ignoreCase = true) })
+        }
+    }
+    val pinnedFavorites = remember(profile.userId) {
+        mutableStateListOf<PinnedFavoriteAnime>().apply { addAll(profile.pinnedFavorites.take(5)) }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = presetTheme.glassSurfaceElevated,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.profile_edit_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = KoriPalette.TextPrimary,
+                    )
+                    Text(
+                        text = "Personaliza tu ficha pública, estado y vitrina",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = KoriPalette.TextSecondary,
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("edit_profile_close"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.common_close),
+                        tint = KoriPalette.TextSecondary,
+                    )
+                }
+            }
+
+            // Live Compact Preview
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(132.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .border(1.dp, presetTheme.glassBorder, RoundedCornerShape(22.dp)),
+            ) {
+                ProfileBannerBackdrop(
+                    bannerType = profile.bannerType,
+                    bannerValue = profile.bannerValue,
+                    effectConfig = profile.activeEffect,
+                    bannerAlignX = profile.bannerAlignX,
+                    bannerAlignY = profile.bannerAlignY,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ModularFramedAvatar(
+                        avatarType = profile.avatarType,
+                        avatarValue = profile.avatarValue,
+                        username = username.ifBlank { "Explorador" },
+                        frameConfig = profile.activeFrame,
+                        size = 66.dp,
+                        frameScale = profile.frameScale,
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = username.ifBlank { "Explorador" },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = KoriPalette.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (currentStatus.isNotBlank()) {
+                            Text(
+                                text = currentStatus,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = presetTheme.primaryAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (bio.isNotBlank()) {
+                            Text(
+                                text = bio,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = KoriPalette.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Identity & Bio
+            OutlinedTextField(
+                value = username,
+                onValueChange = { if (it.length <= 32) username = it },
+                label = { Text(stringResource(R.string.profile_field_username)) },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_profile_username_input"),
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = presetTheme.primaryAccent,
+                    unfocusedBorderColor = presetTheme.glassBorder,
+                    focusedTextColor = KoriPalette.TextPrimary,
+                    unfocusedTextColor = KoriPalette.TextPrimary,
+                ),
+            )
+
+            OutlinedTextField(
+                value = bio,
+                onValueChange = { if (it.length <= 200) bio = it },
+                label = { Text(stringResource(R.string.profile_field_bio)) },
+                maxLines = 3,
+                supportingText = { Text("${bio.length}/200", color = KoriPalette.TextMuted) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_profile_bio_input"),
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = presetTheme.primaryAccent,
+                    unfocusedBorderColor = presetTheme.glassBorder,
+                    focusedTextColor = KoriPalette.TextPrimary,
+                    unfocusedTextColor = KoriPalette.TextPrimary,
+                ),
+            )
+
+            // Current status + quick suggestions
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = currentStatus,
+                    onValueChange = { if (it.length <= 100) currentStatus = it },
+                    label = { Text(stringResource(R.string.profile_field_status)) },
+                    placeholder = { Text("Ej. En maratón nocturno…") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_profile_status_input"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = presetTheme.primaryAccent,
+                        unfocusedBorderColor = presetTheme.glassBorder,
+                        focusedTextColor = KoriPalette.TextPrimary,
+                        unfocusedTextColor = KoriPalette.TextPrimary,
+                    ),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StarterCosmeticsCatalog.statusSuggestions.forEach { suggestion ->
+                        val active = currentStatus == suggestion
+                        Surface(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { currentStatus = if (active) "" else suggestion },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (active) presetTheme.activePillBg else presetTheme.glassSurface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (active) presetTheme.primaryAccent else presetTheme.glassBorder,
+                            ),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = suggestion,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (active) presetTheme.primaryAccent else KoriPalette.TextSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Vitrina Pública: Top 5 Favoritos
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                containerColor = presetTheme.glassSurface,
+                contentPadding = PaddingValues(14.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bookmark,
+                                contentDescription = null,
+                                tint = KoriPalette.BadgeAmber,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Vitrina de Favoritos (${pinnedFavorites.size}/5)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = KoriPalette.TextPrimary,
+                            )
+                        }
+                    }
+
+                    if (pinnedFavorites.isEmpty()) {
+                        Text(
+                            text = "Selecciona hasta 5 series de tu lista para fijarlas en tu perfil público.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = KoriPalette.TextSecondary,
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            pinnedFavorites.forEachIndexed { idx, fav ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(presetTheme.glassSurfaceElevated)
+                                        .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "#${idx + 1}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = KoriPalette.BadgeAmber,
+                                    )
+                                    Text(
+                                        text = fav.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = KoriPalette.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (idx > 0) {
+                                        IconButton(
+                                            onClick = {
+                                                val item = pinnedFavorites.removeAt(idx)
+                                                pinnedFavorites.add(idx - 1, item)
+                                            },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ArrowUpward,
+                                                contentDescription = "Subir puesto",
+                                                tint = presetTheme.primaryAccent,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { pinnedFavorites.removeAt(idx) },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Quitar de vitrina",
+                                            tint = KoriPalette.TextMuted,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val availableToPin = remember(savedAnime, pinnedFavorites.size) {
+                        val pinnedSlugs = pinnedFavorites.map { it.slug }.toSet()
+                        savedAnime.filterNot { it.slug in pinnedSlugs }.take(14)
+                    }
+                    if (availableToPin.isNotEmpty() && pinnedFavorites.size < 5) {
+                        Text(
+                            text = "Agregar desde Mi Lista:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = KoriPalette.TextMuted,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            availableToPin.forEach { anime ->
+                                CandidatePinChip(
+                                    anime = anime,
+                                    onClick = {
+                                        if (pinnedFavorites.size < 5 && pinnedFavorites.none { it.slug == anime.slug }) {
+                                            pinnedFavorites.add(
+                                                PinnedFavoriteAnime(
+                                                    slug = anime.slug,
+                                                    title = anime.title,
+                                                    posterUrl = anime.posterUrl,
+                                                    categoryName = anime.categoryName,
+                                                    score = anime.score,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Badges
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Insignias (máx. 4)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = KoriPalette.TextPrimary,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    StarterCosmeticsCatalog.badgeSuggestions.forEach { badge ->
+                        val active = badge in selectedBadges
+                        FilterChip(
+                            selected = active,
+                            onClick = {
+                                if (active) {
+                                    selectedBadges.remove(badge)
+                                } else if (selectedBadges.size < 4) {
+                                    selectedBadges.add(badge)
+                                }
+                            },
+                            label = { Text(badge) },
+                            leadingIcon = if (active) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = presetTheme.activePillBg,
+                                selectedLabelColor = presetTheme.primaryAccent,
+                                labelColor = KoriPalette.TextSecondary,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = KoriPalette.DividerSubtle)
+
+            // Public library privacy
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Public,
+                        contentDescription = null,
+                        tint = presetTheme.primaryAccent,
+                    )
+                    Column {
+                        Text(
+                            text = "Biblioteca pública visible",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = KoriPalette.TextPrimary,
+                        )
+                        Text(
+                            text = "Permite a la comunidad ver tus listas seleccionadas",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = KoriPalette.TextSecondary,
+                        )
+                    }
+                }
+                Switch(
+                    checked = showPublicLibrary,
+                    onCheckedChange = { showPublicLibrary = it },
+                    modifier = Modifier.testTag("toggle_public_library"),
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = presetTheme.onPrimaryAccent,
+                        checkedTrackColor = presetTheme.primaryAccent,
+                    ),
+                )
+            }
+
+            if (showPublicLibrary) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    WatchStatus.entries.forEach { st ->
+                        val active = st in selectedStatuses
+                        FilterChip(
+                            selected = active,
+                            onClick = {
+                                if (active && selectedStatuses.size > 1) {
+                                    selectedStatuses.remove(st)
+                                } else if (!active) {
+                                    selectedStatuses.add(st)
+                                }
+                            },
+                            label = { Text(st.label) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = presetTheme.activePillBg,
+                                selectedLabelColor = presetTheme.primaryAccent,
+                                labelColor = KoriPalette.TextSecondary,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    viewModel.saveProfileEdit(
+                        username = username,
+                        bio = bio,
+                        currentStatus = currentStatus,
+                        pinnedFavorites = pinnedFavorites.toList(),
+                        showPublicLibrary = showPublicLibrary,
+                        visibleStatuses = selectedStatuses.toList(),
+                        badges = selectedBadges.toList(),
+                        onComplete = onDismiss,
+                    )
+                },
+                enabled = !isSaving,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .testTag("save_profile_button"),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = presetTheme.primaryAccent,
+                    contentColor = presetTheme.onPrimaryAccent,
+                ),
+            ) {
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = presetTheme.onPrimaryAccent,
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Text(
+                        text = stringResource(R.string.profile_save_changes),
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CandidatePinChip(
+    anime: SavedAnimeEntity,
+    onClick: () -> Unit,
+) {
+    val presetTheme = LocalArcticTheme.current
+    val context = LocalContext.current
+    val safeUrl = remember(anime.posterUrl) { UrlSecurity.validatePublicHttpsUrl(anime.posterUrl) }
+
+    Surface(
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag("candidate_pin_${anime.slug}"),
+        shape = RoundedCornerShape(14.dp),
+        color = presetTheme.glassSurfaceElevated,
+        border = BorderStroke(1.dp, presetTheme.glassBorder),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(presetTheme.glassSurface),
+            ) {
+                if (safeUrl != null) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context).data(safeUrl).crossfade(true).build(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            Text(
+                text = anime.title,
+                style = MaterialTheme.typography.labelMedium,
+                color = KoriPalette.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.width(116.dp),
+            )
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = "Fijar ${anime.title}",
+                tint = presetTheme.primaryAccent,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}

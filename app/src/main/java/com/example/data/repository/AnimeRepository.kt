@@ -1,0 +1,671 @@
+package com.example.data.repository
+
+import android.content.Context
+import coil.annotation.ExperimentalCoilApi
+import coil.imageLoader
+import com.example.core.concurrency.AppDispatchers
+import com.example.core.network.AnimeAv1HttpClient
+import com.example.data.local.KoriDao
+import com.example.data.local.PlaybackSessionEntity
+import com.example.data.local.SavedAnimeEntity
+import com.example.data.local.SearchHistoryEntity
+import com.example.data.local.ServerHealthEntity
+import com.example.data.local.UserPreferencesRepository
+import com.example.data.local.WatchHistoryEntity
+import com.example.data.player.ServerPrewarmEngine
+import com.example.data.remote.firebase.CloudSyncState
+import com.example.data.remote.firebase.FirestoreSyncCoordinator
+import com.example.data.scraper.AnimeAv1RemoteDataSource
+import com.example.domain.model.AnimeCategory
+import com.example.domain.model.AnimeDetail
+import com.example.domain.model.AnimeGenreFilter
+import com.example.domain.model.AnimeStatusFilter
+import com.example.domain.model.AnimeSummary
+import com.example.domain.model.AppSettings
+import com.example.domain.model.AudioTrackType
+import com.example.domain.model.CatalogFilterQuery
+import com.example.domain.model.CatalogPage
+import com.example.domain.model.CatalogSortOrder
+import com.example.domain.model.EpisodeSources
+import com.example.domain.model.PreparedServerEntry
+import com.example.domain.model.VideoSource
+import com.example.domain.model.WatchStats
+import com.example.domain.model.WatchStatus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Calendar
+
+class AnimeRepository(
+    private val context: Context,
+    val httpClient: AnimeAv1HttpClient,
+    private val remote: AnimeAv1RemoteDataSource,
+    private val dao: KoriDao,
+    val preferences: UserPreferencesRepository,
+    private val prewarmEngine: ServerPrewarmEngine,
+    private val cloudSync: FirestoreSyncCoordinator? = null,
+) {
+    private val persistenceScope = CoroutineScope(SupervisorJob() + AppDispatchers.io)
+
+    val cloudSyncState: StateFlow<CloudSyncState>? get() = cloudSync?.syncState
+
+    val settingsFlow: Flow<AppSettings> = preferences.settingsFlow
+
+    val savedAnimeFlow: Flow<List<SavedAnimeEntity>> = dao.observeSavedAnime()
+
+    val watchHistoryFlow: Flow<List<WatchHistoryEntity>> = dao.observeHistory()
+
+    val playbackSessionsFlow: Flow<List<PlaybackSessionEntity>> = dao.observePlaybackSessions()
+
+    val serverHealthFlow: Flow<List<ServerHealthEntity>> = dao.observeAllServerHealth()
+
+    val searchHistoryFlow: Flow<List<SearchHistoryEntity>> = dao.observeSearchHistory()
+
+    val watchStatsFlow: Flow<WatchStats> = combine(
+        savedAnimeFlow,
+        watchHistoryFlow,
+        playbackSessionsFlow,
+    ) { saved, history, sessions ->
+        val breakdown = saved.groupingBy { it.categoryName }.eachCount()
+        WatchStats(
+            savedTitlesCount = saved.size,
+            watchingCount = saved.count { it.watchStatus == WatchStatus.WATCHING.name },
+            planToWatchCount = saved.count { it.watchStatus == WatchStatus.PLAN_TO_WATCH.name },
+            completedTitlesCount = saved.count { it.watchStatus == WatchStatus.COMPLETED.name },
+            watchedEpisodesCount = history.size,
+            totalWatchedMs = sessions.sumOf { it.watchedDurationMs.coerceAtLeast(0L) },
+            completedEpisodesCount = history.count { it.completed },
+            categoryBreakdown = breakdown,
+        )
+    }.flowOn(AppDispatchers.compute)
+
+    fun observeIsSaved(slug: String): Flow<Boolean> = dao.observeIsSaved(slug)
+
+    fun observeSavedEntry(slug: String): Flow<SavedAnimeEntity?> = dao.observeSavedEntry(slug)
+
+    fun observeHistoryForSlug(slug: String): Flow<List<WatchHistoryEntity>> =
+        dao.observeHistoryForSlug(slug)
+
+    private suspend fun currentSettings(): AppSettings {
+        val settings = preferences.settingsFlow.first()
+        httpClient.activeUserAgent = settings.userAgentProfile.userAgent
+        httpClient.activeReferer = "${settings.baseUrl.trimEnd('/')}/"
+        return settings
+    }
+
+    suspend fun fetchCatalog(
+        filter: CatalogFilterQuery,
+        bypassCache: Boolean = false,
+    ): CatalogPage {
+        val settings = currentSettings()
+        return remote.fetchCatalog(
+            baseUrl = settings.baseUrl,
+            filter = filter,
+            bypassCache = bypassCache,
+        )
+    }
+
+    suspend fun fetchCatalog(
+        query: String = "",
+        category: AnimeCategory = AnimeCategory.ALL,
+        genre: AnimeGenreFilter = AnimeGenreFilter.ALL,
+        statusFilter: AnimeStatusFilter = AnimeStatusFilter.ALL,
+        sortOrder: CatalogSortOrder = CatalogSortOrder.DEFAULT,
+        year: Int? = null,
+        page: Int = 1,
+        bypassCache: Boolean = false,
+    ): CatalogPage = fetchCatalog(
+        filter = CatalogFilterQuery(
+            query = query,
+            category = category,
+            genre = genre,
+            year = year,
+            status = statusFilter,
+            sortOrder = sortOrder,
+            page = page,
+        ),
+        bypassCache = bypassCache,
+    )
+
+    suspend fun fetchAnimeDetail(slug: String, bypassCache: Boolean = false): AnimeDetail {
+        val settings = currentSettings()
+        val detail = remote.fetchAnimeDetail(
+            baseUrl = settings.baseUrl,
+            slug = slug,
+            bypassCache = bypassCache,
+        )
+        if (detail.genres.isNotEmpty() && dao.getSavedEntry(slug) != null) {
+            preferences.saveAnimeGenres(detail.slug, detail.genres)
+        }
+        return detail
+    }
+
+    fun getCachedEpisodeSources(slug: String, episodeNumber: Int): EpisodeSources? =
+        prewarmEngine.getCachedEpisodeSources(slug, episodeNumber)
+
+    suspend fun fetchEpisodeSources(
+        slug: String,
+        episodeNumber: Int,
+        bypassCache: Boolean = false,
+    ): EpisodeSources {
+        val settings = currentSettings()
+        return prewarmEngine.getOrFetchEpisodeSources(
+            baseUrl = settings.baseUrl,
+            slug = slug,
+            episodeNumber = episodeNumber,
+            bypassCache = bypassCache,
+        )
+    }
+
+    fun getCachedPreparedServers(
+        slug: String,
+        episodeNumber: Int,
+        audio: AudioTrackType,
+        preferredServer: String = "HLS",
+    ): List<PreparedServerEntry>? =
+        prewarmEngine.getCachedPrepared(slug, episodeNumber, audio, preferredServer)
+
+    suspend fun prepareServersParallel(
+        slug: String,
+        episodeNumber: Int,
+        audio: AudioTrackType,
+        sources: List<VideoSource>,
+        bypassCache: Boolean = false,
+        onProgressiveUpdate: suspend (List<PreparedServerEntry>) -> Unit,
+    ): List<PreparedServerEntry> {
+        val settings = currentSettings()
+        return prewarmEngine.prepareServersParallel(
+            baseUrl = settings.baseUrl,
+            slug = slug,
+            episodeNumber = episodeNumber,
+            audio = audio,
+            sources = sources,
+            preferredServer = settings.preferredServer,
+            bypassCache = bypassCache,
+            onProgressiveUpdate = onProgressiveUpdate,
+        )
+    }
+
+    suspend fun prewarmEpisodeSilently(
+        slug: String,
+        episodeNumber: Int,
+        preferredAudio: AudioTrackType? = null,
+    ) {
+        val settings = currentSettings()
+        val targetAudio = preferredAudio ?: settings.preferredAudio
+        runCatching {
+            val epSources = prewarmEngine.getOrFetchEpisodeSources(
+                baseUrl = settings.baseUrl,
+                slug = slug,
+                episodeNumber = episodeNumber,
+                bypassCache = false,
+            )
+            val allEmbeds = epSources.subEmbeds + epSources.dubEmbeds
+            if (allEmbeds.isNotEmpty()) {
+                httpClient.prewarmHosts(allEmbeds.map { it.url })
+            }
+            val audio = when {
+                epSources.embedsFor(targetAudio).isNotEmpty() -> targetAudio
+                epSources.subEmbeds.isNotEmpty() -> AudioTrackType.SUB
+                else -> AudioTrackType.DUB
+            }
+            val embeds = epSources.embedsFor(audio)
+            if (embeds.isNotEmpty()) {
+                prewarmEngine.prepareServersParallel(
+                    baseUrl = settings.baseUrl,
+                    slug = slug,
+                    episodeNumber = episodeNumber,
+                    audio = audio,
+                    sources = embeds,
+                    preferredServer = settings.preferredServer,
+                    bypassCache = false,
+                    onProgressiveUpdate = {},
+                )
+            }
+        }
+    }
+
+    suspend fun prewarmAlternateAudioSilently(
+        slug: String,
+        episodeNumber: Int,
+        activeAudio: AudioTrackType,
+    ) {
+        val altAudio = if (activeAudio == AudioTrackType.SUB) AudioTrackType.DUB else AudioTrackType.SUB
+        val settings = currentSettings()
+        runCatching {
+            val epSources = prewarmEngine.getOrFetchEpisodeSources(
+                baseUrl = settings.baseUrl,
+                slug = slug,
+                episodeNumber = episodeNumber,
+                bypassCache = false,
+            )
+            val altEmbeds = epSources.embedsFor(altAudio)
+            if (altEmbeds.isNotEmpty()) {
+                prewarmEngine.prepareServersParallel(
+                    baseUrl = settings.baseUrl,
+                    slug = slug,
+                    episodeNumber = episodeNumber,
+                    audio = altAudio,
+                    sources = altEmbeds,
+                    preferredServer = settings.preferredServer,
+                    bypassCache = false,
+                    onProgressiveUpdate = {},
+                )
+            }
+        }
+    }
+
+    suspend fun prewarmNextEpisodeSilently(
+        slug: String,
+        nextEpisode: Int,
+        preferredAudio: AudioTrackType,
+    ) {
+        prewarmEpisodeSilently(
+            slug = slug,
+            episodeNumber = nextEpisode,
+            preferredAudio = preferredAudio,
+        )
+    }
+
+    suspend fun reportServerFailure(
+        slug: String,
+        episodeNumber: Int,
+        audio: AudioTrackType,
+        source: VideoSource,
+        statusCode: Int = 404,
+        reason: String = "Error de flujo",
+    ) {
+        prewarmEngine.reportPlaybackFailure(
+            slug = slug,
+            episodeNumber = episodeNumber,
+            audio = audio,
+            failedSource = source,
+            statusCode = statusCode,
+            reason = reason,
+        )
+    }
+
+    suspend fun reportServerSuccess(source: VideoSource, latencyMs: Long = 0L) {
+        prewarmEngine.reportPlaybackSuccess(source, latencyMs)
+    }
+
+    suspend fun testConnection(): Result<Int> {
+        val settings = currentSettings()
+        return remote.testConnection(settings.baseUrl)
+    }
+
+    suspend fun saveAnimeWithStatus(detail: AnimeDetail, status: WatchStatus) {
+        val existing = dao.getSavedEntry(detail.slug)
+        val now = System.currentTimeMillis()
+        val entity = SavedAnimeEntity(
+            slug = detail.slug,
+            id = detail.id,
+            title = detail.title,
+            synopsis = detail.synopsis,
+            categoryId = detail.categoryId,
+            categoryName = detail.categoryName,
+            posterUrl = detail.posterUrl,
+            score = detail.score,
+            episodesCount = detail.episodesCount.coerceAtLeast(detail.episodes.size),
+            addedAt = existing?.addedAt ?: now,
+            watchStatus = status.name,
+            lastWatchedEpisode = existing?.lastWatchedEpisode ?: 0,
+            updatedAt = now,
+        )
+        dao.upsertSavedAnime(entity)
+        if (detail.genres.isNotEmpty()) {
+            preferences.saveAnimeGenres(detail.slug, detail.genres)
+        }
+        cloudSync?.pushSavedAnimeAsync(entity)
+    }
+
+    suspend fun updateWatchStatus(slug: String, status: WatchStatus) {
+        val existing = dao.getSavedEntry(slug) ?: return
+        val updated = existing.copy(
+            watchStatus = status.name,
+            updatedAt = System.currentTimeMillis(),
+        )
+        dao.upsertSavedAnime(updated)
+        cloudSync?.pushSavedAnimeAsync(updated)
+    }
+
+    suspend fun removeSavedAnime(slug: String) {
+        dao.deleteSavedAnime(slug)
+        cloudSync?.deleteSavedAnimeAsync(slug)
+    }
+
+    suspend fun toggleQuickSave(summary: AnimeSummary): Boolean {
+        val existing = dao.getSavedEntry(summary.slug)
+        return if (existing != null) {
+            dao.deleteSavedAnime(summary.slug)
+            cloudSync?.deleteSavedAnimeAsync(summary.slug)
+            false
+        } else {
+            val now = System.currentTimeMillis()
+            val entity = SavedAnimeEntity(
+                slug = summary.slug,
+                id = summary.id,
+                title = summary.title,
+                synopsis = summary.synopsis,
+                categoryId = summary.categoryId,
+                categoryName = summary.categoryName,
+                posterUrl = summary.posterUrl,
+                score = summary.score,
+                episodesCount = 0,
+                addedAt = now,
+                watchStatus = WatchStatus.PLAN_TO_WATCH.name,
+                lastWatchedEpisode = 0,
+                updatedAt = now,
+            )
+            dao.upsertSavedAnime(entity)
+            cloudSync?.pushSavedAnimeAsync(entity)
+            true
+        }
+    }
+
+    suspend fun toggleEpisodeCompleted(
+        detail: AnimeDetail,
+        episodeNumber: Int,
+        markCompleted: Boolean,
+    ) {
+        val key = WatchHistoryEntity.keyFor(detail.slug, episodeNumber)
+        if (markCompleted) {
+            val existing = dao.getHistoryEntry(key)
+            val entity = WatchHistoryEntity(
+                key = key,
+                slug = detail.slug,
+                animeTitle = detail.title,
+                posterUrl = detail.posterUrl,
+                categoryId = detail.categoryId,
+                episodeNumber = episodeNumber,
+                positionMs = existing?.positionMs ?: 0L,
+                durationMs = existing?.durationMs ?: 0L,
+                watchedAt = System.currentTimeMillis(),
+                completed = true,
+            )
+            dao.upsertWatchHistory(entity)
+            cloudSync?.pushWatchHistoryAsync(entity)
+            syncLibraryStatusAfterProgress(detail.slug, episodeNumber, completed = true, detail.episodesCount)
+        } else {
+            dao.deleteHistoryEntry(key)
+            cloudSync?.deleteWatchHistoryAsync(key)
+        }
+    }
+
+    fun saveWatchProgressAsync(
+        slug: String,
+        animeTitle: String,
+        posterUrl: String,
+        categoryId: Int,
+        episodeNumber: Int,
+        positionMs: Long,
+        durationMs: Long,
+    ) {
+        persistenceScope.launch {
+            saveWatchProgress(
+                slug = slug,
+                animeTitle = animeTitle,
+                posterUrl = posterUrl,
+                categoryId = categoryId,
+                episodeNumber = episodeNumber,
+                positionMs = positionMs,
+                durationMs = durationMs,
+            )
+        }
+    }
+
+    suspend fun saveWatchProgress(
+        slug: String,
+        animeTitle: String,
+        posterUrl: String,
+        categoryId: Int = 1,
+        episodeNumber: Int,
+        positionMs: Long,
+        durationMs: Long,
+    ) {
+        val completed = durationMs > 0L && positionMs >= (durationMs * 0.85f)
+        val resolvedCategoryId = dao.getSavedEntry(slug)?.categoryId ?: categoryId
+        val entity = WatchHistoryEntity(
+            key = WatchHistoryEntity.keyFor(slug, episodeNumber),
+            slug = slug,
+            animeTitle = animeTitle,
+            posterUrl = posterUrl,
+            categoryId = resolvedCategoryId,
+            episodeNumber = episodeNumber,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            watchedAt = System.currentTimeMillis(),
+            completed = completed,
+        )
+        dao.upsertWatchHistory(entity)
+        cloudSync?.pushWatchHistoryAsync(entity)
+        syncLibraryStatusAfterProgress(slug, episodeNumber, completed, totalEpisodesHint = 0)
+    }
+
+    suspend fun upsertPlaybackSessionSegment(
+        existingSessionId: Long?,
+        slug: String,
+        animeTitle: String,
+        posterUrl: String,
+        categoryId: Int,
+        episodeNumber: Int,
+        startedAtMs: Long,
+        endedAtMs: Long,
+        watchedDurationMs: Long,
+        playbackSpeed: Float,
+    ): Long {
+        if (watchedDurationMs <= 0L) return existingSessionId ?: 0L
+        val resolvedCategoryId = dao.getSavedEntry(slug)?.categoryId ?: categoryId
+        return if (existingSessionId != null && existingSessionId > 0L) {
+            dao.updatePlaybackSession(
+                id = existingSessionId,
+                endedAtMs = endedAtMs,
+                watchedDurationMs = watchedDurationMs,
+                playbackSpeed = playbackSpeed,
+            )
+            existingSessionId
+        } else {
+            val cal = Calendar.getInstance().apply { timeInMillis = startedAtMs }
+            val dayKey = cal.get(Calendar.YEAR) * 10000 +
+                (cal.get(Calendar.MONTH) + 1) * 100 +
+                cal.get(Calendar.DAY_OF_MONTH)
+            val hourOfDay = cal.get(Calendar.HOUR_OF_DAY)
+            dao.insertPlaybackSession(
+                PlaybackSessionEntity(
+                    slug = slug,
+                    animeTitle = animeTitle,
+                    posterUrl = posterUrl,
+                    categoryId = resolvedCategoryId,
+                    episodeNumber = episodeNumber,
+                    startedAtMs = startedAtMs,
+                    endedAtMs = endedAtMs,
+                    watchedDurationMs = watchedDurationMs,
+                    playbackSpeed = playbackSpeed,
+                    dayKey = dayKey,
+                    hourOfDay = hourOfDay,
+                ),
+            )
+        }
+    }
+
+    fun flushPlaybackSessionAsync(
+        existingSessionId: Long?,
+        slug: String,
+        animeTitle: String,
+        posterUrl: String,
+        categoryId: Int,
+        episodeNumber: Int,
+        startedAtMs: Long,
+        endedAtMs: Long,
+        watchedDurationMs: Long,
+        playbackSpeed: Float,
+        syncToCloud: Boolean = false,
+        onComplete: (Long?) -> Unit = {},
+    ) {
+        if (watchedDurationMs <= 0L) {
+            onComplete(existingSessionId)
+            return
+        }
+        persistenceScope.launch {
+            val insertedId = runCatching {
+                upsertPlaybackSessionSegment(
+                    existingSessionId = existingSessionId,
+                    slug = slug,
+                    animeTitle = animeTitle,
+                    posterUrl = posterUrl,
+                    categoryId = categoryId,
+                    episodeNumber = episodeNumber,
+                    startedAtMs = startedAtMs,
+                    endedAtMs = endedAtMs,
+                    watchedDurationMs = watchedDurationMs,
+                    playbackSpeed = playbackSpeed,
+                )
+            }.getOrNull()
+            if (syncToCloud) {
+                val cal = Calendar.getInstance().apply { timeInMillis = startedAtMs }
+                val dayKey = cal.get(Calendar.YEAR) * 10000 +
+                    (cal.get(Calendar.MONTH) + 1) * 100 +
+                    cal.get(Calendar.DAY_OF_MONTH)
+                val hourOfDay = cal.get(Calendar.HOUR_OF_DAY)
+                cloudSync?.pushPlaybackSessionAsync(
+                    PlaybackSessionEntity(
+                        id = insertedId ?: 0L,
+                        slug = slug,
+                        animeTitle = animeTitle,
+                        posterUrl = posterUrl,
+                        categoryId = categoryId,
+                        episodeNumber = episodeNumber,
+                        startedAtMs = startedAtMs,
+                        endedAtMs = endedAtMs,
+                        watchedDurationMs = watchedDurationMs,
+                        playbackSpeed = playbackSpeed,
+                        dayKey = dayKey,
+                        hourOfDay = hourOfDay,
+                    ),
+                )
+            }
+            onComplete(insertedId)
+        }
+    }
+
+    suspend fun updateDailyGoalMinutes(minutes: Int) {
+        preferences.updateDailyGoalMinutes(minutes)
+        cloudSync?.pushSettingsAsync()
+    }
+
+    fun notifySettingsChanged() {
+        cloudSync?.pushSettingsAsync()
+    }
+
+    suspend fun syncCloudNow() {
+        cloudSync?.syncNow()
+    }
+
+    suspend fun prepareForSignOut() {
+        cloudSync?.prepareForSignOut()
+    }
+
+    private suspend fun syncLibraryStatusAfterProgress(
+        slug: String,
+        episodeNumber: Int,
+        completed: Boolean,
+        totalEpisodesHint: Int,
+    ) {
+        val saved = dao.getSavedEntry(slug) ?: return
+        val total = totalEpisodesHint.coerceAtLeast(saved.episodesCount)
+        val nextStatus = when {
+            completed && total > 0 && episodeNumber >= total -> WatchStatus.COMPLETED.name
+            saved.watchStatus == WatchStatus.PLAN_TO_WATCH.name -> WatchStatus.WATCHING.name
+            else -> saved.watchStatus
+        }
+        val updated = saved.copy(
+            watchStatus = nextStatus,
+            lastWatchedEpisode = maxOf(saved.lastWatchedEpisode, episodeNumber),
+            updatedAt = System.currentTimeMillis(),
+        )
+        dao.upsertSavedAnime(updated)
+        cloudSync?.pushSavedAnimeAsync(updated)
+    }
+
+    suspend fun getSavedPositionMs(slug: String, episodeNumber: Int): Long {
+        return dao.getHistoryEntry(WatchHistoryEntity.keyFor(slug, episodeNumber))?.positionMs ?: 0L
+    }
+
+    suspend fun clearWatchHistory() {
+        dao.clearWatchHistory()
+        dao.clearPlaybackSessions()
+        cloudSync?.clearWatchHistoryAsync()
+    }
+
+    suspend fun deleteWatchHistoryEntry(key: String) {
+        dao.deleteHistoryEntry(key)
+        cloudSync?.deleteWatchHistoryAsync(key)
+    }
+
+    suspend fun recordSearchHistory(filter: CatalogFilterQuery) {
+        if (!filter.hasAnyFilterOrQuery) return
+        val normalizedQuery = filter.query.trim()
+        val filterSummary = filter.describeFilters()
+        val key = listOf(
+            normalizedQuery.lowercase(),
+            filter.category.querySlug.orEmpty(),
+            filter.genre.querySlug.orEmpty(),
+            filter.year?.toString().orEmpty(),
+            filter.status.queryParam.orEmpty(),
+            filter.sortOrder.queryParam.orEmpty(),
+        ).joinToString("|")
+        dao.upsertSearchHistory(
+            SearchHistoryEntity(
+                queryKey = key,
+                queryText = normalizedQuery,
+                filterSummary = filterSummary,
+                categorySlug = filter.category.querySlug,
+                genreSlug = filter.genre.querySlug,
+                year = filter.year,
+                statusParam = filter.status.queryParam,
+                sortOrderParam = filter.sortOrder.queryParam,
+                searchedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun deleteSearchHistoryEntry(queryKey: String) {
+        dao.deleteSearchHistoryEntry(queryKey)
+    }
+
+    suspend fun clearSearchHistory() {
+        dao.clearSearchHistory()
+    }
+
+    suspend fun clearSavedLibrary() {
+        dao.clearSavedAnime()
+        cloudSync?.clearSavedAnimeAsync()
+    }
+
+    suspend fun clearServerHealth() {
+        dao.clearServerHealth()
+        prewarmEngine.clearMemoryCaches()
+    }
+
+    suspend fun getCacheSizeMb(): Double = withContext(AppDispatchers.io) {
+        val bytes = httpClient.measureTotalCacheBytes(context.cacheDir)
+        bytes / (1024.0 * 1024.0)
+    }
+
+    @OptIn(ExperimentalCoilApi::class)
+    suspend fun clearAllCache() = withContext(AppDispatchers.io) {
+        httpClient.clearCaches()
+        prewarmEngine.clearMemoryCaches()
+        runCatching {
+            val loader = context.imageLoader
+            loader.memoryCache?.clear()
+            loader.diskCache?.clear()
+        }
+    }
+}

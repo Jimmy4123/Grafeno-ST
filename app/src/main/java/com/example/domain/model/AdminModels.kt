@@ -1,0 +1,188 @@
+package com.example.domain.model
+
+data class StoreCatalogConfig(
+    val docId: String = CONFIG_DOC_ID,
+    val deletedItemIds: Set<String> = emptySet(),
+    val updatedBy: String = "",
+    val updatedAtMs: Long = 0L,
+) {
+    companion object {
+        const val CONFIG_DOC_ID = "catalog"
+    }
+}
+
+data class GlobalEventAnnouncement(
+    val eventId: String = "",
+    val title: String = "",
+    val message: String = "",
+    val badgeLabel: String = "Evento",
+    val accentColorHex: String = "#33C9FF",
+    val bonusPointsHint: Int = 0,
+    val active: Boolean = true,
+    val pinned: Boolean = false,
+    val createdBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
+    val updatedAtMs: Long = 0L,
+)
+
+data class UserAdminGrant(
+    val userId: String = "",
+    val bonusPoints: Int = 0,
+    val giftedItemIds: Set<String> = emptySet(),
+    val lastGiftNote: String = "",
+    val updatedBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
+    val updatedAtMs: Long = 0L,
+)
+
+data class UserBanRecord(
+    val userId: String = "",
+    val username: String = "",
+    val banned: Boolean = false,
+    val reason: String = "",
+    val bannedBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
+    val updatedAtMs: Long = 0L,
+)
+
+object AdminBatchCatalogFactory {
+    private val batchTemplates: List<StoreCosmeticItem> = listOf(
+        StoreCosmeticItem(
+            category = StoreCategory.FRAME,
+            title = "Prisma Glacial",
+            description = "Marco cristalino con aristas luminosas y doble anillo.",
+            rarity = StoreItemRarity.FEATURED,
+            pricePoints = 140,
+            frameConfig = ModularFrameConfig(
+                shape = FrameShape.OCTAGON,
+                strokeStyle = FrameStrokeStyle.DOUBLE_PRISM,
+                primaryColorHex = "#33C9FF",
+                secondaryColorHex = "#56B4FF",
+                tertiaryColorHex = "#38D4B8",
+                strokeWidthDp = 3.6f,
+                glowRadiusDp = 16f,
+                doubleRing = true,
+                ornament = FrameOrnament.CORNER_SPARKS,
+                speedMultiplier = 1.2f,
+            ),
+            featured = true,
+        ),
+        StoreCosmeticItem(
+            category = StoreCategory.FRAME,
+            title = "Sello Carmesí",
+            description = "Contorno hexagonal con pulso neón y visor táctico.",
+            rarity = StoreItemRarity.LIMITED,
+            pricePoints = 220,
+            frameConfig = ModularFrameConfig(
+                shape = FrameShape.HEXAGON,
+                strokeStyle = FrameStrokeStyle.NEON_PULSE,
+                primaryColorHex = "#F43F5E",
+                secondaryColorHex = "#F59E0B",
+                tertiaryColorHex = "#FF6B9E",
+                strokeWidthDp = 4.2f,
+                glowRadiusDp = 18f,
+                doubleRing = true,
+                ornament = FrameOrnament.CYBER_BRACKETS,
+                speedMultiplier = 1.35f,
+            ),
+            featured = true,
+        ),
+        StoreCosmeticItem(
+            category = StoreCategory.EFFECT,
+            title = "Tormenta Violeta",
+            description = "Partículas estelares violeta de alta intensidad.",
+            rarity = StoreItemRarity.FEATURED,
+            pricePoints = 160,
+            effectConfig = ModularEffectConfig(
+                effectType = ProfileEffectType.RISING_PARTICLES,
+                accentColorHex = "#7B4DFF",
+                secondaryColorHex = "#FF6B9E",
+                speedMultiplier = 1.3f,
+                intensity = 0.88f,
+            ),
+            featured = true,
+        ),
+        StoreCosmeticItem(
+            category = StoreCategory.EFFECT,
+            title = "Pulso Ámbar",
+            description = "Aura pulsante cálida con destellos dorados.",
+            rarity = StoreItemRarity.LIMITED,
+            pricePoints = 200,
+            effectConfig = ModularEffectConfig(
+                effectType = ProfileEffectType.PULSE_AURA,
+                accentColorHex = "#F59E0B",
+                secondaryColorHex = "#F43F5E",
+                speedMultiplier = 1.15f,
+                intensity = 0.82f,
+            ),
+        ),
+        StoreCosmeticItem(
+            category = StoreCategory.BANNER,
+            title = "Horizonte Nocturno",
+            description = "Cabecera urbana oscura con reflejos de neón azul.",
+            rarity = StoreItemRarity.FEATURED,
+            pricePoints = 150,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "banner_tokyo_rain",
+            featured = true,
+        ),
+        StoreCosmeticItem(
+            category = StoreCategory.BANNER,
+            title = "Eclipse Carmesí",
+            description = "Atmósfera profunda en tonos magenta y borgoña.",
+            rarity = StoreItemRarity.LIMITED,
+            pricePoints = 190,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "banner_crimson_moon",
+        ),
+        StoreCosmeticItem(
+            category = StoreCategory.AVATAR,
+            title = "Centinela Astral",
+            description = "Retrato luminoso en tonos violeta para tu tarjeta global.",
+            rarity = StoreItemRarity.FEATURED,
+            pricePoints = 130,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "avatar_astral_mage",
+        ),
+        StoreCosmeticItem(
+            category = StoreCategory.AVATAR,
+            title = "Emblema Solar",
+            description = "Monograma dorado de alto contraste.",
+            rarity = StoreItemRarity.ESSENTIAL,
+            pricePoints = 85,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "avatar_solar_mecha",
+        ),
+    )
+
+    fun buildBatchItems(
+        categoryFilter: StoreCategory,
+        count: Int,
+        prefix: String,
+        priceOverride: Int?,
+        rarityOverride: StoreItemRarity?,
+    ): List<StoreCosmeticItem> {
+        val pool = if (categoryFilter == StoreCategory.ALL) {
+            batchTemplates
+        } else {
+            batchTemplates.filter { it.category == categoryFilter }.ifEmpty { batchTemplates }
+        }
+        val cleanPrefix = prefix.trim().take(18)
+        val now = System.currentTimeMillis()
+        return (0 until count.coerceIn(1, 10)).map { idx ->
+            val base = pool[idx % pool.size]
+            val titleRaw = if (cleanPrefix.isNotEmpty()) {
+                "$cleanPrefix ${base.title}".take(50)
+            } else {
+                if (idx >= pool.size) "${base.title} #${idx + 1}".take(50) else base.title
+            }
+            val uidSuffix = "${now}_${idx}"
+            base.copy(
+                itemId = "store_drop_${base.category.name.lowercase()}_$uidSuffix",
+                title = titleRaw,
+                pricePoints = (priceOverride ?: base.pricePoints).coerceIn(0, 100_000),
+                rarity = rarityOverride ?: base.rarity,
+                active = true,
+                createdBy = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
+                updatedAtMs = now + idx,
+            )
+        }
+    }
+}

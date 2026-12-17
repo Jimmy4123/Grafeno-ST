@@ -1,0 +1,534 @@
+package com.example.data.local
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.concurrency.AppDispatchers
+import com.example.core.network.UrlSecurity
+import com.example.domain.model.AppSettings
+import com.example.domain.model.AudioTrackType
+import com.example.domain.model.UserAgentProfile
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+
+private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "kori_settings")
+
+class UserPreferencesRepository(private val context: Context) {
+    private object Keys {
+        val THEME_PRESET = stringPreferencesKey("theme_preset")
+        val PREFERRED_AUDIO = stringPreferencesKey("preferred_audio")
+        val PREFERRED_SERVER = stringPreferencesKey("preferred_server")
+        val SEEK_SECONDS = intPreferencesKey("seek_seconds")
+        val AUTO_PLAY_NEXT = booleanPreferencesKey("auto_play_next")
+        val BASE_URL = stringPreferencesKey("base_url")
+        val USER_AGENT_PROFILE = stringPreferencesKey("user_agent_profile")
+        val COMPACT_GRID = booleanPreferencesKey("compact_grid")
+        val DAILY_GOAL_MINUTES = intPreferencesKey("daily_goal_minutes")
+        val LAST_SYNCED_UID = stringPreferencesKey("last_synced_uid")
+        val SETTINGS_UPDATED_AT_MS = longPreferencesKey("settings_updated_at_ms")
+        val AUTH_SKIPPED = booleanPreferencesKey("auth_skipped")
+        val LOCAL_PROFILE_JSON = stringPreferencesKey("local_profile_json")
+        val LOCAL_PRESETS_JSON = stringPreferencesKey("local_presets_json")
+        val LOCAL_WALLET_JSON = stringPreferencesKey("local_wallet_json")
+        val SAVED_GENRES_MAP_JSON = stringPreferencesKey("saved_genres_map_json")
+    }
+
+    val authSkippedFlow: Flow<Boolean> = context.settingsDataStore.data.map { prefs ->
+        prefs[Keys.AUTH_SKIPPED] ?: false
+    }
+
+    suspend fun setAuthSkipped(skipped: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.AUTH_SKIPPED] = skipped
+        }
+    }
+
+    val localProfileFlow: Flow<com.example.domain.model.PublicUserProfile> = context.settingsDataStore.data.map { prefs ->
+        val raw = prefs[Keys.LOCAL_PROFILE_JSON]
+        if (raw.isNullOrBlank()) {
+            com.example.domain.model.PublicUserProfile()
+        } else {
+            decodePublicProfileJson(raw)
+        }
+    }.flowOn(AppDispatchers.compute)
+
+    val localCustomPresetsFlow: Flow<List<com.example.domain.model.CommunityCosmeticPreset>> =
+        context.settingsDataStore.data.map { prefs ->
+            val raw = prefs[Keys.LOCAL_PRESETS_JSON]
+            if (raw.isNullOrBlank()) emptyList() else decodeLocalPresetsJson(raw)
+        }.flowOn(AppDispatchers.compute)
+
+    val localStoreWalletFlow: Flow<com.example.domain.model.StoreWalletState> =
+        context.settingsDataStore.data.map { prefs ->
+            val raw = prefs[Keys.LOCAL_WALLET_JSON]
+            if (raw.isNullOrBlank()) {
+                com.example.domain.model.StoreWalletState()
+            } else {
+                decodeStoreWalletJson(raw)
+            }
+        }.flowOn(AppDispatchers.compute)
+
+    val savedGenresMapFlow: Flow<Map<String, List<String>>> =
+        context.settingsDataStore.data.map { prefs ->
+            val raw = prefs[Keys.SAVED_GENRES_MAP_JSON]
+            if (raw.isNullOrBlank()) emptyMap() else decodeSavedGenresMapJson(raw)
+        }.flowOn(AppDispatchers.compute)
+
+    suspend fun saveLocalProfile(profile: com.example.domain.model.PublicUserProfile) {
+        val encoded = encodePublicProfileJson(profile)
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LOCAL_PROFILE_JSON] = encoded
+        }
+    }
+
+    suspend fun saveLocalStoreWallet(wallet: com.example.domain.model.StoreWalletState) {
+        val encoded = encodeStoreWalletJson(wallet)
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LOCAL_WALLET_JSON] = encoded
+        }
+    }
+
+    suspend fun saveAnimeGenres(slug: String, genres: List<String>) {
+        val cleanSlug = slug.trim()
+        val cleanGenres = genres.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(8)
+        if (cleanSlug.isEmpty() || cleanGenres.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val existing = prefs[Keys.SAVED_GENRES_MAP_JSON]
+                ?.takeIf { it.isNotBlank() }
+                ?.let(::decodeSavedGenresMapJson)
+                ?.toMutableMap()
+                ?: mutableMapOf()
+            existing[cleanSlug] = cleanGenres
+            prefs[Keys.SAVED_GENRES_MAP_JSON] = encodeSavedGenresMapJson(existing)
+        }
+    }
+
+    suspend fun saveLocalPreset(preset: com.example.domain.model.CommunityCosmeticPreset) {
+        val encoded = context.settingsDataStore.data.first()[Keys.LOCAL_PRESETS_JSON]
+        val existing = if (encoded.isNullOrBlank()) emptyList() else decodeLocalPresetsJson(encoded)
+        val merged = (listOf(preset) + existing.filterNot { it.cosmeticId == preset.cosmeticId }).take(24)
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LOCAL_PRESETS_JSON] = encodeLocalPresetsJson(merged)
+        }
+    }
+
+    private fun encodePublicProfileJson(p: com.example.domain.model.PublicUserProfile): String {
+        val cleanBadges = p.badges
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals("Otaku", ignoreCase = true) }
+            .take(4)
+        return org.json.JSONObject().apply {
+            put("username", p.username)
+            put("bio", p.bio)
+            put("currentStatus", p.currentStatus)
+            put("avatarType", p.avatarType.name)
+            put("avatarValue", p.avatarValue)
+            put("bannerType", p.bannerType.name)
+            put("bannerValue", p.bannerValue)
+            put("bannerAlignX", p.bannerAlignX.toDouble().coerceIn(-1.0, 1.0))
+            put("bannerAlignY", p.bannerAlignY.toDouble().coerceIn(-1.0, 1.0))
+            put("frameScale", p.frameScale.toDouble().coerceIn(0.85, 1.15))
+            put("showPublicLibrary", p.showPublicLibrary)
+            put("visibleStatuses", org.json.JSONArray(p.visibleStatuses.map { it.name }))
+            put("badges", org.json.JSONArray(cleanBadges))
+            put("pinnedFavorites", encodePinnedFavoritesJson(p.pinnedFavorites))
+            put("genreStats", encodeGenreStatsJson(p.genreStats))
+            put("recentActivityTitle", p.recentActivityTitle)
+            put("recentActivityDetail", p.recentActivityDetail)
+            put("totalWatchMinutes", p.totalWatchMinutes)
+            put("activeFrame", encodeFrameJson(p.activeFrame))
+            put("activeEffect", encodeEffectJson(p.activeEffect))
+        }.toString()
+    }
+
+    private fun decodePublicProfileJson(raw: String): com.example.domain.model.PublicUserProfile =
+        runCatching {
+            val obj = org.json.JSONObject(raw)
+            val statusesArr = obj.optJSONArray("visibleStatuses")
+            val statuses = buildList {
+                if (statusesArr != null) {
+                    for (i in 0 until statusesArr.length()) {
+                        val parsed = com.example.domain.model.WatchStatus.entries
+                            .firstOrNull { it.name == statusesArr.optString(i) }
+                        if (parsed != null) add(parsed)
+                    }
+                }
+            }.ifEmpty { com.example.domain.model.WatchStatus.entries }
+            val badgesArr = obj.optJSONArray("badges")
+            val badges = buildList {
+                if (badgesArr != null) {
+                    for (i in 0 until badgesArr.length()) {
+                        val b = badgesArr.optString(i).trim()
+                        if (b.isNotEmpty() && !b.equals("Otaku", ignoreCase = true)) add(b)
+                    }
+                }
+            }.take(4)
+            com.example.domain.model.PublicUserProfile(
+                username = obj.optString("username", "Explorador").ifBlank { "Explorador" },
+                bio = obj.optString("bio", ""),
+                currentStatus = obj.optString("currentStatus", ""),
+                avatarType = com.example.domain.model.MediaSourceType.fromName(obj.optString("avatarType")),
+                avatarValue = obj.optString("avatarValue", com.example.domain.model.ProfileArtworkCatalog.DEFAULT_AVATAR_ID)
+                    .ifBlank { com.example.domain.model.ProfileArtworkCatalog.DEFAULT_AVATAR_ID },
+                bannerType = com.example.domain.model.MediaSourceType.fromName(obj.optString("bannerType")),
+                bannerValue = obj.optString("bannerValue", com.example.domain.model.ProfileArtworkCatalog.DEFAULT_BANNER_ID)
+                    .ifBlank { com.example.domain.model.ProfileArtworkCatalog.DEFAULT_BANNER_ID },
+                bannerAlignX = obj.optDouble("bannerAlignX", 0.0).toFloat().coerceIn(-1f, 1f),
+                bannerAlignY = obj.optDouble("bannerAlignY", 0.0).toFloat().coerceIn(-1f, 1f),
+                frameScale = obj.optDouble("frameScale", 1.0).toFloat().coerceIn(0.85f, 1.15f),
+                showPublicLibrary = obj.optBoolean("showPublicLibrary", true),
+                visibleStatuses = statuses,
+                badges = badges,
+                pinnedFavorites = decodePinnedFavoritesJson(obj.optJSONArray("pinnedFavorites")),
+                genreStats = decodeGenreStatsJson(obj.optJSONArray("genreStats")),
+                recentActivityTitle = obj.optString("recentActivityTitle", ""),
+                recentActivityDetail = obj.optString("recentActivityDetail", ""),
+                totalWatchMinutes = obj.optInt("totalWatchMinutes", 0).coerceAtLeast(0),
+                activeFrame = decodeFrameJson(obj.optJSONObject("activeFrame")),
+                activeEffect = decodeEffectJson(obj.optJSONObject("activeEffect")),
+            )
+        }.getOrElse { com.example.domain.model.PublicUserProfile() }
+
+    private fun encodePinnedFavoritesJson(list: List<com.example.domain.model.PinnedFavoriteAnime>): org.json.JSONArray {
+        val arr = org.json.JSONArray()
+        list.take(5).forEach { fav ->
+            arr.put(
+                org.json.JSONObject().apply {
+                    put("slug", fav.slug)
+                    put("title", fav.title)
+                    put("posterUrl", fav.posterUrl)
+                    put("categoryName", fav.categoryName)
+                    if (fav.score != null) put("score", fav.score)
+                },
+            )
+        }
+        return arr
+    }
+
+    private fun decodePinnedFavoritesJson(arr: org.json.JSONArray?): List<com.example.domain.model.PinnedFavoriteAnime> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val slug = o.optString("slug").trim()
+                val title = o.optString("title").trim()
+                if (slug.isEmpty() || title.isEmpty()) continue
+                val score = if (o.has("score") && !o.isNull("score")) o.optDouble("score") else null
+                add(
+                    com.example.domain.model.PinnedFavoriteAnime(
+                        slug = slug,
+                        title = title,
+                        posterUrl = o.optString("posterUrl", ""),
+                        categoryName = o.optString("categoryName", "TV Anime").ifBlank { "TV Anime" },
+                        score = score,
+                    ),
+                )
+            }
+        }.take(5)
+    }
+
+    private fun encodeGenreStatsJson(list: List<com.example.domain.model.GenreStatEntry>): org.json.JSONArray {
+        val arr = org.json.JSONArray()
+        list.take(6).forEach { g ->
+            arr.put(
+                org.json.JSONObject().apply {
+                    put("genre", g.genre)
+                    put("count", g.count)
+                    put("percentage", g.percentage)
+                },
+            )
+        }
+        return arr
+    }
+
+    private fun decodeGenreStatsJson(arr: org.json.JSONArray?): List<com.example.domain.model.GenreStatEntry> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val genre = o.optString("genre").trim()
+                if (genre.isEmpty()) continue
+                add(
+                    com.example.domain.model.GenreStatEntry(
+                        genre = genre,
+                        count = o.optInt("count", 0).coerceAtLeast(0),
+                        percentage = o.optInt("percentage", 0).coerceIn(0, 100),
+                    ),
+                )
+            }
+        }.take(6)
+    }
+
+    private fun encodeStoreWalletJson(w: com.example.domain.model.StoreWalletState): String {
+        return org.json.JSONObject().apply {
+            put("ownedItemIds", org.json.JSONArray(w.ownedItemIds.distinct().take(300)))
+            put("spentPoints", w.spentPoints.coerceAtLeast(0))
+            put("updatedAtMs", w.updatedAtMs)
+        }.toString()
+    }
+
+    private fun decodeStoreWalletJson(raw: String): com.example.domain.model.StoreWalletState =
+        runCatching {
+            val obj = org.json.JSONObject(raw)
+            val arr = obj.optJSONArray("ownedItemIds")
+            val owned = buildSet {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optString(i).trim()
+                        if (id.isNotEmpty()) add(id)
+                    }
+                }
+            }
+            com.example.domain.model.StoreWalletState(
+                ownedItemIds = owned,
+                spentPoints = obj.optInt("spentPoints", 0).coerceAtLeast(0),
+                updatedAtMs = obj.optLong("updatedAtMs", 0L),
+            )
+        }.getOrElse { com.example.domain.model.StoreWalletState() }
+
+    private fun encodeSavedGenresMapJson(map: Map<String, List<String>>): String {
+        val root = org.json.JSONObject()
+        map.entries.take(500).forEach { (slug, genres) ->
+            root.put(slug, org.json.JSONArray(genres))
+        }
+        return root.toString()
+    }
+
+    private fun decodeSavedGenresMapJson(raw: String): Map<String, List<String>> =
+        runCatching {
+            val root = org.json.JSONObject(raw)
+            val keys = root.keys()
+            buildMap {
+                while (keys.hasNext()) {
+                    val slug = keys.next()
+                    val arr = root.optJSONArray(slug) ?: continue
+                    val list = buildList {
+                        for (i in 0 until arr.length()) {
+                            val g = arr.optString(i).trim()
+                            if (g.isNotEmpty()) add(g)
+                        }
+                    }
+                    if (list.isNotEmpty()) put(slug, list)
+                }
+            }
+        }.getOrElse { emptyMap() }
+
+    private fun encodeFrameJson(f: com.example.domain.model.ModularFrameConfig): org.json.JSONObject =
+        org.json.JSONObject().apply {
+            val c = f.clamped()
+            put("shape", c.shape.name)
+            put("strokeStyle", c.strokeStyle.name)
+            put("primaryColorHex", c.primaryColorHex)
+            put("secondaryColorHex", c.secondaryColorHex)
+            put("tertiaryColorHex", c.tertiaryColorHex)
+            put("strokeWidthDp", c.strokeWidthDp.toDouble())
+            put("glowRadiusDp", c.glowRadiusDp.toDouble())
+            put("doubleRing", c.doubleRing)
+            put("ornament", c.ornament.name)
+            put("speedMultiplier", c.speedMultiplier.toDouble())
+        }
+
+    private fun decodeFrameJson(obj: org.json.JSONObject?): com.example.domain.model.ModularFrameConfig {
+        if (obj == null) return com.example.domain.model.ModularFrameConfig()
+        return com.example.domain.model.ModularFrameConfig(
+            shape = com.example.domain.model.FrameShape.fromName(obj.optString("shape")),
+            strokeStyle = com.example.domain.model.FrameStrokeStyle.fromName(obj.optString("strokeStyle")),
+            primaryColorHex = obj.optString("primaryColorHex", "#33C9FF"),
+            secondaryColorHex = obj.optString("secondaryColorHex", "#7B4DFF"),
+            tertiaryColorHex = obj.optString("tertiaryColorHex", "#22D3EE"),
+            strokeWidthDp = obj.optDouble("strokeWidthDp", 3.5).toFloat(),
+            glowRadiusDp = obj.optDouble("glowRadiusDp", 12.0).toFloat(),
+            doubleRing = obj.optBoolean("doubleRing", true),
+            ornament = com.example.domain.model.FrameOrnament.fromName(obj.optString("ornament")),
+            speedMultiplier = obj.optDouble("speedMultiplier", 1.0).toFloat(),
+        ).clamped()
+    }
+
+    private fun encodeEffectJson(e: com.example.domain.model.ModularEffectConfig): org.json.JSONObject =
+        org.json.JSONObject().apply {
+            val c = e.clamped()
+            put("effectType", c.effectType.name)
+            put("accentColorHex", c.accentColorHex)
+            put("secondaryColorHex", c.secondaryColorHex)
+            put("speedMultiplier", c.speedMultiplier.toDouble())
+            put("intensity", c.intensity.toDouble())
+        }
+
+    private fun decodeEffectJson(obj: org.json.JSONObject?): com.example.domain.model.ModularEffectConfig {
+        if (obj == null) return com.example.domain.model.ModularEffectConfig()
+        return com.example.domain.model.ModularEffectConfig(
+            effectType = com.example.domain.model.ProfileEffectType.fromName(obj.optString("effectType")),
+            accentColorHex = obj.optString("accentColorHex", "#33C9FF"),
+            secondaryColorHex = obj.optString("secondaryColorHex", "#7B4DFF"),
+            speedMultiplier = obj.optDouble("speedMultiplier", 1.0).toFloat(),
+            intensity = obj.optDouble("intensity", 0.7).toFloat(),
+        ).clamped()
+    }
+
+    private fun encodeLocalPresetsJson(list: List<com.example.domain.model.CommunityCosmeticPreset>): String {
+        val arr = org.json.JSONArray()
+        list.forEach { p ->
+            arr.put(
+                org.json.JSONObject().apply {
+                    put("cosmeticId", p.cosmeticId)
+                    put("authorId", p.authorId)
+                    put("authorName", p.authorName)
+                    put("name", p.name)
+                    put("description", p.description)
+                    put("kind", p.kind.name)
+                    put("frameConfig", encodeFrameJson(p.frameConfig))
+                    put("effectConfig", encodeEffectJson(p.effectConfig))
+                    put("usageCount", p.usageCount)
+                    put("updatedAtMs", p.updatedAtMs)
+                },
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeLocalPresetsJson(raw: String): List<com.example.domain.model.CommunityCosmeticPreset> =
+        runCatching {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        com.example.domain.model.CommunityCosmeticPreset(
+                            cosmeticId = o.optString("cosmeticId"),
+                            authorId = o.optString("authorId"),
+                            authorName = o.optString("authorName"),
+                            name = o.optString("name"),
+                            description = o.optString("description"),
+                            kind = com.example.domain.model.CosmeticKind.fromName(o.optString("kind")),
+                            frameConfig = decodeFrameJson(o.optJSONObject("frameConfig")),
+                            effectConfig = decodeEffectJson(o.optJSONObject("effectConfig")),
+                            usageCount = o.optInt("usageCount", 0),
+                            updatedAtMs = o.optLong("updatedAtMs", 0L),
+                        ),
+                    )
+                }
+            }
+        }.getOrElse { emptyList() }
+
+    val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
+        AppSettings(
+            themePresetId = prefs[Keys.THEME_PRESET] ?: "cristal_artico",
+            preferredAudio = prefs[Keys.PREFERRED_AUDIO]
+                ?.let { runCatching { AudioTrackType.valueOf(it) }.getOrNull() }
+                ?: AudioTrackType.SUB,
+            preferredServer = prefs[Keys.PREFERRED_SERVER]
+                ?.takeUnless { it.equals("UPNShare", ignoreCase = true) }
+                ?: "HLS",
+            seekSeconds = prefs[Keys.SEEK_SECONDS] ?: 10,
+            autoPlayNext = prefs[Keys.AUTO_PLAY_NEXT] ?: true,
+            baseUrl = UrlSecurity.normalizePublicBaseUrl(prefs[Keys.BASE_URL])
+                ?: UrlSecurity.DEFAULT_BASE_URL,
+            userAgentProfile = prefs[Keys.USER_AGENT_PROFILE]
+                ?.let { runCatching { UserAgentProfile.valueOf(it) }.getOrNull() }
+                ?: UserAgentProfile.CHROME_DESKTOP,
+            compactGrid = prefs[Keys.COMPACT_GRID] ?: false,
+            dailyGoalMinutes = (prefs[Keys.DAILY_GOAL_MINUTES] ?: 60).coerceIn(15, 360),
+        )
+    }
+
+    suspend fun getLastSyncedUid(): String? =
+        context.settingsDataStore.data.first()[Keys.LAST_SYNCED_UID]?.takeIf { it.isNotBlank() }
+
+    suspend fun setLastSyncedUid(uid: String?) {
+        context.settingsDataStore.edit { prefs ->
+            if (uid.isNullOrBlank()) {
+                prefs.remove(Keys.LAST_SYNCED_UID)
+            } else {
+                prefs[Keys.LAST_SYNCED_UID] = uid
+            }
+        }
+    }
+
+    suspend fun getSettingsUpdatedAtMs(): Long =
+        context.settingsDataStore.data.first()[Keys.SETTINGS_UPDATED_AT_MS] ?: 0L
+
+    suspend fun applyRemoteSettings(remote: AppSettings, remoteUpdatedAtMs: Long) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.THEME_PRESET] = remote.themePresetId
+            prefs[Keys.PREFERRED_AUDIO] = remote.preferredAudio.name
+            prefs[Keys.PREFERRED_SERVER] = remote.preferredServer
+            prefs[Keys.SEEK_SECONDS] = remote.seekSeconds
+            prefs[Keys.AUTO_PLAY_NEXT] = remote.autoPlayNext
+            prefs[Keys.COMPACT_GRID] = remote.compactGrid
+            prefs[Keys.DAILY_GOAL_MINUTES] = remote.dailyGoalMinutes.coerceIn(15, 360)
+            prefs[Keys.SETTINGS_UPDATED_AT_MS] = remoteUpdatedAtMs
+        }
+    }
+
+    suspend fun updateThemePreset(presetId: String) {
+        context.settingsDataStore.edit {
+            it[Keys.THEME_PRESET] = presetId
+            it[Keys.SETTINGS_UPDATED_AT_MS] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun updatePreferredAudio(audio: AudioTrackType) {
+        context.settingsDataStore.edit {
+            it[Keys.PREFERRED_AUDIO] = audio.name
+            it[Keys.SETTINGS_UPDATED_AT_MS] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun updatePreferredServer(server: String) {
+        val normalized = if (server.equals("UPNShare", ignoreCase = true)) "HLS" else server
+        context.settingsDataStore.edit {
+            it[Keys.PREFERRED_SERVER] = normalized
+            it[Keys.SETTINGS_UPDATED_AT_MS] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun updateSeekSeconds(seconds: Int) {
+        context.settingsDataStore.edit {
+            it[Keys.SEEK_SECONDS] = seconds
+            it[Keys.SETTINGS_UPDATED_AT_MS] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun updateAutoPlayNext(enabled: Boolean) {
+        context.settingsDataStore.edit {
+            it[Keys.AUTO_PLAY_NEXT] = enabled
+            it[Keys.SETTINGS_UPDATED_AT_MS] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun updateBaseUrl(url: String): Boolean {
+        val normalized = if (url.isBlank()) {
+            UrlSecurity.DEFAULT_BASE_URL
+        } else {
+            UrlSecurity.normalizePublicBaseUrl(url) ?: return false
+        }
+        context.settingsDataStore.edit { it[Keys.BASE_URL] = normalized }
+        return true
+    }
+
+    suspend fun updateUserAgentProfile(profile: UserAgentProfile) {
+        context.settingsDataStore.edit { it[Keys.USER_AGENT_PROFILE] = profile.name }
+    }
+
+    suspend fun updateCompactGrid(compact: Boolean) {
+        context.settingsDataStore.edit {
+            it[Keys.COMPACT_GRID] = compact
+            it[Keys.SETTINGS_UPDATED_AT_MS] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun updateDailyGoalMinutes(minutes: Int) {
+        context.settingsDataStore.edit {
+            it[Keys.DAILY_GOAL_MINUTES] = minutes.coerceIn(15, 360)
+            it[Keys.SETTINGS_UPDATED_AT_MS] = System.currentTimeMillis()
+        }
+    }
+}

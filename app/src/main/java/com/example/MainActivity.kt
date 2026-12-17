@@ -1,0 +1,382 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
+import com.example.domain.model.AppSettings
+import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.BannedAccountScreen
+import com.example.ui.auth.CloudSessionViewModel
+import com.example.ui.auth.authStateFlow
+import com.example.ui.navigation.AdminConsoleRoute
+import com.example.ui.navigation.AnimeDetailRoute
+import com.example.ui.navigation.CollectionRoute
+import com.example.ui.navigation.FloatingBottomDock
+import com.example.ui.navigation.HomeRoute
+import com.example.ui.navigation.PlayerRoute
+import com.example.ui.navigation.ProfileRoute
+import com.example.ui.navigation.PublicProfileRoute
+import com.example.ui.navigation.SearchRoute
+import com.example.ui.navigation.SettingsRoute
+import com.example.ui.navigation.StatsRoute
+import com.example.ui.navigation.TopLevelTab
+import com.example.ui.screens.admin.AdminConsoleScreen
+import com.example.ui.screens.admin.AdminConsoleViewModel
+import com.example.ui.screens.collection.CollectionScreen
+import com.example.ui.screens.collection.CollectionViewModel
+import com.example.ui.screens.detail.AnimeDetailScreen
+import com.example.ui.screens.detail.AnimeDetailViewModel
+import com.example.ui.screens.home.HomeScreen
+import com.example.ui.screens.home.HomeViewModel
+import com.example.ui.screens.player.PlayerScreen
+import com.example.ui.screens.player.PlayerViewModel
+import com.example.ui.screens.profile.ProfileHubScreen
+import com.example.ui.screens.profile.ProfileViewModel
+import com.example.ui.screens.profile.PublicProfileScreen
+import com.example.ui.screens.search.SearchScreen
+import com.example.ui.screens.search.SearchViewModel
+import com.example.ui.screens.settings.SettingsScreen
+import com.example.ui.screens.settings.SettingsViewModel
+import com.example.ui.screens.stats.StatsScreen
+import com.example.ui.screens.stats.StatsViewModel
+import com.example.ui.theme.ArcticBackdrop
+import com.example.ui.theme.KoriAnimeTheme
+import com.example.ui.theme.ThemePreset
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
+        val app = application as KoriAnimeApp
+        setContent {
+            val settings by app.container.animeRepository.settingsFlow
+                .collectAsStateWithLifecycle(initialValue = AppSettings())
+            val preset = ThemePreset.fromId(settings.themePresetId)
+
+            KoriAnimeTheme(preset = preset) {
+                AppAuthGate(app = app)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppAuthGate(app: KoriAnimeApp) {
+    val auth = Firebase.auth
+    val preferences = app.container.preferencesRepository
+    val scope = rememberCoroutineScope()
+    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val authSkippedState by preferences.authSkippedFlow.collectAsStateWithLifecycle(initialValue = null)
+    val user = currentUser
+
+    when {
+        user != null -> {
+            val uid = user.uid
+            key(uid) {
+                val cloudSessionViewModel: CloudSessionViewModel = viewModel(
+                    key = uid,
+                    factory = CloudSessionViewModel.factory(
+                        syncCoordinator = app.container.firestoreSyncCoordinator,
+                        currentUserId = uid,
+                    ),
+                )
+                // Keep session ViewModel active across tab switches
+                cloudSessionViewModel.syncState.collectAsStateWithLifecycle()
+                KoriAnimeRoot(app = app, currentUserId = uid)
+            }
+        }
+
+        authSkippedState == null -> {
+            ArcticBackdrop {}
+        }
+
+        authSkippedState == true -> {
+            key("guest") {
+                KoriAnimeRoot(app = app, currentUserId = "guest")
+            }
+        }
+
+        else -> {
+            AuthScreen(
+                onAuthSuccess = {
+                    scope.launch { preferences.setAuthSkipped(false) }
+                },
+                onSkipAuth = {
+                    scope.launch { preferences.setAuthSkipped(true) }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun KoriAnimeRoot(
+    app: KoriAnimeApp,
+    currentUserId: String,
+) {
+    val repository = app.container.animeRepository
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentDest = backStackEntry?.destination
+
+    val currentTab = when {
+        currentDest?.hasRoute<HomeRoute>() == true -> TopLevelTab.HOME
+        currentDest?.hasRoute<SearchRoute>() == true -> TopLevelTab.SEARCH
+        currentDest?.hasRoute<CollectionRoute>() == true -> TopLevelTab.COLLECTION
+        currentDest?.hasRoute<StatsRoute>() == true -> TopLevelTab.STATS
+        currentDest?.hasRoute<ProfileRoute>() == true -> TopLevelTab.PROFILE
+        else -> null
+    }
+
+    val homeViewModel: HomeViewModel = viewModel(
+        key = "home_$currentUserId",
+        factory = HomeViewModel.factory(repository),
+    )
+    val searchViewModel: SearchViewModel = viewModel(
+        key = "search_$currentUserId",
+        factory = SearchViewModel.factory(repository),
+    )
+    val collectionViewModel: CollectionViewModel = viewModel(
+        key = "collection_$currentUserId",
+        factory = CollectionViewModel.factory(repository),
+    )
+    val profileViewModel: ProfileViewModel = viewModel(
+        key = "profile_$currentUserId",
+        factory = ProfileViewModel.factory(
+            animeRepository = repository,
+            preferences = app.container.preferencesRepository,
+            communityRepo = app.container.communityProfileRepository,
+            adminRepo = app.container.adminControlRepository,
+            currentUserId = currentUserId,
+        ),
+    )
+    val ownProfile by profileViewModel.ownProfile.collectAsStateWithLifecycle()
+    val ownBanRecord by profileViewModel.ownBanRecord.collectAsStateWithLifecycle()
+    val activeGlobalEvents by profileViewModel.activeGlobalEvents.collectAsStateWithLifecycle()
+    val dockReservedPadding = 92.dp
+
+    if (ownBanRecord?.banned == true && !profileViewModel.isDeveloperAdmin) {
+        BannedAccountScreen(
+            banRecord = ownBanRecord!!,
+            onSignOut = { Firebase.auth.signOut() },
+        )
+        return
+    }
+
+    fun navigateTopTab(route: Any) {
+        navController.navigate(route) {
+            popUpTo(HomeRoute) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    ArcticBackdrop {
+        Box(modifier = Modifier.fillMaxSize()) {
+            NavHost(
+                navController = navController,
+                startDestination = HomeRoute,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                composable<HomeRoute> {
+                    HomeScreen(
+                        viewModel = homeViewModel,
+                        onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
+                        onOpenSearch = { navigateTopTab(SearchRoute) },
+                        onPlayEpisode = { slug, episodeNumber, animeTitle, posterUrl, categoryId ->
+                            navController.navigate(
+                                PlayerRoute(
+                                    slug = slug,
+                                    episodeNumber = episodeNumber,
+                                    animeTitle = animeTitle,
+                                    posterUrl = posterUrl,
+                                    categoryId = categoryId,
+                                ),
+                            )
+                        },
+                        contentBottomPadding = dockReservedPadding,
+                        profilePreview = ownProfile,
+                        activeGlobalEvents = activeGlobalEvents,
+                        onOpenProfile = { navigateTopTab(ProfileRoute) },
+                    )
+                }
+
+                composable<SearchRoute> {
+                    SearchScreen(
+                        viewModel = searchViewModel,
+                        onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
+                        contentBottomPadding = dockReservedPadding,
+                    )
+                }
+
+                composable<CollectionRoute> {
+                    CollectionScreen(
+                        viewModel = collectionViewModel,
+                        onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
+                        onPlayEpisode = { slug, episodeNumber, animeTitle, posterUrl, categoryId ->
+                            navController.navigate(
+                                PlayerRoute(
+                                    slug = slug,
+                                    episodeNumber = episodeNumber,
+                                    animeTitle = animeTitle,
+                                    posterUrl = posterUrl,
+                                    categoryId = categoryId,
+                                ),
+                            )
+                        },
+                        onExploreSearch = { navigateTopTab(SearchRoute) },
+                        onExploreHome = { navigateTopTab(HomeRoute) },
+                        contentBottomPadding = dockReservedPadding,
+                    )
+                }
+
+                composable<StatsRoute> {
+                    val statsViewModel: StatsViewModel = viewModel(
+                        key = "stats_$currentUserId",
+                        factory = StatsViewModel.factory(repository),
+                    )
+                    StatsScreen(
+                        viewModel = statsViewModel,
+                        onPlayTitle = { metric ->
+                            navController.navigate(
+                                PlayerRoute(
+                                    slug = metric.slug,
+                                    episodeNumber = metric.lastEpisodeNumber,
+                                    animeTitle = metric.title,
+                                    posterUrl = metric.posterUrl,
+                                    categoryId = metric.categoryId,
+                                ),
+                            )
+                        },
+                        onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
+                        contentBottomPadding = dockReservedPadding,
+                    )
+                }
+
+                composable<ProfileRoute> {
+                    ProfileHubScreen(
+                        viewModel = profileViewModel,
+                        onOpenSettings = { navController.navigate(SettingsRoute) },
+                        onOpenAdminConsole = { navController.navigate(AdminConsoleRoute) },
+                        onOpenPublicProfile = { uid -> navController.navigate(PublicProfileRoute(uid)) },
+                        onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
+                        contentBottomPadding = dockReservedPadding,
+                    )
+                }
+
+                composable<AdminConsoleRoute> {
+                    val adminViewModel: AdminConsoleViewModel = viewModel(
+                        key = "admin_$currentUserId",
+                        factory = AdminConsoleViewModel.factory(
+                            communityRepo = app.container.communityProfileRepository,
+                            adminRepo = app.container.adminControlRepository,
+                        ),
+                    )
+                    AdminConsoleScreen(
+                        viewModel = adminViewModel,
+                        ownProfile = ownProfile,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+
+                composable<PublicProfileRoute> { entry ->
+                    val route = entry.toRoute<PublicProfileRoute>()
+                    PublicProfileScreen(
+                        userId = route.userId,
+                        viewModel = profileViewModel,
+                        onBack = { navController.popBackStack() },
+                        onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
+                    )
+                }
+
+                composable<SettingsRoute> {
+                    val settingsViewModel: SettingsViewModel = viewModel(
+                        key = "settings_$currentUserId",
+                        factory = SettingsViewModel.factory(repository),
+                    )
+                    SettingsScreen(
+                        viewModel = settingsViewModel,
+                        contentBottomPadding = 24.dp,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+
+                composable<AnimeDetailRoute> { entry ->
+                    val route = entry.toRoute<AnimeDetailRoute>()
+                    val detailVm: AnimeDetailViewModel = viewModel(
+                        key = "detail_${route.slug}",
+                        factory = AnimeDetailViewModel.factory(route.slug, repository),
+                    )
+                    AnimeDetailScreen(
+                        viewModel = detailVm,
+                        onBack = { navController.popBackStack() },
+                        onPlayEpisode = { detail, epNum ->
+                            navController.navigate(
+                                PlayerRoute(
+                                    slug = detail.slug,
+                                    episodeNumber = epNum,
+                                    animeTitle = detail.title,
+                                    posterUrl = detail.posterUrl,
+                                    categoryId = detail.categoryId,
+                                ),
+                            )
+                        },
+                    )
+                }
+
+                composable<PlayerRoute> { entry ->
+                    val route = entry.toRoute<PlayerRoute>()
+                    val playerVm: PlayerViewModel = viewModel(
+                        key = "player_${route.slug}_${route.episodeNumber}",
+                        factory = PlayerViewModel.factory(
+                            slug = route.slug,
+                            episodeNumber = route.episodeNumber,
+                            animeTitle = route.animeTitle,
+                            posterUrl = route.posterUrl,
+                            categoryId = route.categoryId,
+                            repository = repository,
+                        ),
+                    )
+                    PlayerScreen(
+                        animeTitle = route.animeTitle,
+                        viewModel = playerVm,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+            }
+
+            if (currentTab != null) {
+                FloatingBottomDock(
+                    selectedTab = currentTab,
+                    onSelectTab = { tab -> navigateTopTab(tab.route) },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
+            }
+        }
+    }
+}

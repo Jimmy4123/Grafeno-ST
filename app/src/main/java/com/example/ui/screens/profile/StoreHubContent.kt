@@ -1,0 +1,1088 @@
+package com.example.ui.screens.profile
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.ShoppingBag
+import androidx.compose.material.icons.rounded.Stars
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.domain.model.PointsEconomySummary
+import com.example.domain.model.PublicUserProfile
+import com.example.domain.model.StarterCosmeticsCatalog
+import com.example.domain.model.StoreCategory
+import com.example.domain.model.StoreCosmeticItem
+import com.example.domain.model.StoreWalletState
+import com.example.ui.components.GlobalCommentIdentityHeader
+import com.example.ui.components.ModularFramedAvatar
+import com.example.ui.components.ProfileBannerBackdrop
+import com.example.ui.components.parseHexColorOrFallback
+import com.example.ui.theme.GlassCard
+import com.example.ui.theme.KoriPalette
+import com.example.ui.theme.LocalArcticTheme
+import kotlin.math.roundToInt
+
+enum class StoreSubTab(val label: String) {
+    CATALOG("Catálogo"),
+    INVENTORY("Mi Inventario"),
+}
+
+private enum class InventoryPreviewMode(val label: String) {
+    PROFILE("Vista Perfil"),
+    COMMENT("Vista Comentario"),
+}
+
+fun LazyListScope.storeHubItems(
+    ownProfile: PublicUserProfile,
+    catalog: List<StoreCosmeticItem>,
+    wallet: StoreWalletState,
+    economy: PointsEconomySummary,
+    selectedSubTab: StoreSubTab,
+    onSelectSubTab: (StoreSubTab) -> Unit,
+    selectedCategory: StoreCategory,
+    onSelectCategory: (StoreCategory) -> Unit,
+    isStoreBusy: Boolean,
+    onPurchaseOrEquip: (StoreCosmeticItem) -> Unit,
+    onEquipOwned: (StoreCosmeticItem) -> Unit,
+    onApplyAdjustments: (
+        framePrimaryHex: String,
+        frameSecondaryHex: String,
+        effectAccentHex: String,
+        effectIntensity: Float,
+        effectSpeed: Float,
+        bannerAlignX: Float,
+        bannerAlignY: Float,
+        frameScale: Float,
+    ) -> Unit,
+    isItemOwned: (StoreCosmeticItem) -> Boolean,
+    isItemEquipped: (StoreCosmeticItem) -> Boolean,
+) {
+    // 1. Points Wallet Summary + Sub-Tab Switcher
+    item(key = "store_wallet_banner") {
+        StoreWalletHeaderCard(
+            economy = economy,
+            ownedCount = catalog.count { isItemOwned(it) },
+            totalCount = catalog.size,
+            selectedSubTab = selectedSubTab,
+            onSelectSubTab = onSelectSubTab,
+        )
+    }
+
+    when (selectedSubTab) {
+        StoreSubTab.CATALOG -> {
+            item(key = "store_category_chips") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StoreCategory.entries.forEach { category ->
+                        val active = selectedCategory == category
+                        val presetTheme = LocalArcticTheme.current
+                        Surface(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSelectCategory(category) }
+                                .testTag("store_cat_${category.name.lowercase()}"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (active) presetTheme.primaryAccent else presetTheme.glassSurface,
+                            border = BorderStroke(1.dp, presetTheme.glassBorder),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = category.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (active) presetTheme.onPrimaryAccent else KoriPalette.TextPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val visibleItems = catalog
+                .filter { it.active }
+                .filter { selectedCategory == StoreCategory.ALL || it.category == selectedCategory }
+                .sortedWith(
+                    compareByDescending<StoreCosmeticItem> { it.featured }
+                        .thenBy { it.pricePoints },
+                )
+
+            if (visibleItems.isEmpty()) {
+                item(key = "store_empty") {
+                    GlassCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(20.dp),
+                    ) {
+                        Text(
+                            text = "No hay artículos activos en esta categoría todavía.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = KoriPalette.TextSecondary,
+                        )
+                    }
+                }
+            } else {
+                val itemRows = visibleItems.chunked(2)
+                items(
+                    items = itemRows,
+                    key = { pair -> "catalog_row_${pair.joinToString("_") { it.itemId }}" },
+                ) { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        pair.forEach { item ->
+                            val owned = isItemOwned(item)
+                            val equipped = isItemEquipped(item)
+                            StoreCatalogGridCard(
+                                item = item,
+                                ownProfile = ownProfile,
+                                owned = owned,
+                                equipped = equipped,
+                                availablePoints = economy.availablePoints,
+                                busy = isStoreBusy,
+                                onAction = { onPurchaseOrEquip(item) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        StoreSubTab.INVENTORY -> {
+            item(key = "store_inventory_customizer") {
+                val ownedItems = catalog.filter { it.active && isItemOwned(it) }
+                InventoryLiveCustomizerSection(
+                    ownProfile = ownProfile,
+                    ownedItems = ownedItems,
+                    isItemEquipped = isItemEquipped,
+                    busy = isStoreBusy,
+                    onEquipOwned = onEquipOwned,
+                    onApplyAdjustments = onApplyAdjustments,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoreWalletHeaderCard(
+    economy: PointsEconomySummary,
+    ownedCount: Int,
+    totalCount: Int,
+    selectedSubTab: StoreSubTab,
+    onSelectSubTab: (StoreSubTab) -> Unit,
+) {
+    val presetTheme = LocalArcticTheme.current
+    GlassCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("store_wallet_card"),
+        shape = RoundedCornerShape(24.dp),
+        borderColor = presetTheme.primaryAccent.copy(alpha = 0.35f),
+        contentPadding = PaddingValues(16.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Stars,
+                            contentDescription = null,
+                            tint = KoriPalette.BadgeAmber,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = "${economy.availablePoints} pts",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = KoriPalette.TextPrimary,
+                        )
+                    }
+                    Text(
+                        text = if (economy.bonusPoints > 0) {
+                            "+${PointsEconomySummary.POINTS_PER_EPISODE}/ep • +${PointsEconomySummary.POINTS_PER_COMPLETED_TITLE}/serie • Bonus +${economy.bonusPoints} pts"
+                        } else {
+                            "+${PointsEconomySummary.POINTS_PER_EPISODE} por episodio • +${PointsEconomySummary.POINTS_PER_COMPLETED_TITLE} por serie completada"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = KoriPalette.TextSecondary,
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = presetTheme.activePillBg,
+                    border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.35f)),
+                ) {
+                    Text(
+                        text = "$ownedCount/$totalCount",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = presetTheme.primaryAccent,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(presetTheme.glassSurfaceElevated)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                StoreSubTab.entries.forEach { tab ->
+                    val active = selectedSubTab == tab
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (active) presetTheme.primaryAccent else presetTheme.glassSurface.copy(alpha = 0f))
+                            .clickable { onSelectSubTab(tab) }
+                            .testTag("store_subtab_${tab.name.lowercase()}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) presetTheme.onPrimaryAccent else KoriPalette.TextSecondary,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoreCatalogGridCard(
+    item: StoreCosmeticItem,
+    ownProfile: PublicUserProfile,
+    owned: Boolean,
+    equipped: Boolean,
+    availablePoints: Int,
+    busy: Boolean,
+    onAction: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val presetTheme = LocalArcticTheme.current
+    val rarityColor = parseHexColorOrFallback(item.rarity.accentHex, presetTheme.primaryAccent)
+    val canAfford = availablePoints >= item.pricePoints
+
+    GlassCard(
+        modifier = modifier.testTag("store_item_${item.itemId}"),
+        shape = RoundedCornerShape(20.dp),
+        borderColor = if (equipped) {
+            presetTheme.primaryAccent.copy(alpha = 0.75f)
+        } else {
+            presetTheme.glassBorder
+        },
+        contentPadding = PaddingValues(10.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Top visual showcase box
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(104.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .border(1.dp, rarityColor.copy(alpha = 0.4f), RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                ProfileBannerBackdrop(
+                    bannerType = if (item.category == StoreCategory.BANNER) item.mediaType else ownProfile.bannerType,
+                    bannerValue = if (item.category == StoreCategory.BANNER) item.mediaValue else ownProfile.bannerValue,
+                    effectConfig = if (item.category == StoreCategory.EFFECT) item.effectConfig else ownProfile.activeEffect,
+                    bannerAlignX = ownProfile.bannerAlignX,
+                    bannerAlignY = ownProfile.bannerAlignY,
+                    animate = item.category == StoreCategory.FRAME || item.category == StoreCategory.EFFECT,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (item.category == StoreCategory.AVATAR || item.category == StoreCategory.FRAME) {
+                    ModularFramedAvatar(
+                        avatarType = if (item.category == StoreCategory.AVATAR) item.mediaType else ownProfile.avatarType,
+                        avatarValue = if (item.category == StoreCategory.AVATAR) item.mediaValue else ownProfile.avatarValue,
+                        username = ownProfile.username,
+                        frameConfig = if (item.category == StoreCategory.FRAME) item.frameConfig else ownProfile.activeFrame,
+                        size = 62.dp,
+                        animate = item.category == StoreCategory.FRAME,
+                    )
+                }
+
+                // Rarity pill (top-start)
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    color = presetTheme.bgBottom.copy(alpha = 0.84f),
+                    border = BorderStroke(1.dp, rarityColor.copy(alpha = 0.55f)),
+                ) {
+                    Text(
+                        text = if (item.rarity.name == "LIMITED") "Limitado" else item.rarity.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = rarityColor,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+
+                // Category chip (bottom-end)
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    color = presetTheme.bgBottom.copy(alpha = 0.78f),
+                ) {
+                    Text(
+                        text = item.category.singularLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = KoriPalette.TextPrimary,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+
+            // Title & compact description
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = KoriPalette.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = item.description.ifBlank { item.category.singularLabel },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = KoriPalette.TextSecondary,
+                    maxLines = 2,
+                    minLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            // Price row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = presetTheme.glassSurfaceElevated,
+                ) {
+                    Text(
+                        text = if (item.isFreeStarter) "Inicial" else "${item.pricePoints} pts",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (item.isFreeStarter) KoriPalette.BadgeEmerald else KoriPalette.BadgeAmber,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+                if (owned && !equipped) {
+                    Text(
+                        text = "En tu colección",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = KoriPalette.TextMuted,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            // Action CTA (48.dp touch target)
+            when {
+                equipped -> {
+                    OutlinedButton(
+                        onClick = onAction,
+                        enabled = false,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        border = BorderStroke(1.dp, KoriPalette.BadgeEmerald.copy(alpha = 0.7f)),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = KoriPalette.BadgeEmerald,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "Equipado",
+                            color = KoriPalette.BadgeEmerald,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                owned -> {
+                    Button(
+                        onClick = onAction,
+                        enabled = !busy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("equip_store_item_${item.itemId}"),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = presetTheme.activePillBg,
+                            contentColor = presetTheme.primaryAccent,
+                        ),
+                    ) {
+                        Text("Equipar", fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+
+                canAfford -> {
+                    Button(
+                        onClick = onAction,
+                        enabled = !busy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("buy_store_item_${item.itemId}"),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = presetTheme.primaryAccent,
+                            contentColor = presetTheme.onPrimaryAccent,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ShoppingBag,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text("Obtener", fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+
+                else -> {
+                    OutlinedButton(
+                        onClick = onAction,
+                        enabled = !busy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        border = BorderStroke(1.dp, presetTheme.glassBorder),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = KoriPalette.TextMuted,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Faltan ${item.pricePoints - availablePoints}",
+                            color = KoriPalette.TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InventoryLiveCustomizerSection(
+    ownProfile: PublicUserProfile,
+    ownedItems: List<StoreCosmeticItem>,
+    isItemEquipped: (StoreCosmeticItem) -> Boolean,
+    busy: Boolean,
+    onEquipOwned: (StoreCosmeticItem) -> Unit,
+    onApplyAdjustments: (
+        framePrimaryHex: String,
+        frameSecondaryHex: String,
+        effectAccentHex: String,
+        effectIntensity: Float,
+        effectSpeed: Float,
+        bannerAlignX: Float,
+        bannerAlignY: Float,
+        frameScale: Float,
+    ) -> Unit,
+) {
+    val presetTheme = LocalArcticTheme.current
+    var previewMode by remember { mutableStateOf(InventoryPreviewMode.PROFILE) }
+    var selectedInventoryCat by remember { mutableStateOf(StoreCategory.FRAME) }
+
+    var framePrimaryHex by remember(ownProfile.activeFrame.primaryColorHex) {
+        mutableStateOf(ownProfile.activeFrame.primaryColorHex)
+    }
+    var frameSecondaryHex by remember(ownProfile.activeFrame.secondaryColorHex) {
+        mutableStateOf(ownProfile.activeFrame.secondaryColorHex)
+    }
+    var effectAccentHex by remember(ownProfile.activeEffect.accentColorHex) {
+        mutableStateOf(ownProfile.activeEffect.accentColorHex)
+    }
+    var effectIntensity by remember(ownProfile.activeEffect.intensity) {
+        mutableFloatStateOf(ownProfile.activeEffect.intensity)
+    }
+    var effectSpeed by remember(ownProfile.activeEffect.speedMultiplier) {
+        mutableFloatStateOf(ownProfile.activeEffect.speedMultiplier)
+    }
+    var bannerAlignX by remember(ownProfile.bannerAlignX) {
+        mutableFloatStateOf(ownProfile.bannerAlignX)
+    }
+    var bannerAlignY by remember(ownProfile.bannerAlignY) {
+        mutableFloatStateOf(ownProfile.bannerAlignY)
+    }
+    var frameScale by remember(ownProfile.frameScale) {
+        mutableFloatStateOf(ownProfile.frameScale)
+    }
+
+    val liveDraftProfile = remember(
+        ownProfile,
+        framePrimaryHex,
+        frameSecondaryHex,
+        effectAccentHex,
+        effectIntensity,
+        effectSpeed,
+        bannerAlignX,
+        bannerAlignY,
+        frameScale,
+    ) {
+        ownProfile.copy(
+            bannerAlignX = bannerAlignX,
+            bannerAlignY = bannerAlignY,
+            frameScale = frameScale,
+            activeFrame = ownProfile.activeFrame.copy(
+                primaryColorHex = framePrimaryHex,
+                secondaryColorHex = frameSecondaryHex,
+            ).clamped(),
+            activeEffect = ownProfile.activeEffect.copy(
+                accentColorHex = effectAccentHex,
+                secondaryColorHex = frameSecondaryHex,
+                intensity = effectIntensity,
+                speedMultiplier = effectSpeed,
+            ).clamped(),
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // 1. Live Dual Preview Card
+        GlassCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("inventory_live_preview_card"),
+            shape = RoundedCornerShape(24.dp),
+            borderColor = presetTheme.primaryAccent.copy(alpha = 0.35f),
+            contentPadding = PaddingValues(14.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Vista previa global en vivo",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = KoriPalette.TextPrimary,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        InventoryPreviewMode.entries.forEach { mode ->
+                            val selected = previewMode == mode
+                            Surface(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { previewMode = mode },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) presetTheme.primaryAccent else presetTheme.glassSurfaceElevated,
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (selected) presetTheme.onPrimaryAccent else KoriPalette.TextSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                when (previewMode) {
+                    InventoryPreviewMode.PROFILE -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(164.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .border(1.dp, presetTheme.glassBorder, RoundedCornerShape(20.dp)),
+                        ) {
+                            ProfileBannerBackdrop(
+                                bannerType = liveDraftProfile.bannerType,
+                                bannerValue = liveDraftProfile.bannerValue,
+                                effectConfig = liveDraftProfile.activeEffect,
+                                bannerAlignX = liveDraftProfile.bannerAlignX,
+                                bannerAlignY = liveDraftProfile.bannerAlignY,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ModularFramedAvatar(
+                                    avatarType = liveDraftProfile.avatarType,
+                                    avatarValue = liveDraftProfile.avatarValue,
+                                    username = liveDraftProfile.username,
+                                    frameConfig = liveDraftProfile.activeFrame,
+                                    size = 78.dp,
+                                    frameScale = liveDraftProfile.frameScale,
+                                )
+                                Column {
+                                    Text(
+                                        text = liveDraftProfile.username,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = KoriPalette.TextPrimary,
+                                    )
+                                    if (liveDraftProfile.currentStatus.isNotBlank()) {
+                                        Text(
+                                            text = liveDraftProfile.currentStatus,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = presetTheme.primaryAccent,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    InventoryPreviewMode.COMMENT -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            GlobalCommentIdentityHeader(
+                                profile = liveDraftProfile,
+                                subtitle = "Episodio 12 • Comentario destacado",
+                            )
+                            Text(
+                                text = "Así lucirán tu banner, marco, efecto e insignia en los comentarios de cada anime.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = KoriPalette.TextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Unlocked Cosmetics Switcher
+        GlassCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            contentPadding = PaddingValues(14.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Tus cosméticos desbloqueados",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = KoriPalette.TextPrimary,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StoreCategory.purchasableCategories.forEach { cat ->
+                        val active = selectedInventoryCat == cat
+                        Surface(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { selectedInventoryCat = cat },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (active) presetTheme.activePillBg else presetTheme.glassSurfaceElevated,
+                            border = BorderStroke(
+                                1.dp,
+                                if (active) presetTheme.primaryAccent else presetTheme.glassBorder,
+                            ),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = cat.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (active) presetTheme.primaryAccent else KoriPalette.TextSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val filteredOwned = ownedItems.filter { it.category == selectedInventoryCat }
+                if (filteredOwned.isEmpty()) {
+                    Text(
+                        text = "Desbloquea artículos en Catálogo para equiparlos aquí.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = KoriPalette.TextSecondary,
+                    )
+                } else {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(filteredOwned, key = { "inv_${it.itemId}" }) { item ->
+                            val equipped = isItemEquipped(item)
+                            Surface(
+                                modifier = Modifier
+                                    .width(126.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { onEquipOwned(item) }
+                                    .testTag("inventory_equip_${item.itemId}"),
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (equipped) presetTheme.activePillBg else presetTheme.glassSurfaceElevated,
+                                border = BorderStroke(
+                                    width = if (equipped) 1.5.dp else 1.dp,
+                                    color = if (equipped) presetTheme.primaryAccent else presetTheme.glassBorder,
+                                ),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(60.dp)
+                                            .clip(RoundedCornerShape(12.dp)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        ProfileBannerBackdrop(
+                                            bannerType = if (item.category == StoreCategory.BANNER) item.mediaType else ownProfile.bannerType,
+                                            bannerValue = if (item.category == StoreCategory.BANNER) item.mediaValue else ownProfile.bannerValue,
+                                            effectConfig = if (item.category == StoreCategory.EFFECT) item.effectConfig else ownProfile.activeEffect,
+                                            animate = false,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                        if (item.category == StoreCategory.AVATAR || item.category == StoreCategory.FRAME) {
+                                            ModularFramedAvatar(
+                                                avatarType = if (item.category == StoreCategory.AVATAR) item.mediaType else ownProfile.avatarType,
+                                                avatarValue = if (item.category == StoreCategory.AVATAR) item.mediaValue else ownProfile.avatarValue,
+                                                username = ownProfile.username,
+                                                frameConfig = if (item.category == StoreCategory.FRAME) item.frameConfig else ownProfile.activeFrame,
+                                                size = 48.dp,
+                                                animate = false,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = KoriPalette.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = if (equipped) "Equipado" else "Equipar",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (equipped) KoriPalette.BadgeEmerald else presetTheme.primaryAccent,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Live Visual Adjustment Controls (Colors, Positions, Effects, Scale)
+        GlassCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("inventory_adjustments_card"),
+            shape = RoundedCornerShape(22.dp),
+            contentPadding = PaddingValues(16.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Ajustes finos de color, posición y efecto",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = KoriPalette.TextPrimary,
+                )
+
+                ColorSwatchPickerRow(
+                    label = "Color principal del marco",
+                    selectedHex = framePrimaryHex,
+                    onSelectHex = { framePrimaryHex = it },
+                )
+                ColorSwatchPickerRow(
+                    label = "Color secundario del marco",
+                    selectedHex = frameSecondaryHex,
+                    onSelectHex = { frameSecondaryHex = it },
+                )
+                ColorSwatchPickerRow(
+                    label = "Acento del efecto",
+                    selectedHex = effectAccentHex,
+                    onSelectHex = { effectAccentHex = it },
+                )
+
+                HorizontalDivider(color = KoriPalette.DividerSubtle)
+
+                LabeledSlider(
+                    label = "Posición horizontal del banner",
+                    valueText = "${(bannerAlignX * 100).roundToInt()}%",
+                    value = bannerAlignX,
+                    valueRange = -1f..1f,
+                    onValueChange = { bannerAlignX = it },
+                )
+                LabeledSlider(
+                    label = "Posición vertical del banner",
+                    valueText = "${(bannerAlignY * 100).roundToInt()}%",
+                    value = bannerAlignY,
+                    valueRange = -1f..1f,
+                    onValueChange = { bannerAlignY = it },
+                )
+                LabeledSlider(
+                    label = "Escala del marco",
+                    valueText = "${(frameScale * 100).roundToInt()}%",
+                    value = frameScale,
+                    valueRange = 0.85f..1.15f,
+                    onValueChange = { frameScale = it },
+                )
+                LabeledSlider(
+                    label = "Intensidad del efecto",
+                    valueText = "${(effectIntensity * 100).roundToInt()}%",
+                    value = effectIntensity,
+                    valueRange = 0.1f..1.0f,
+                    onValueChange = { effectIntensity = it },
+                )
+                LabeledSlider(
+                    label = "Velocidad de animación",
+                    valueText = "${String.format("%.2f", effectSpeed)}x",
+                    value = effectSpeed,
+                    valueRange = 0.35f..2.5f,
+                    onValueChange = { effectSpeed = it },
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            bannerAlignX = 0f
+                            bannerAlignY = 0f
+                            frameScale = 1.0f
+                            effectIntensity = 0.7f
+                            effectSpeed = 1.0f
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, presetTheme.glassBorder),
+                    ) {
+                        Text("Centrar", color = KoriPalette.TextSecondary)
+                    }
+                    Button(
+                        onClick = {
+                            onApplyAdjustments(
+                                framePrimaryHex,
+                                frameSecondaryHex,
+                                effectAccentHex,
+                                effectIntensity,
+                                effectSpeed,
+                                bannerAlignX,
+                                bannerAlignY,
+                                frameScale,
+                            )
+                        },
+                        enabled = !busy,
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .heightIn(min = 48.dp)
+                            .testTag("apply_inventory_adjustments_button"),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = presetTheme.primaryAccent,
+                            contentColor = presetTheme.onPrimaryAccent,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Aplicar ajustes", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ColorSwatchPickerRow(
+    label: String,
+    selectedHex: String,
+    onSelectHex: (String) -> Unit,
+) {
+    val presetTheme = LocalArcticTheme.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = KoriPalette.TextSecondary,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            StarterCosmeticsCatalog.swatches.forEach { hex ->
+                val color = parseHexColorOrFallback(hex, presetTheme.primaryAccent)
+                val selected = selectedHex.equals(hex, ignoreCase = true)
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable { onSelectHex(hex) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(if (selected) 36.dp else 30.dp)
+                            .clip(CircleShape)
+                            .background(color)
+                            .border(
+                                width = if (selected) 2.5.dp else 1.dp,
+                                color = if (selected) KoriPalette.TextPrimary else presetTheme.glassBorder,
+                                shape = CircleShape,
+                            ),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LabeledSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+) {
+    val presetTheme = LocalArcticTheme.current
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = KoriPalette.TextSecondary,
+            )
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.labelMedium,
+                color = presetTheme.primaryAccent,
+            )
+        }
+        Slider(
+            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            colors = SliderDefaults.colors(
+                thumbColor = presetTheme.primaryAccent,
+                activeTrackColor = presetTheme.primaryAccent,
+                inactiveTrackColor = presetTheme.glassSurfaceElevated,
+            ),
+        )
+    }
+}

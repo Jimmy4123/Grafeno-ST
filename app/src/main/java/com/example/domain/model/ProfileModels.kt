@@ -1,0 +1,675 @@
+package com.example.domain.model
+
+import androidx.annotation.DrawableRes
+import com.example.R
+
+enum class FrameShape(val label: String) {
+    CIRCLE("Círculo"),
+    SQUIRCLE("Squircle"),
+    HEXAGON("Hexágono"),
+    OCTAGON("Octágono");
+
+    companion object {
+        fun fromName(raw: String?): FrameShape =
+            entries.firstOrNull { it.name == raw } ?: SQUIRCLE
+    }
+}
+
+enum class FrameStrokeStyle(val label: String) {
+    SOLID("Sólido"),
+    ROTATING_GRADIENT("Degradado vivo"),
+    NEON_PULSE("Pulso neón"),
+    DOUBLE_PRISM("Doble prisma");
+
+    companion object {
+        fun fromName(raw: String?): FrameStrokeStyle =
+            entries.firstOrNull { it.name == raw } ?: ROTATING_GRADIENT
+    }
+}
+
+enum class FrameOrnament(val label: String) {
+    NONE("Sin ornamento"),
+    CARDINAL_DOTS("Puntos cardinales"),
+    CORNER_SPARKS("Destellos"),
+    ORBIT_GEMS("Gemas orbitales"),
+    CYBER_BRACKETS("Visor táctico");
+
+    companion object {
+        fun fromName(raw: String?): FrameOrnament =
+            entries.firstOrNull { it.name == raw } ?: CORNER_SPARKS
+    }
+}
+
+enum class ProfileEffectType(val label: String) {
+    NONE("Sin efecto"),
+    ORBIT_HALO("Halo orbital"),
+    PULSE_AURA("Aura pulsante"),
+    CYBER_SCAN("Escáner luminoso"),
+    RISING_PARTICLES("Partículas estelares"),
+    PRISM_WAVE("Onda prismática");
+
+    companion object {
+        fun fromName(raw: String?): ProfileEffectType =
+            entries.firstOrNull { it.name == raw } ?: ORBIT_HALO
+    }
+}
+
+enum class MediaSourceType {
+    PRESET,
+    DATA_URI,
+    HTTPS_URL;
+
+    companion object {
+        fun fromName(raw: String?): MediaSourceType =
+            entries.firstOrNull { it.name == raw } ?: PRESET
+    }
+}
+
+enum class CosmeticKind(val label: String) {
+    FRAME("Marco"),
+    PROFILE_EFFECT("Animación"),
+    BUNDLE("Conjunto");
+
+    companion object {
+        fun fromName(raw: String?): CosmeticKind =
+            entries.firstOrNull { it.name == raw } ?: BUNDLE
+    }
+}
+
+enum class StoreCategory(val label: String, val singularLabel: String) {
+    ALL("Todo", "Artículo"),
+    AVATAR("Avatares", "Avatar"),
+    BANNER("Banners", "Banner"),
+    FRAME("Marcos", "Marco"),
+    EFFECT("Efectos", "Efecto");
+
+    companion object {
+        fun fromName(raw: String?): StoreCategory =
+            entries.firstOrNull { it.name == raw && it != ALL } ?: FRAME
+
+        val purchasableCategories: List<StoreCategory> = listOf(AVATAR, BANNER, FRAME, EFFECT)
+    }
+}
+
+enum class StoreItemRarity(val label: String, val accentHex: String) {
+    ESSENTIAL("Esencial", "#38BDF8"),
+    FEATURED("Destacado", "#A77BFF"),
+    LIMITED("Edición Limitada", "#F59E0B");
+
+    companion object {
+        fun fromName(raw: String?): StoreItemRarity =
+            entries.firstOrNull { it.name == raw } ?: ESSENTIAL
+    }
+}
+
+data class ModularFrameConfig(
+    val shape: FrameShape = FrameShape.SQUIRCLE,
+    val strokeStyle: FrameStrokeStyle = FrameStrokeStyle.ROTATING_GRADIENT,
+    val primaryColorHex: String = "#33C9FF",
+    val secondaryColorHex: String = "#7B4DFF",
+    val tertiaryColorHex: String = "#22D3EE",
+    val strokeWidthDp: Float = 3.5f,
+    val glowRadiusDp: Float = 12f,
+    val doubleRing: Boolean = true,
+    val ornament: FrameOrnament = FrameOrnament.CORNER_SPARKS,
+    val speedMultiplier: Float = 1.0f,
+) {
+    fun clamped(): ModularFrameConfig = copy(
+        primaryColorHex = normalizeHexColor(primaryColorHex, "#33C9FF"),
+        secondaryColorHex = normalizeHexColor(secondaryColorHex, "#7B4DFF"),
+        tertiaryColorHex = normalizeHexColor(tertiaryColorHex, "#22D3EE"),
+        strokeWidthDp = strokeWidthDp.coerceIn(1.5f, 8.0f),
+        glowRadiusDp = glowRadiusDp.coerceIn(0f, 24f),
+        speedMultiplier = speedMultiplier.coerceIn(0.25f, 3.0f),
+    )
+}
+
+data class ModularEffectConfig(
+    val effectType: ProfileEffectType = ProfileEffectType.ORBIT_HALO,
+    val accentColorHex: String = "#33C9FF",
+    val secondaryColorHex: String = "#7B4DFF",
+    val speedMultiplier: Float = 1.0f,
+    val intensity: Float = 0.7f,
+) {
+    fun clamped(): ModularEffectConfig = copy(
+        accentColorHex = normalizeHexColor(accentColorHex, "#33C9FF"),
+        secondaryColorHex = normalizeHexColor(secondaryColorHex, "#7B4DFF"),
+        speedMultiplier = speedMultiplier.coerceIn(0.25f, 3.0f),
+        intensity = intensity.coerceIn(0.1f, 1.0f),
+    )
+}
+
+data class PinnedFavoriteAnime(
+    val slug: String = "",
+    val title: String = "",
+    val posterUrl: String = "",
+    val categoryName: String = "TV Anime",
+    val score: Double? = null,
+)
+
+data class GenreStatEntry(
+    val genre: String = "",
+    val count: Int = 0,
+    val percentage: Int = 0,
+)
+
+data class PublicUserProfile(
+    val userId: String = "",
+    val username: String = "Explorador",
+    val bio: String = "",
+    val currentStatus: String = "",
+    val avatarType: MediaSourceType = MediaSourceType.PRESET,
+    val avatarValue: String = ProfileArtworkCatalog.DEFAULT_AVATAR_ID,
+    val bannerType: MediaSourceType = MediaSourceType.PRESET,
+    val bannerValue: String = ProfileArtworkCatalog.DEFAULT_BANNER_ID,
+    val bannerAlignX: Float = 0f,
+    val bannerAlignY: Float = 0f,
+    val frameScale: Float = 1.0f,
+    val showPublicLibrary: Boolean = true,
+    val visibleStatuses: List<WatchStatus> = WatchStatus.entries,
+    val badges: List<String> = listOf("Coleccionista"),
+    val activeFrame: ModularFrameConfig = ModularFrameConfig(),
+    val activeEffect: ModularEffectConfig = ModularEffectConfig(),
+    val pinnedFavorites: List<PinnedFavoriteAnime> = emptyList(),
+    val genreStats: List<GenreStatEntry> = emptyList(),
+    val recentActivityTitle: String = "",
+    val recentActivityDetail: String = "",
+    val totalWatchMinutes: Int = 0,
+    val savedCount: Int = 0,
+    val watchingCount: Int = 0,
+    val completedCount: Int = 0,
+    val watchedEpisodesCount: Int = 0,
+    val updatedAtMs: Long = 0L,
+)
+
+data class PublicLibraryItem(
+    val userId: String = "",
+    val slug: String = "",
+    val title: String = "",
+    val categoryId: Int = 1,
+    val categoryName: String = "TV Anime",
+    val posterUrl: String = "",
+    val score: Double? = null,
+    val episodesCount: Int = 0,
+    val watchStatus: WatchStatus = WatchStatus.WATCHING,
+    val lastWatchedEpisode: Int = 0,
+    val updatedAtMs: Long = 0L,
+)
+
+data class CommunityCosmeticPreset(
+    val cosmeticId: String = "",
+    val authorId: String = "",
+    val authorName: String = "",
+    val name: String = "",
+    val description: String = "",
+    val kind: CosmeticKind = CosmeticKind.BUNDLE,
+    val frameConfig: ModularFrameConfig = ModularFrameConfig(),
+    val effectConfig: ModularEffectConfig = ModularEffectConfig(),
+    val usageCount: Int = 0,
+    val updatedAtMs: Long = 0L,
+)
+
+data class StoreCosmeticItem(
+    val itemId: String = "",
+    val category: StoreCategory = StoreCategory.FRAME,
+    val title: String = "",
+    val description: String = "",
+    val rarity: StoreItemRarity = StoreItemRarity.ESSENTIAL,
+    val pricePoints: Int = 0,
+    val mediaType: MediaSourceType = MediaSourceType.PRESET,
+    val mediaValue: String = "",
+    val frameConfig: ModularFrameConfig = ModularFrameConfig(),
+    val effectConfig: ModularEffectConfig = ModularEffectConfig(),
+    val active: Boolean = true,
+    val featured: Boolean = false,
+    val createdBy: String = "catalog_core",
+    val updatedAtMs: Long = 0L,
+) {
+    val isFreeStarter: Boolean get() = pricePoints <= 0
+}
+
+data class StoreWalletState(
+    val ownedItemIds: Set<String> = emptySet(),
+    val spentPoints: Int = 0,
+    val updatedAtMs: Long = 0L,
+)
+
+data class PointsEconomySummary(
+    val welcomeBonus: Int = WELCOME_BONUS,
+    val earnedFromEpisodes: Int = 0,
+    val earnedFromCompleted: Int = 0,
+    val earnedFromSaved: Int = 0,
+    val bonusPoints: Int = 0,
+    val spentPoints: Int = 0,
+) {
+    val totalEarned: Int get() = welcomeBonus + earnedFromEpisodes + earnedFromCompleted + earnedFromSaved + bonusPoints
+    val availablePoints: Int get() = (totalEarned - spentPoints).coerceAtLeast(0)
+
+    companion object {
+        const val WELCOME_BONUS = 150
+        const val POINTS_PER_EPISODE = 15
+        const val POINTS_PER_COMPLETED_TITLE = 60
+        const val POINTS_PER_SAVED_TITLE = 10
+
+        fun fromProfileStats(
+            watchedEpisodesCount: Int,
+            completedCount: Int,
+            savedCount: Int,
+            bonusPoints: Int = 0,
+            spentPoints: Int,
+        ): PointsEconomySummary = PointsEconomySummary(
+            welcomeBonus = WELCOME_BONUS,
+            earnedFromEpisodes = watchedEpisodesCount.coerceAtLeast(0) * POINTS_PER_EPISODE,
+            earnedFromCompleted = completedCount.coerceAtLeast(0) * POINTS_PER_COMPLETED_TITLE,
+            earnedFromSaved = savedCount.coerceAtLeast(0) * POINTS_PER_SAVED_TITLE,
+            bonusPoints = bonusPoints.coerceAtLeast(0),
+            spentPoints = spentPoints.coerceAtLeast(0),
+        )
+    }
+}
+
+object AdminAccessPolicy {
+    const val DEVELOPER_ADMIN_EMAIL = "saoblood77@gmail.com"
+
+    fun isDeveloperAdmin(email: String?, isEmailVerified: Boolean): Boolean =
+        isEmailVerified && email?.trim()?.equals(DEVELOPER_ADMIN_EMAIL, ignoreCase = true) == true
+}
+
+data class AvatarArtworkPreset(
+    val id: String,
+    val label: String,
+    @DrawableRes val drawableRes: Int?,
+    val gradientStartHex: String,
+    val gradientEndHex: String,
+    val glyphTag: String,
+)
+
+data class BannerArtworkPreset(
+    val id: String,
+    val label: String,
+    @DrawableRes val drawableRes: Int?,
+    val gradientStartHex: String,
+    val gradientMidHex: String,
+    val gradientEndHex: String,
+)
+
+object ProfileArtworkCatalog {
+    const val DEFAULT_AVATAR_ID = "avatar_cyber_fox"
+    const val DEFAULT_BANNER_ID = "banner_aurora_torii"
+
+    val avatarPresets: List<AvatarArtworkPreset> = listOf(
+        AvatarArtworkPreset(
+            id = "avatar_cyber_fox",
+            label = "Zorro Cian",
+            drawableRes = R.drawable.img_avatar_cyber_fox_1797520224144,
+            gradientStartHex = "#0B2447",
+            gradientEndHex = "#1ED6FF",
+            glyphTag = "ZC",
+        ),
+        AvatarArtworkPreset(
+            id = "avatar_astral_mage",
+            label = "Vigía Astral",
+            drawableRes = R.drawable.img_avatar_astral_mage_1797520223503,
+            gradientStartHex = "#1D154A",
+            gradientEndHex = "#A77BFF",
+            glyphTag = "VA",
+        ),
+        AvatarArtworkPreset(
+            id = "avatar_eclipse_blade",
+            label = "Filo Eclipse",
+            drawableRes = null,
+            gradientStartHex = "#0C2233",
+            gradientEndHex = "#38D4B8",
+            glyphTag = "FE",
+        ),
+        AvatarArtworkPreset(
+            id = "avatar_sakura_pulse",
+            label = "Pulso Carmesí",
+            drawableRes = null,
+            gradientStartHex = "#361233",
+            gradientEndHex = "#FF6B9E",
+            glyphTag = "PC",
+        ),
+        AvatarArtworkPreset(
+            id = "avatar_solar_mecha",
+            label = "Horizonte Ámbar",
+            drawableRes = null,
+            gradientStartHex = "#2E1C0B",
+            gradientEndHex = "#F59E0B",
+            glyphTag = "HA",
+        ),
+    )
+
+    val bannerPresets: List<BannerArtworkPreset> = listOf(
+        BannerArtworkPreset(
+            id = "banner_aurora_torii",
+            label = "Santuario Aurora",
+            drawableRes = R.drawable.img_banner_aurora_torii_1797520224070,
+            gradientStartHex = "#071A38",
+            gradientMidHex = "#113A5D",
+            gradientEndHex = "#2E1B5B",
+        ),
+        BannerArtworkPreset(
+            id = "banner_tokyo_rain",
+            label = "Lluvia Nocturna",
+            drawableRes = R.drawable.img_banner_tokyo_rain_1797520224592,
+            gradientStartHex = "#081229",
+            gradientMidHex = "#102C57",
+            gradientEndHex = "#1F204D",
+        ),
+        BannerArtworkPreset(
+            id = "banner_abyss_horizon",
+            label = "Horizonte Abisal",
+            drawableRes = null,
+            gradientStartHex = "#071326",
+            gradientMidHex = "#0F4C81",
+            gradientEndHex = "#3B28CC",
+        ),
+        BannerArtworkPreset(
+            id = "banner_crimson_moon",
+            label = "Eclipse Carmesí",
+            drawableRes = null,
+            gradientStartHex = "#14091B",
+            gradientMidHex = "#4C1436",
+            gradientEndHex = "#9D174D",
+        ),
+    )
+
+    fun findAvatar(id: String): AvatarArtworkPreset =
+        avatarPresets.firstOrNull { it.id == id } ?: avatarPresets.first()
+
+    fun findBanner(id: String): BannerArtworkPreset =
+        bannerPresets.firstOrNull { it.id == id } ?: bannerPresets.first()
+}
+
+object StarterCosmeticsCatalog {
+    val swatches: List<String> = listOf(
+        "#33C9FF",
+        "#7B4DFF",
+        "#22C55E",
+        "#F59E0B",
+        "#FF6B9E",
+        "#38D4B8",
+        "#56B4FF",
+        "#F43F5E",
+    )
+
+    val badgeSuggestions: List<String> = listOf(
+        "Coleccionista",
+        "Cinéfilo",
+        "Crítico",
+        "Maratón",
+        "Shonen",
+        "Seinen",
+        "Sci-Fi",
+        "Fantasía",
+        "Misterio",
+        "Acción",
+    )
+
+    val statusSuggestions: List<String> = listOf(
+        "Explorando nuevos estrenos",
+        "En maratón de temporada",
+        "Buscando joyas ocultas",
+        "Revisando clásicos",
+        "Al día con emisiones",
+    )
+
+    val storeStarterItems: List<StoreCosmeticItem> = listOf(
+        // Avatars
+        StoreCosmeticItem(
+            itemId = "store_avatar_cyber_fox",
+            category = StoreCategory.AVATAR,
+            title = "Zorro Cian",
+            description = "Retrato nocturno con reflejos árticos incluido en tu cuenta.",
+            rarity = StoreItemRarity.ESSENTIAL,
+            pricePoints = 0,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "avatar_cyber_fox",
+            featured = false,
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_avatar_astral_mage",
+            category = StoreCategory.AVATAR,
+            title = "Vigía Astral",
+            description = "Ilustración estelar con tonos violeta y detalles luminosos.",
+            rarity = StoreItemRarity.FEATURED,
+            pricePoints = 120,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "avatar_astral_mage",
+            featured = true,
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_avatar_eclipse_blade",
+            category = StoreCategory.AVATAR,
+            title = "Monograma Eclipse",
+            description = "Emblema minimalista esmeralda de alto contraste para comentarios.",
+            rarity = StoreItemRarity.ESSENTIAL,
+            pricePoints = 70,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "avatar_eclipse_blade",
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_avatar_sakura_pulse",
+            category = StoreCategory.AVATAR,
+            title = "Monograma Carmesí",
+            description = "Degradado magenta sutil pensado para destacar sobre fondos oscuros.",
+            rarity = StoreItemRarity.ESSENTIAL,
+            pricePoints = 90,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "avatar_sakura_pulse",
+            createdBy = "catalog_core",
+        ),
+        // Banners
+        StoreCosmeticItem(
+            itemId = "store_banner_aurora_torii",
+            category = StoreCategory.BANNER,
+            title = "Santuario Aurora",
+            description = "Paisaje alpino nocturno bajo auroras boreales.",
+            rarity = StoreItemRarity.ESSENTIAL,
+            pricePoints = 0,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "banner_aurora_torii",
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_banner_tokyo_rain",
+            category = StoreCategory.BANNER,
+            title = "Lluvia Nocturna",
+            description = "Callejón urbano iluminado por reflejos húmedos y neón frío.",
+            rarity = StoreItemRarity.FEATURED,
+            pricePoints = 180,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "banner_tokyo_rain",
+            featured = true,
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_banner_abyss_horizon",
+            category = StoreCategory.BANNER,
+            title = "Horizonte Abisal",
+            description = "Degradado oceánico profundo con transiciones cristalinas.",
+            rarity = StoreItemRarity.ESSENTIAL,
+            pricePoints = 95,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "banner_abyss_horizon",
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_banner_crimson_moon",
+            category = StoreCategory.BANNER,
+            title = "Eclipse Carmesí",
+            description = "Atmósfera nocturna borgoña de estética editorial.",
+            rarity = StoreItemRarity.LIMITED,
+            pricePoints = 240,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "banner_crimson_moon",
+            createdBy = "catalog_core",
+        ),
+        // Frames
+        StoreCosmeticItem(
+            itemId = "store_frame_arctic_prism",
+            category = StoreCategory.FRAME,
+            title = "Prisma Ártico",
+            description = "Squircle luminoso con doble anillo y destellos en esquinas.",
+            rarity = StoreItemRarity.ESSENTIAL,
+            pricePoints = 0,
+            frameConfig = ModularFrameConfig(
+                shape = FrameShape.SQUIRCLE,
+                strokeStyle = FrameStrokeStyle.ROTATING_GRADIENT,
+                primaryColorHex = "#33C9FF",
+                secondaryColorHex = "#7B4DFF",
+                tertiaryColorHex = "#38D4B8",
+                strokeWidthDp = 3.5f,
+                glowRadiusDp = 12f,
+                doubleRing = true,
+                ornament = FrameOrnament.CORNER_SPARKS,
+                speedMultiplier = 1.0f,
+            ),
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_frame_cyber_hex",
+            category = StoreCategory.FRAME,
+            title = "Visor Hexagonal",
+            description = "Marco hexagonal de precisión con escuadras tácticas y pulso neón.",
+            rarity = StoreItemRarity.FEATURED,
+            pricePoints = 160,
+            featured = true,
+            frameConfig = ModularFrameConfig(
+                shape = FrameShape.HEXAGON,
+                strokeStyle = FrameStrokeStyle.NEON_PULSE,
+                primaryColorHex = "#38D4B8",
+                secondaryColorHex = "#33C9FF",
+                tertiaryColorHex = "#56B4FF",
+                strokeWidthDp = 4.0f,
+                glowRadiusDp = 16f,
+                doubleRing = false,
+                ornament = FrameOrnament.CYBER_BRACKETS,
+                speedMultiplier = 1.25f,
+            ),
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_frame_astral_orbit",
+            category = StoreCategory.FRAME,
+            title = "Órbita Estelar",
+            description = "Anillo doble circular con gemas orbitales en movimiento continuo.",
+            rarity = StoreItemRarity.FEATURED,
+            pricePoints = 210,
+            frameConfig = ModularFrameConfig(
+                shape = FrameShape.CIRCLE,
+                strokeStyle = FrameStrokeStyle.DOUBLE_PRISM,
+                primaryColorHex = "#7B4DFF",
+                secondaryColorHex = "#FF6B9E",
+                tertiaryColorHex = "#33C9FF",
+                strokeWidthDp = 3.4f,
+                glowRadiusDp = 17f,
+                doubleRing = true,
+                ornament = FrameOrnament.ORBIT_GEMS,
+                speedMultiplier = 0.95f,
+            ),
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_frame_solar_octagon",
+            category = StoreCategory.FRAME,
+            title = "Corona Solar",
+            description = "Octágono dorado de edición limitada con puntos cardinales.",
+            rarity = StoreItemRarity.LIMITED,
+            pricePoints = 320,
+            featured = true,
+            frameConfig = ModularFrameConfig(
+                shape = FrameShape.OCTAGON,
+                strokeStyle = FrameStrokeStyle.ROTATING_GRADIENT,
+                primaryColorHex = "#F59E0B",
+                secondaryColorHex = "#F43F5E",
+                tertiaryColorHex = "#33C9FF",
+                strokeWidthDp = 4.2f,
+                glowRadiusDp = 18f,
+                doubleRing = true,
+                ornament = FrameOrnament.CARDINAL_DOTS,
+                speedMultiplier = 1.15f,
+            ),
+            createdBy = "catalog_core",
+        ),
+        // Effects
+        StoreCosmeticItem(
+            itemId = "store_effect_orbit_halo",
+            category = StoreCategory.EFFECT,
+            title = "Halo Orbital",
+            description = "Resplandor atmosférico suave que envuelve la cabecera del perfil.",
+            rarity = StoreItemRarity.ESSENTIAL,
+            pricePoints = 0,
+            effectConfig = ModularEffectConfig(
+                effectType = ProfileEffectType.ORBIT_HALO,
+                accentColorHex = "#33C9FF",
+                secondaryColorHex = "#7B4DFF",
+                speedMultiplier = 1.0f,
+                intensity = 0.65f,
+            ),
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_effect_rising_particles",
+            category = StoreCategory.EFFECT,
+            title = "Partículas Estelares",
+            description = "Destellos ascendentes sutiles ideales para banners nocturnos.",
+            rarity = StoreItemRarity.FEATURED,
+            pricePoints = 150,
+            featured = true,
+            effectConfig = ModularEffectConfig(
+                effectType = ProfileEffectType.RISING_PARTICLES,
+                accentColorHex = "#FF6B9E",
+                secondaryColorHex = "#7B4DFF",
+                speedMultiplier = 0.95f,
+                intensity = 0.8f,
+            ),
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_effect_cyber_scan",
+            category = StoreCategory.EFFECT,
+            title = "Escáner Luminoso",
+            description = "Barrido horizontal de luz limpia sobre la cabecera del perfil.",
+            rarity = StoreItemRarity.FEATURED,
+            pricePoints = 175,
+            effectConfig = ModularEffectConfig(
+                effectType = ProfileEffectType.CYBER_SCAN,
+                accentColorHex = "#38D4B8",
+                secondaryColorHex = "#33C9FF",
+                speedMultiplier = 1.2f,
+                intensity = 0.72f,
+            ),
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_effect_prism_wave",
+            category = StoreCategory.EFFECT,
+            title = "Onda Prismática",
+            description = "Reflejo diagonal cristalino con brillo regulable.",
+            rarity = StoreItemRarity.LIMITED,
+            pricePoints = 260,
+            effectConfig = ModularEffectConfig(
+                effectType = ProfileEffectType.PRISM_WAVE,
+                accentColorHex = "#F59E0B",
+                secondaryColorHex = "#F43F5E",
+                speedMultiplier = 1.1f,
+                intensity = 0.72f,
+            ),
+            createdBy = "catalog_core",
+        ),
+    )
+
+    val starterPresets: List<CommunityCosmeticPreset> = emptyList()
+}
+
+private val strictHexRegex = Regex("^#[0-9a-fA-F]{6,8}$")
+
+fun normalizeHexColor(raw: String?, fallback: String): String {
+    val trimmed = raw?.trim().orEmpty()
+    return if (strictHexRegex.matches(trimmed)) trimmed.uppercase() else fallback
+}

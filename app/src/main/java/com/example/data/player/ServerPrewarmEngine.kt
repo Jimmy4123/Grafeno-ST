@@ -1,0 +1,519 @@
+package com.example.data.player
+
+import com.example.core.concurrency.AppDispatchers
+import com.example.data.local.KoriDao
+import com.example.data.local.ServerHealthEntity
+import com.example.data.scraper.AnimeAv1RemoteDataSource
+import com.example.domain.model.AudioTrackType
+import com.example.domain.model.EpisodeSources
+import com.example.domain.model.PreparedServerEntry
+import com.example.domain.model.ResolvedPlayback
+import com.example.domain.model.ServerHealthState
+import com.example.domain.model.VideoSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
+
+data class EpisodeCacheKey(
+    val slug: String,
+    val episodeNumber: Int,
+)
+
+data class PreparedAudioKey(
+    val slug: String,
+    val episodeNumber: Int,
+    val audio: AudioTrackType,
+)
+
+class ServerPrewarmEngine(
+    private val remote: AnimeAv1RemoteDataSource,
+    private val dao: KoriDao,
+) {
+    private val cacheTtlMs = 25L * 60L * 1000L
+    private val cooldownDurationMs = 2L * 60L * 1000L
+    private val probeTimeoutMs = 4_000L
+    private val maxMemoryEntries = 64
+
+    private data class CachedSources(
+        val sources: EpisodeSources,
+        val cachedAt: Long,
+    )
+
+    private data class CachedPreparedList(
+        val entries: List<PreparedServerEntry>,
+        val cachedAt: Long,
+    )
+
+    private class ActivePrewarm(
+        val latestSnapshot: AtomicReference<List<PreparedServerEntry>>,
+        val updates: MutableSharedFlow<List<PreparedServerEntry>>,
+        val deferred: Deferred<List<PreparedServerEntry>>,
+    )
+
+    private val sourcesCache = ConcurrentHashMap<EpisodeCacheKey, CachedSources>()
+    private val preparedCache = ConcurrentHashMap<PreparedAudioKey, CachedPreparedList>()
+    private val inFlightSources = ConcurrentHashMap<EpisodeCacheKey, Deferred<EpisodeSources>>()
+    private val inFlightPrepared = ConcurrentHashMap<PreparedAudioKey, ActivePrewarm>()
+    private val cacheMutex = Mutex()
+    private val preparedMutex = Mutex()
+    private val fetchScope = CoroutineScope(SupervisorJob() + AppDispatchers.io)
+
+    fun getCachedEpisodeSources(slug: String, episodeNumber: Int): EpisodeSources? {
+        val key = EpisodeCacheKey(slug, episodeNumber)
+        val cached = sourcesCache[key] ?: return null
+        if (System.currentTimeMillis() - cached.cachedAt > cacheTtlMs) {
+            sourcesCache.remove(key, cached)
+            return null
+        }
+        return cached.sources
+    }
+
+    suspend fun getOrFetchEpisodeSources(
+        baseUrl: String,
+        slug: String,
+        episodeNumber: Int,
+        bypassCache: Boolean = false,
+    ): EpisodeSources {
+        val key = EpisodeCacheKey(slug, episodeNumber)
+        val now = System.currentTimeMillis()
+
+        if (!bypassCache) {
+            sourcesCache[key]?.let { cached ->
+                if (now - cached.cachedAt < cacheTtlMs) {
+                    return cached.sources
+                }
+            }
+        }
+
+        var immediateCached: EpisodeSources? = null
+        val deferred = cacheMutex.withLock {
+            if (!bypassCache) {
+                sourcesCache[key]?.let { cached ->
+                    if (System.currentTimeMillis() - cached.cachedAt < cacheTtlMs) {
+                        immediateCached = cached.sources
+                        return@withLock null
+                    }
+                }
+            }
+            val existing = if (!bypassCache) {
+                inFlightSources[key]?.takeIf { !it.isCancelled }
+            } else {
+                inFlightSources.remove(key)?.cancel()
+                null
+            }
+            if (existing != null) {
+                existing
+            } else {
+                val created = fetchScope.async {
+                    remote.fetchEpisodeSources(
+                        baseUrl = baseUrl,
+                        slug = slug,
+                        episodeNumber = episodeNumber,
+                        bypassCache = bypassCache,
+                    ).also { fetched ->
+                        sourcesCache[key] = CachedSources(fetched, System.currentTimeMillis())
+                        trimSourcesCache()
+                    }
+                }
+                inFlightSources[key] = created
+                created
+            }
+        }
+
+        immediateCached?.let { return it }
+        val activeDeferred = deferred ?: return sourcesCache[key]?.sources
+            ?: remote.fetchEpisodeSources(baseUrl, slug, episodeNumber, bypassCache)
+
+        return try {
+            activeDeferred.await()
+        } catch (e: CancellationException) {
+            throw e
+        } finally {
+            inFlightSources.remove(key, activeDeferred)
+        }
+    }
+
+    fun getCachedPrepared(
+        slug: String,
+        episodeNumber: Int,
+        audio: AudioTrackType,
+        preferredServer: String = "HLS",
+    ): List<PreparedServerEntry>? {
+        val key = PreparedAudioKey(slug, episodeNumber, audio)
+        val cached = preparedCache[key] ?: return null
+        if (System.currentTimeMillis() - cached.cachedAt > cacheTtlMs) {
+            preparedCache.remove(key, cached)
+            return null
+        }
+        return ServerPriority.sortPreparedEntries(cached.entries, preferredServer)
+    }
+
+    /**
+     * Sondea todos los servidores disponibles en paralelo deduplicando ejecuciones
+     * concurrentes (p. ej. precarga desde Detalle + apertura inmediata en Player).
+     * Emite actualizaciones ordenadas progresivamente y relega siempre UPNShare al final.
+     */
+    suspend fun prepareServersParallel(
+        baseUrl: String,
+        slug: String,
+        episodeNumber: Int,
+        audio: AudioTrackType,
+        sources: List<VideoSource>,
+        preferredServer: String,
+        bypassCache: Boolean = false,
+        onProgressiveUpdate: suspend (List<PreparedServerEntry>) -> Unit,
+    ): List<PreparedServerEntry> {
+        if (sources.isEmpty()) return emptyList()
+        val key = PreparedAudioKey(slug, episodeNumber, audio)
+
+        if (!bypassCache) {
+            getCachedPrepared(slug, episodeNumber, audio, preferredServer)?.let { cached ->
+                if (cached.any { it.isPlayable }) {
+                    onProgressiveUpdate(cached)
+                    return cached
+                }
+            }
+        }
+
+        var immediateCached: List<PreparedServerEntry>? = null
+        val active = preparedMutex.withLock {
+            if (!bypassCache) {
+                getCachedPrepared(slug, episodeNumber, audio, preferredServer)?.let { cached ->
+                    if (cached.any { it.isPlayable }) {
+                        immediateCached = cached
+                        return@withLock null
+                    }
+                }
+            } else {
+                preparedCache.remove(key)
+                inFlightPrepared.remove(key)?.deferred?.cancel()
+            }
+
+            val existing = if (!bypassCache) {
+                inFlightPrepared[key]?.takeIf { !it.deferred.isCancelled }
+            } else {
+                null
+            }
+            if (existing != null) {
+                existing
+            } else {
+                createAndRegisterPrewarmJob(
+                    key = key,
+                    baseUrl = baseUrl,
+                    sources = sources,
+                    preferredServer = preferredServer,
+                )
+            }
+        }
+
+        immediateCached?.let {
+            onProgressiveUpdate(it)
+            return it
+        }
+        val activeJob = active ?: return emptyList()
+
+        activeJob.latestSnapshot.get().takeIf { it.isNotEmpty() }?.let { snapshot ->
+            onProgressiveUpdate(snapshot)
+        }
+
+        return coroutineScope {
+            val collector = launch {
+                activeJob.updates.collect { snapshot ->
+                    onProgressiveUpdate(snapshot)
+                }
+            }
+            try {
+                val finalList = activeJob.deferred.await()
+                val sortedFinal = ServerPriority.sortPreparedEntries(finalList, preferredServer)
+                onProgressiveUpdate(sortedFinal)
+                sortedFinal
+            } finally {
+                collector.cancel()
+            }
+        }
+    }
+
+    private fun createAndRegisterPrewarmJob(
+        key: PreparedAudioKey,
+        baseUrl: String,
+        sources: List<VideoSource>,
+        preferredServer: String,
+    ): ActivePrewarm {
+        val initialOrdered = ServerPriority.sortVideoSources(sources)
+        val initialEntries = initialOrdered.map { src ->
+            PreparedServerEntry(
+                source = src,
+                healthState = ServerHealthState.PROBING,
+                healthScore = ServerPriority.defaultPriorityScore(src),
+            )
+        }
+        val snapshotRef = AtomicReference(initialEntries)
+        val updates = MutableSharedFlow<List<PreparedServerEntry>>(
+            replay = 1,
+            extraBufferCapacity = 32,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        ).apply {
+            tryEmit(initialEntries)
+        }
+
+        lateinit var holder: ActivePrewarm
+        val deferred = fetchScope.async {
+            try {
+                val healthMap = dao.getAllServerHealth().associateBy { it.serverKey }
+                val now = System.currentTimeMillis()
+
+                val orderedSources = sources.sortedWith(
+                    compareBy<VideoSource> { src ->
+                        if (ServerPriority.isLastResortServer(src)) 1 else 0
+                    }.thenByDescending { src ->
+                        if (ServerPriority.isLastResortServer(src)) {
+                            0f
+                        } else {
+                            val health = healthMap[serverKeyFor(src)]
+                            val baseScore = health?.computeHealthScore(now)
+                                ?: ServerPriority.defaultPriorityScore(src)
+                            val prefBoost = if (src.server.equals(preferredServer, ignoreCase = true)) 0.25f else 0f
+                            val coolingPenalty = if ((health?.cooldownUntil ?: 0L) > now) -2.0f else 0f
+                            baseScore + prefBoost + coolingPenalty
+                        }
+                    }.thenBy { ServerPriority.serverRank(it) },
+                )
+
+                val workingList = orderedSources.map { src ->
+                    val prior = if (ServerPriority.isLastResortServer(src)) {
+                        ServerPriority.defaultPriorityScore(src)
+                    } else {
+                        healthMap[serverKeyFor(src)]?.computeHealthScore(now)
+                            ?: ServerPriority.defaultPriorityScore(src)
+                    }
+                    PreparedServerEntry(
+                        source = src,
+                        healthState = ServerHealthState.PROBING,
+                        healthScore = prior,
+                    )
+                }.toMutableList()
+
+                val initialSorted = ServerPriority.sortPreparedEntries(workingList, preferredServer)
+                snapshotRef.set(initialSorted)
+                updates.tryEmit(initialSorted)
+
+                val listMutex = Mutex()
+                supervisorScope {
+                    val jobs = orderedSources.mapIndexed { idx, source ->
+                        async {
+                            val priorScore = if (ServerPriority.isLastResortServer(source)) {
+                                ServerPriority.defaultPriorityScore(source)
+                            } else {
+                                healthMap[serverKeyFor(source)]?.computeHealthScore(now)
+                                    ?: ServerPriority.defaultPriorityScore(source)
+                            }
+                            val resolved = withTimeoutOrNull(probeTimeoutMs) {
+                                remote.resolveAndProbeSource(
+                                    baseUrl = baseUrl,
+                                    source = source,
+                                    priorHealthScore = priorScore,
+                                )
+                            } ?: PreparedServerEntry(
+                                source = source,
+                                playback = ResolvedPlayback.WebEmbed(
+                                    embedUrl = source.url,
+                                    headers = mapOf("Referer" to "${baseUrl.trimEnd('/')}/"),
+                                    source = source,
+                                ),
+                                healthState = ServerHealthState.EMBED_READY,
+                                statusCode = 408,
+                                latencyMs = probeTimeoutMs,
+                                healthScore = priorScore * 0.5f,
+                                diagnosticNote = "Iframe directo (sondeo lento)",
+                            )
+
+                            recordProbeOutcome(resolved)
+
+                            val sortedSnapshot = listMutex.withLock {
+                                workingList[idx] = resolved
+                                ServerPriority.sortPreparedEntries(workingList, preferredServer)
+                            }
+                            snapshotRef.set(sortedSnapshot)
+                            updates.tryEmit(sortedSnapshot)
+                        }
+                    }
+                    jobs.forEach { it.await() }
+                }
+
+                val finalRanked = ServerPriority.sortPreparedEntries(workingList, preferredServer)
+                preparedCache[key] = CachedPreparedList(finalRanked, System.currentTimeMillis())
+                trimPreparedCache()
+                snapshotRef.set(finalRanked)
+                updates.tryEmit(finalRanked)
+                finalRanked
+            } finally {
+                inFlightPrepared.remove(key, holder)
+            }
+        }
+
+        holder = ActivePrewarm(snapshotRef, updates, deferred)
+        inFlightPrepared[key] = holder
+        return holder
+    }
+
+    suspend fun reportPlaybackFailure(
+        slug: String,
+        episodeNumber: Int,
+        audio: AudioTrackType,
+        failedSource: VideoSource,
+        statusCode: Int = 404,
+        reason: String = "Error de reproducción",
+    ) {
+        val serverKey = serverKeyFor(failedSource)
+        val host = ServerPriority.extractHost(failedSource.url)
+        val existing = dao.getServerHealth(serverKey)
+        val now = System.currentTimeMillis()
+        dao.upsertServerHealth(
+            ServerHealthEntity(
+                serverKey = serverKey,
+                serverName = failedSource.server,
+                host = host,
+                successCount = existing?.successCount ?: 0,
+                failureCount = (existing?.failureCount ?: 0) + 1,
+                lastStatusCode = statusCode,
+                avgLatencyMs = existing?.avgLatencyMs ?: 0L,
+                lastCheckedAt = now,
+                cooldownUntil = now + cooldownDurationMs,
+            ),
+        )
+
+        val key = PreparedAudioKey(slug, episodeNumber, audio)
+        preparedCache[key]?.let { cached ->
+            val updated = cached.entries.map { entry ->
+                if (entry.source.url == failedSource.url) {
+                    entry.copy(
+                        playback = null,
+                        healthState = ServerHealthState.UNHEALTHY,
+                        statusCode = statusCode,
+                        healthScore = 0f,
+                        diagnosticNote = reason,
+                    )
+                } else {
+                    entry
+                }
+            }
+            preparedCache[key] = cached.copy(entries = updated)
+        }
+    }
+
+    suspend fun reportPlaybackSuccess(source: VideoSource, latencyMs: Long = 0L) {
+        val serverKey = serverKeyFor(source)
+        val host = ServerPriority.extractHost(source.url)
+        val existing = dao.getServerHealth(serverKey)
+        val prevSuccess = existing?.successCount ?: 0
+        val newAvg = if (latencyMs > 0L && prevSuccess > 0 && existing != null) {
+            ((existing.avgLatencyMs * prevSuccess) + latencyMs) / (prevSuccess + 1)
+        } else if (latencyMs > 0L) {
+            latencyMs
+        } else {
+            existing?.avgLatencyMs ?: 0L
+        }
+        dao.upsertServerHealth(
+            ServerHealthEntity(
+                serverKey = serverKey,
+                serverName = source.server,
+                host = host,
+                successCount = prevSuccess + 1,
+                failureCount = existing?.failureCount ?: 0,
+                lastStatusCode = 200,
+                avgLatencyMs = newAvg,
+                lastCheckedAt = System.currentTimeMillis(),
+                cooldownUntil = 0L,
+            ),
+        )
+    }
+
+    fun clearMemoryCaches() {
+        sourcesCache.clear()
+        preparedCache.clear()
+        inFlightPrepared.values.forEach { it.deferred.cancel() }
+        inFlightPrepared.clear()
+    }
+
+    private fun trimSourcesCache() {
+        val now = System.currentTimeMillis()
+        sourcesCache.entries.removeIf { now - it.value.cachedAt > cacheTtlMs }
+        while (sourcesCache.size > maxMemoryEntries) {
+            val oldestKey = sourcesCache.entries.minByOrNull { it.value.cachedAt }?.key ?: break
+            sourcesCache.remove(oldestKey)
+        }
+    }
+
+    private fun trimPreparedCache() {
+        val now = System.currentTimeMillis()
+        preparedCache.entries.removeIf { now - it.value.cachedAt > cacheTtlMs }
+        while (preparedCache.size > maxMemoryEntries) {
+            val oldestKey = preparedCache.entries.minByOrNull { it.value.cachedAt }?.key ?: break
+            preparedCache.remove(oldestKey)
+        }
+    }
+
+    private suspend fun recordProbeOutcome(entry: PreparedServerEntry) {
+        val serverKey = serverKeyFor(entry.source)
+        val host = ServerPriority.extractHost(entry.source.url)
+        val existing = dao.getServerHealth(serverKey)
+        val now = System.currentTimeMillis()
+        if (entry.healthState == ServerHealthState.UNHEALTHY) {
+            dao.upsertServerHealth(
+                ServerHealthEntity(
+                    serverKey = serverKey,
+                    serverName = entry.source.server,
+                    host = host,
+                    successCount = existing?.successCount ?: 0,
+                    failureCount = (existing?.failureCount ?: 0) + 1,
+                    lastStatusCode = entry.statusCode ?: 404,
+                    avgLatencyMs = existing?.avgLatencyMs ?: (entry.latencyMs ?: 0L),
+                    lastCheckedAt = now,
+                    cooldownUntil = now + cooldownDurationMs,
+                ),
+            )
+        } else if (entry.healthState == ServerHealthState.READY || entry.healthState == ServerHealthState.EMBED_READY) {
+            val prevSuccess = existing?.successCount ?: 0
+            val latency = entry.latencyMs ?: 0L
+            val avg = if (prevSuccess > 0 && existing != null && existing.avgLatencyMs > 0L) {
+                ((existing.avgLatencyMs * prevSuccess) + latency) / (prevSuccess + 1)
+            } else {
+                latency
+            }
+            dao.upsertServerHealth(
+                ServerHealthEntity(
+                    serverKey = serverKey,
+                    serverName = entry.source.server,
+                    host = host,
+                    successCount = prevSuccess + 1,
+                    failureCount = existing?.failureCount ?: 0,
+                    lastStatusCode = entry.statusCode ?: 200,
+                    avgLatencyMs = avg,
+                    lastCheckedAt = now,
+                    cooldownUntil = 0L,
+                ),
+            )
+        }
+    }
+
+    fun sortPreparedEntries(
+        entries: List<PreparedServerEntry>,
+        preferredServer: String,
+    ): List<PreparedServerEntry> =
+        ServerPriority.sortPreparedEntries(entries, preferredServer)
+
+    private fun serverKeyFor(source: VideoSource): String =
+        "${source.server.lowercase()}_${ServerPriority.extractHost(source.url)}"
+}
