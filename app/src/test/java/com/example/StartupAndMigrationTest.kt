@@ -152,6 +152,7 @@ class StartupAndMigrationTest {
         }
     }
 
+    @Suppress("DEPRECATION")
     @Test
     fun `main activity starts up cleanly without throwing`() {
         org.robolectric.shadows.ShadowChoreographer.setPostFrameCallbackDelay(16)

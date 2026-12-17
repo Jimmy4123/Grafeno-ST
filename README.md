@@ -1,6 +1,6 @@
-# KoriAnime — Guía Técnica y Requisitos de Compilación
+# KoriAnime — Guía Técnica, Configuración de Firebase y Compilación
 
-Aplicación Android nativa en Kotlin y Jetpack Compose con arquitectura modular (`core`, `domain`, `data`, `ui`) para exploración de catálogo, seguimiento local y reproducción multimedia híbrida (ExoPlayer HLS/MP4 y WebView embebido endurecido).
+Aplicación Android nativa escrita en Kotlin y Jetpack Compose bajo arquitectura modular (`core`, `domain`, `data`, `ui`) para exploración de catálogo, seguimiento local y en la nube, perfiles comunitarios, estadísticas de reproducción y reproductor híbrido (Media3 ExoPlayer HLS/MP4 y WebView con aislamiento de seguridad).
 
 ---
 
@@ -9,7 +9,7 @@ Aplicación Android nativa en Kotlin y Jetpack Compose con arquitectura modular 
 | Componente | Requisito / Versión exacta | Origen en el proyecto |
 |---|---|---|
 | **Sistema Operativo** | Linux, macOS o Windows (x86_64 / ARM64) | — |
-| **JDK (Java Development Kit)** | **JDK 11** o superior (`JavaVersion.VERSION_11`) | `app/build.gradle.kts` |
+| **JDK (Java Development Kit)** | **JDK 11** o superior (`JavaVersion.VERSION_11`; recomendado JDK 17/21) | `app/build.gradle.kts` |
 | **Gradle Wrapper** | **Gradle 9.3.1** (`gradle-9.3.1-bin.zip`, `validateDistributionUrl=true`) | `gradle/wrapper/gradle-wrapper.properties` |
 | **Android Gradle Plugin (AGP)** | **9.1.1** | `gradle/libs.versions.toml` |
 | **Kotlin + Plugins** | **2.4.21** (`kotlin-compose`, `kotlin-serialization`, estilo `official`) | `gradle/libs.versions.toml`, `gradle.properties` |
@@ -18,85 +18,128 @@ Aplicación Android nativa en Kotlin y Jetpack Compose con arquitectura modular 
 | **Android Target SDK** | **API 36** | `app/build.gradle.kts` |
 | **Android Min SDK** | **API 24** (Android 7.0 Nougat) | `app/build.gradle.kts` |
 | **Secrets Gradle Plugin** | **2.0.1** (lee `.env` o respaldo `.env.example`) | `app/build.gradle.kts` |
-| **Google Services Plugin** | **4.5.0** (modo opcional `missingGoogleServicesStrategy = WARN` y `googleServices.missing.passthrough=true`) | `app/build.gradle.kts`, `gradle.properties` |
+| **Google Services Plugin** | **4.5.0** (procesa `app/google-services.json`) | `app/build.gradle.kts`, `gradle.properties` |
+| **Node.js + Firebase CLI** *(opcional)* | Para ejecutar pruebas locales de `firestore.rules` contra el emulador | `firebase.json`, `firestore.test.js` |
 
-### Variables de Entorno Necesarias
+### Variables de Entorno y Firma
 
-- **`ANDROID_SDK_ROOT`** (obligatoria): Ruta al Android SDK con la plataforma `android-36` y *build-tools* correspondientes instalados.
-  - **Importante**: No crees un archivo `local.properties` en entornos CI/contenedor si ya está definido `ANDROID_SDK_ROOT`.
-- **`JAVA_HOME`**: Apuntando a una instalación válida de JDK 11+ (ej. OpenJDK 17 o JDK 11).
-- **Firma de Debug**: Automática mediante `debug.keystore` en la raíz del proyecto (`storePassword`/`keyPassword = android`, `keyAlias = androiddebugkey`).
-- **Firma de Release** (solo para `assembleRelease` / `bundleRelease`):
-  - `KEYSTORE_PATH`: Ruta al archivo `.jks` (por defecto `${rootDir}/my-upload-key.jks`).
+- **`ANDROID_SDK_ROOT`** *(obligatoria)*: Ruta al Android SDK con la plataforma `android-36` y *build-tools* instalados.
+  - **Nota**: No crees un archivo `local.properties` si `ANDROID_SDK_ROOT` ya está configurado en el entorno.
+- **`JAVA_HOME`**: Ruta a una instalación válida de JDK 11+ (ej. OpenJDK 17 o 21).
+- **Firma de Debug**: Se gestiona automáticamente con `debug.keystore` en la raíz del proyecto (`storePassword`/`keyPassword = android`, `keyAlias = androiddebugkey`; decodificable desde `debug.keystore.base64` en CI).
+- **Firma de Release** *(requerida para `assembleRelease` / `bundleRelease`)*:
+  - `KEYSTORE_PATH`: Ruta al almacén `.jks` (por defecto `${rootDir}/my-upload-key.jks`).
   - `STORE_PASSWORD`: Contraseña del almacén de claves.
   - `KEY_PASSWORD`: Contraseña de la clave (`keyAlias = "upload"`).
 
 ### Parámetros de Rendimiento Gradle (`gradle.properties`)
 
 - Heap JVM del daemon: `-Xmx4g -Dfile.encoding=UTF-8`
-- Compilación en paralelo (`org.gradle.parallel=true`), caché de configuración y build activadas, máximo `4` workers (`org.gradle.workers.max=4`).
-- Compilador Kotlin en proceso (`kotlin.compiler.execution.strategy=in-process`) para evitar fallos de conexión con el daemon de Kotlin en contenedores.
+- Compilación en paralelo (`org.gradle.parallel=true`), caché de configuración (`org.gradle.configuration-cache=true`), build cache activada y máximo `4` workers (`org.gradle.workers.max=4`).
+- Compilador Kotlin en proceso (`kotlin.compiler.execution.strategy=in-process`) para mayor estabilidad en contenedores y CI.
 - `android.nonTransitiveRClass=true` para reducir el tamaño de la clase `R`.
 
 ---
 
-## 2. Dependencias Activas del Proyecto
+## 2. Configuración de Firebase y Autenticación
+
+El repositorio ya incluye la configuración de Firebase lista para compilar sin pasos manuales adicionales:
+
+- **Identificador de aplicación (`applicationId`)**: `com.aistudio.applet.lpxvef` (`namespace = "com.example"`).
+- **Archivo de configuración**: `app/google-services.json` está versionado en el código fuente y vinculado al proyecto Firebase **`propane-forge-518020-q5`** (`project_number = 803024824922`), con cliente Android y cliente OAuth Web (`client_type = 3`) para Credential Manager.
+- **Base de datos Firestore con nombre**: Configurada en `app/src/main/res/values/firebase_applet_config.xml` (`firestore_database_id = ai-studio-android-grafenos-39f6365d-8449-4d95-a367-f3a4018f3269`). Todos los repositorios remotos y `KoriAnimeApp` consumen este recurso explícitamente.
+- **Validación automática en Release**: La tarea Gradle `:app:verifyReleaseFirebaseConfig` (enlazada antes de `:app:processReleaseGoogleServices`) verifica que `app/google-services.json` exista, no contenga proyectos placeholder y coincida con `applicationId`.
+- **Autenticación con Google**: Implementada mediante Jetpack `CredentialManager` (`GetGoogleIdOption` / `GetSignInWithGoogleOption`) y `FirebaseAuth`, permitiendo usar la app en modo local sin cuenta o sincronizar en la nube cuando el usuario inicia sesión.
+- **Reglas de Seguridad**: Definidas en `firestore.rules` (esquema documentado en `firebase-blueprint.json`) con denegación por defecto, aislamiento por usuario propietario (`request.auth.uid`), validación estricta de tipos/rangos y control de permisos de administración.
+- **Reglas R8 / ProGuard**: Configuradas en `app/proguard-rules.pro` para conservar DTOs de Firestore (`@Keep`), Credential Manager, Google Identity, `kotlinx.serialization` y OkHttp en compilaciones minificadas.
+
+> **Nota sobre firma en Release con Google Sign-In**: `app/google-services.json` incluye actualmente el certificado SHA-1 del keystore de depuración (`debug.keystore`). Si compilas un APK/AAB firmado con un keystore de producción distinto (`my-upload-key.jks`), añade el SHA-1 y SHA-256 de esa llave de firma en **Firebase Console → `propane-forge-518020-q5`** para que el inicio de sesión con Google funcione en esa variante.
+
+---
+
+## 3. Dependencias Activas del Proyecto
 
 | Categoría | Artefactos | Versión |
 |---|---|---|
 | **Interfaz Jetpack Compose** | `androidx.compose:compose-bom`, `material3`, `ui`, `ui-graphics`, `ui-tooling-preview`, `material-icons-core`, `material-icons-extended`, `activity-compose` | BOM `2024.09.00` / Activity `1.10.1` |
 | **Ciclo de Vida y Navegación** | `lifecycle-runtime-ktx`, `lifecycle-runtime-compose`, `lifecycle-viewmodel-compose`, `navigation-compose` | Lifecycle `2.8.7` / Navigation `2.8.9` |
+| **Firebase y Google Sign-In** | `firebase-bom`, `firebase-firestore`, `firebase-auth`, `credentials`, `credentials-play-services-auth`, `googleid` | Firebase BOM `35.1.0` / Credentials `1.5.0` / GoogleId `1.1.1` |
 | **Persistencia Local** | `room-runtime`, `room-ktx`, `room-compiler` (KSP), `datastore-preferences` | Room `2.7.0` / DataStore `1.1.7` |
-| **Red, Scraping y Serialización** | `okhttp`, `kotlinx-serialization-json`, `kotlinx-coroutines-core`, `kotlinx-coroutines-android` | OkHttp `4.10.0` / Serialization `1.8.0` / Coroutines `1.10.2` |
+| **Red, Scraping y Serialización** | `okhttp`, `kotlinx-serialization-json`, `kotlinx-coroutines-core`, `kotlinx-coroutines-android`, `webkit` | OkHttp `4.10.0` / Serialization `1.8.0` / Coroutines `1.10.2` / WebKit `1.14.0` |
 | **Imágenes y Reproducción** | `coil-compose`, `media3-exoplayer`, `media3-exoplayer-hls`, `media3-datasource-okhttp`, `media3-ui-compose` | Coil `2.7.0` / Media3 `1.11.1` |
 | **Pruebas Unitarias y JVM** | `junit`, `robolectric` (SDK 36), `kotlinx-coroutines-test`, `androidx.test:core`, `androidx.test.ext:junit`, `ui-test-junit4` | JUnit `4.13.2` / Robolectric `4.16.1` |
 
-*(Nota: Las librerías no utilizadas permanecen comentadas en `app/build.gradle.kts` para minimizar el tamaño del APK).*
+*(Las dependencias comentadas en `app/build.gradle.kts` permanecen inactivas para reducir el tamaño del APK).*
 
 ---
 
-## 3. Comandos de Compilación y Verificación
+## 4. Comandos de Compilación, Pruebas y CI/CD
 
-Ejecutar desde la raíz del proyecto usando el wrapper incluido (`./gradlew`):
+Ejecuta los comandos desde la raíz del proyecto usando `./gradlew`:
 
 ```bash
-# 1. Ejecutar todas las pruebas unitarias y Robolectric (sin requerir emulador)
+# 1. Validar configuración de Firebase y generar recursos de Google Services para Release
+./gradlew :app:verifyReleaseFirebaseConfig :app:processReleaseGoogleServices
+
+# 2. Ejecutar todas las pruebas unitarias y Robolectric (incluye FirebaseConfigurationTest)
 ./gradlew :app:testDebugUnitTest
 
-# 2. Compilar APK de depuración
+# 3. Compilar APK de depuración
 ./gradlew :app:assembleDebug
 
-# 3. Ejecutar análisis estático Android Lint (opcional)
-./gradlew :app:lintDebug
-
-# 4. Generar paquete Android App Bundle de producción (requiere keystore y variables de firma)
+# 4. Compilar APK / App Bundle de producción (requiere KEYSTORE_PATH, STORE_PASSWORD y KEY_PASSWORD)
+./gradlew :app:assembleRelease
 ./gradlew :app:bundleRelease
+
+# 5. Ejecutar análisis estático Android Lint (opcional)
+./gradlew :app:lintDebug
 ```
+
+### Pruebas de Reglas Firestore (Emulador Local)
+
+```bash
+# Iniciar el emulador de Firestore en 127.0.0.1:8085 (configurado en firebase.json)
+firebase emulators:start --only firestore --project demo-no-project
+
+# En otra terminal, ejecutar la suite de pruebas de seguridad
+FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
+```
+
+### Flujo de Publicación en GitHub Actions
+
+El workflow `.github/workflows/release-apk.yml` compila en tags `v*` o ejecución manual (`workflow_dispatch`):
+- Usa `app/google-services.json` del repositorio (o lo sobreescribe temporalmente si se define el secreto `GOOGLE_SERVICES_JSON_BASE64`).
+- Si existen `KEYSTORE_BASE64`, `STORE_PASSWORD` y `KEY_PASSWORD` en GitHub Secrets, firma en modo `release` y elimina el keystore temporal al finalizar el job; en caso contrario, compila en modo `debug` con `debug.keystore`.
 
 ---
 
-## 4. Arquitectura y Política de Seguridad
+## 5. Arquitectura y Seguridad
 
 ```text
 app/src/main/java/com/example/
+├── KoriAnimeApp.kt          # Inicialización de FirebaseApp, Firestore con nombre, Room, Coil y AppContainer
+├── MainActivity.kt          # Actividad principal edge-to-edge, soporte PiP y autenticación inicial
 ├── core/
-│   ├── concurrency/     # AppDispatchers (IO y Compute acotados)
-│   ├── monitoring/      # RuntimeMetricsMonitor (CPU, Heap JVM/Nativo, hilos)
-│   └── network/         # AnimeAv1HttpClient + UrlSecurity (HTTPS público estricto)
-├── domain/model/        # Modelos inmutables de catálogo, filtros, fuentes y telemetría
+│   ├── concurrency/         # AppDispatchers (pools IO y Compute acotados)
+│   ├── monitoring/          # RuntimeMetricsMonitor (CPU, Heap JVM/Nativo, hilos activos)
+│   └── network/             # AnimeAv1HttpClient + UrlSecurity (validación estricta HTTPS público)
+├── domain/model/            # Modelos de catálogo, filtros, fuentes, perfil y telemetría
 ├── data/
-│   ├── local/           # Room Database (v4 con migraciones 1->4), DAOs y DataStore
-│   ├── scraper/         # AnimeAv1RemoteDataSource y NuxtHtmlParser
-│   ├── player/          # ServerPrewarmEngine (sondeo paralelo y salud de servidores)
-│   └── repository/      # AnimeRepository (fuente única de verdad)
+│   ├── local/               # Room Database (v4 con migraciones 1->4), DAOs y DataStore
+│   ├── remote/firebase/     # Repositorios Firestore, sincronización híbrida, perfiles, tienda y moderación
+│   ├── scraper/             # AnimeAv1RemoteDataSource y NuxtHtmlParser
+│   ├── player/              # ServerPrewarmEngine (sondeo paralelo y salud de servidores)
+│   └── repository/          # AnimeRepository (fuente única de verdad offline/cloud)
 └── ui/
-    ├── navigation/      # Rutas tipadas (@Serializable) y dock flotante de 5 pestañas
-    ├── screens/         # Home, Buscador, Mi Lista, Actividad, Ajustes, Detalle, Player
-    └── theme/           # Paletas dinámicas Ártico, tipografía local (.ttf) y componentes
+    ├── auth/                # GoogleAuthHelper (Credential Manager + FirebaseAuth) y bienvenida
+    ├── components/          # Tarjetas, marcos modulares, animaciones y controles reutilizables
+    ├── navigation/          # Rutas tipadas (@Serializable) y dock flotante de 5 pestañas
+    ├── screens/             # home, search, collection, stats, profile, settings, detail, player, admin
+    └── theme/               # Paletas dinámicas, tipografía local (.ttf) y temas Material 3
 ```
 
-### Política de Seguridad de Red y WebView
+### Controles de Seguridad Implementados
 
-- **Solo HTTPS público**: Preferencias, cliente HTTP (`AnimeAv1HttpClient`), cadena de redirecciones, parser HTML, reproductor embebido e intents externos exigen esquema `https://` y rechazan hosts locales, loopback (`localhost`, `127.0.0.0/8`, `::1`), enlace-local (`169.254.0.0/16`) y rangos privados RFC 1918/ULA.
-- **Reproductor WebView endurecido**: Bloquea contenido mixto (`MIXED_CONTENT_NEVER_ALLOW`), deshabilita `allowFileAccess` y `allowContentAccess`, bloquea navegación hacia esquemas peligrosos (`javascript:`, `file:`, `content:`, `intent:`, `http:`, `data:`, `blob:`) y sanea atributos antes de cargar embeds.
-- **Slugs validados**: Todo identificador de serie/película interpolado en rutas `/media/{slug}` pasa validación estricta `[a-zA-Z0-9_-]` para impedir manipulación de rutas o parámetros.
+- **Tráfico HTTPS público estricto**: Las preferencias, el cliente HTTP (`AnimeAv1HttpClient`), el seguimiento de redirecciones, el parser HTML, el reproductor embebido y los intents externos exigen `https://` y rechazan hosts locales (`localhost`, `127.0.0.0/8`, `::1`), enlace-local (`169.254.0.0/16`) y rangos privados RFC 1918/ULA.
+- **WebView con aislamiento**: Desactiva acceso a archivos y contenido local (`allowFileAccess`, `allowContentAccess`), prohíbe contenido mixto (`MIXED_CONTENT_NEVER_ALLOW`), bloquea esquemas inseguros (`javascript:`, `file:`, `content:`, `intent:`, `http:`, `data:`, `blob:`) y sanea atributos antes de renderizar embeds.
+- **Validación de identificadores y reglas Firestore**: Los slugs de catálogo validan el patrón `[a-zA-Z0-9_-]` y las colecciones Firestore aplican reglas estrictas de propiedad, inmutabilidad de marcas de tiempo (`request.time`) y listas explícitas de campos permitidos (`hasOnly`).
