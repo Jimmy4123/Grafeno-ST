@@ -2,9 +2,11 @@ package com.example.ui.navigation
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +40,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,13 +65,17 @@ enum class TopLevelTab(
     PROFILE(ProfileRoute, R.string.nav_profile, Icons.Rounded.Person, Icons.Outlined.Person, "nav_profile"),
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FloatingBottomDock(
     selectedTab: TopLevelTab,
     onSelectTab: (TopLevelTab) -> Unit,
+    onLongPressProfile: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val preset = LocalArcticTheme.current
+    val haptic = LocalHapticFeedback.current
+    val settingsActionLabel = stringResource(R.string.nav_settings)
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -121,7 +129,20 @@ fun FloatingBottomDock(
                                     Modifier
                                 }
                             )
-                            .clickable { onSelectTab(tab) }
+                            .then(
+                                if (tab == TopLevelTab.PROFILE) {
+                                    Modifier.combinedClickable(
+                                        onClick = { onSelectTab(tab) },
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onLongPressProfile()
+                                        },
+                                        onLongClickLabel = settingsActionLabel,
+                                    )
+                                } else {
+                                    Modifier.clickable { onSelectTab(tab) }
+                                }
+                            )
                             .testTag(tab.tag)
                             .padding(horizontal = 2.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,

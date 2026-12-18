@@ -146,6 +146,7 @@ class UserPreferencesRepository(private val context: Context) {
             put("totalWatchMinutes", p.totalWatchMinutes)
             put("activeFrame", encodeFrameJson(p.activeFrame))
             put("activeEffect", encodeEffectJson(p.activeEffect))
+            put("bannerGradient", encodeBannerGradientJson(p.bannerGradient))
         }.toString()
     }
 
@@ -194,6 +195,7 @@ class UserPreferencesRepository(private val context: Context) {
                 totalWatchMinutes = obj.optInt("totalWatchMinutes", 0).coerceAtLeast(0),
                 activeFrame = decodeFrameJson(obj.optJSONObject("activeFrame")),
                 activeEffect = decodeEffectJson(obj.optJSONObject("activeEffect")),
+                bannerGradient = decodeBannerGradientJson(obj.optJSONObject("bannerGradient")),
             )
         }.getOrElse { com.example.domain.model.PublicUserProfile() }
 
@@ -370,6 +372,35 @@ class UserPreferencesRepository(private val context: Context) {
             secondaryColorHex = obj.optString("secondaryColorHex", "#7B4DFF"),
             speedMultiplier = obj.optDouble("speedMultiplier", 1.0).toFloat(),
             intensity = obj.optDouble("intensity", 0.7).toFloat(),
+        ).clamped()
+    }
+
+    private fun encodeBannerGradientJson(g: com.example.domain.model.BannerGradientConfig): org.json.JSONObject =
+        org.json.JSONObject().apply {
+            val c = g.clamped()
+            put("style", c.style.name)
+            put("topColorHex", c.topColorHex)
+            put("midColorHex", c.midColorHex)
+            put("bottomColorHex", c.bottomColorHex)
+            put("accentColorHex", c.accentColorHex)
+            put("coverage", c.coverage.toDouble())
+            put("intensity", c.intensity.toDouble())
+            put("patternScale", c.patternScale.toDouble())
+            put("animated", c.animated)
+        }
+
+    private fun decodeBannerGradientJson(obj: org.json.JSONObject?): com.example.domain.model.BannerGradientConfig {
+        if (obj == null) return com.example.domain.model.BannerGradientConfig()
+        return com.example.domain.model.BannerGradientConfig(
+            style = com.example.domain.model.BannerGradientStyle.fromName(obj.optString("style")),
+            topColorHex = obj.optString("topColorHex", "#060E1F"),
+            midColorHex = obj.optString("midColorHex", "#0A1A36"),
+            bottomColorHex = obj.optString("bottomColorHex", "#060B16"),
+            accentColorHex = obj.optString("accentColorHex", "#38BDF8"),
+            coverage = obj.optDouble("coverage", 0.72).toFloat(),
+            intensity = obj.optDouble("intensity", 0.92).toFloat(),
+            patternScale = obj.optDouble("patternScale", 1.0).toFloat(),
+            animated = obj.optBoolean("animated", true),
         ).clamped()
     }
 

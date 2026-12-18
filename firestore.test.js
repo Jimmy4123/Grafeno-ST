@@ -73,6 +73,20 @@ function validEffectConfig() {
   };
 }
 
+function validBannerGradientConfig(style = "SOFT_FADE") {
+  return {
+    style,
+    topColorHex: "#060E1F",
+    midColorHex: "#0A1A36",
+    bottomColorHex: "#060B16",
+    accentColorHex: "#38BDF8",
+    coverage: 0.72,
+    intensity: 0.92,
+    patternScale: 1.0,
+    animated: true,
+  };
+}
+
 function validUserProfilePayload(uid) {
   const ts = pastDate();
   return {
@@ -595,6 +609,110 @@ test("PublicProfiles extended showcase fields: currentStatus, banner alignment, 
     alicePublicRef.update({
       frameScale: 2.5,
       updatedAt: pastDate(200),
+    })
+  );
+
+  // Reject ghost top-level field on public_profiles
+  await assertFails(
+    alicePublicRef.update({
+      ghostTopField: "nope",
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Update adding bannerGradient onto existing profile (migrated user flow)
+  await assertSucceeds(
+    alicePublicRef.update({
+      bannerGradient: validBannerGradientConfig("BLOOD_DRIPS"),
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(150),
+    })
+  );
+
+  // Full 28-key toUpdateMap() payload matching Kotlin CommunityProfileRepository.upsertPublicProfile
+  await assertSucceeds(
+    alicePublicRef.update({
+      username: "AliceArtica",
+      bio: "Coleccionando fantasía y ciencia ficción.",
+      currentStatus: "Editando degradado",
+      avatarType: "PRESET",
+      avatarValue: "avatar_arctic_kitsune",
+      bannerType: "PRESET",
+      bannerValue: "banner_aurora_sky",
+      bannerAlignX: 0.15,
+      bannerAlignY: -0.25,
+      frameScale: 1.05,
+      showPublicLibrary: true,
+      visibleStatuses: ["WATCHING", "COMPLETED"],
+      badges: ["Coleccionista", "Mecha"],
+      pinnedFavorites: [
+        {
+          slug: "sousou-no-frieren",
+          title: "Sousou no Frieren",
+          posterUrl: "https://cdn.example.com/frieren.jpg",
+          categoryName: "TV Anime",
+          score: 9.2,
+        },
+      ],
+      genreStats: [
+        { genre: "Fantasía", count: 6, percentage: 60 },
+      ],
+      recentActivityTitle: "Sousou no Frieren",
+      recentActivityDetail: "Visto episodio 15",
+      totalWatchMinutes: 450,
+      activeFrame: validFrameConfig(),
+      activeEffect: validEffectConfig(),
+      bannerGradient: validBannerGradientConfig("CYBERPUNK_GRID"),
+      savedCount: 12,
+      watchingCount: 4,
+      completedCount: 6,
+      watchedEpisodesCount: 85,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Full 29-key toCreateMap() payload with bannerGradient for another user
+  const bobPublicRef = testEnv.authenticatedContext(BOB_UID).firestore().collection("public_profiles").doc(BOB_UID);
+  await assertSucceeds(
+    bobPublicRef.set({
+      ...validPublicProfilePayload(BOB_UID),
+      currentStatus: "En línea",
+      bannerAlignX: 0.0,
+      bannerAlignY: 0.0,
+      frameScale: 1.0,
+      pinnedFavorites: [],
+      genreStats: [],
+      recentActivityTitle: "",
+      recentActivityDetail: "",
+      totalWatchMinutes: 0,
+      bannerGradient: validBannerGradientConfig("AURORA_WAVE"),
+    })
+  );
+
+  // Reject invalid bannerGradient style, hex, range, and ghost key
+  await assertFails(
+    alicePublicRef.update({
+      bannerGradient: { ...validBannerGradientConfig(), style: "INVALID_STYLE" },
+      updatedAt: pastDate(50),
+    })
+  );
+  await assertFails(
+    alicePublicRef.update({
+      bannerGradient: { ...validBannerGradientConfig(), topColorHex: "blue" },
+      updatedAt: pastDate(50),
+    })
+  );
+  await assertFails(
+    alicePublicRef.update({
+      bannerGradient: { ...validBannerGradientConfig(), coverage: 1.8 },
+      updatedAt: pastDate(50),
+    })
+  );
+  await assertFails(
+    alicePublicRef.update({
+      bannerGradient: { ...validBannerGradientConfig(), extraField: true },
+      updatedAt: pastDate(50),
     })
   );
 });

@@ -39,6 +39,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -49,10 +51,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.model.BannerGradientConfig
+import com.example.domain.model.BannerGradientStyle
 import com.example.domain.model.PointsEconomySummary
 import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.StarterCosmeticsCatalog
@@ -62,6 +69,7 @@ import com.example.domain.model.StoreWalletState
 import com.example.ui.components.GlobalCommentIdentityHeader
 import com.example.ui.components.ModularFramedAvatar
 import com.example.ui.components.ProfileBannerBackdrop
+import com.example.ui.components.ProfileBannerGradientOverlay
 import com.example.ui.components.parseHexColorOrFallback
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.KoriPalette
@@ -99,6 +107,7 @@ fun LazyListScope.storeHubItems(
         bannerAlignX: Float,
         bannerAlignY: Float,
         frameScale: Float,
+        bannerGradient: BannerGradientConfig,
     ) -> Unit,
     isItemOwned: (StoreCosmeticItem) -> Boolean,
     isItemEquipped: (StoreCosmeticItem) -> Boolean,
@@ -565,6 +574,13 @@ private fun StoreCatalogGridCard(
     }
 }
 
+private enum class GradientColorSlot(val label: String) {
+    TOP("Superior"),
+    MID("Medio"),
+    BOTTOM("Fondo"),
+    ACCENT("Acento"),
+}
+
 @Composable
 private fun InventoryLiveCustomizerSection(
     ownProfile: PublicUserProfile,
@@ -581,6 +597,7 @@ private fun InventoryLiveCustomizerSection(
         bannerAlignX: Float,
         bannerAlignY: Float,
         frameScale: Float,
+        bannerGradient: BannerGradientConfig,
     ) -> Unit,
 ) {
     val presetTheme = LocalArcticTheme.current
@@ -611,6 +628,10 @@ private fun InventoryLiveCustomizerSection(
     var frameScale by remember(ownProfile.frameScale) {
         mutableFloatStateOf(ownProfile.frameScale)
     }
+    var bannerGradient by remember(ownProfile.bannerGradient) {
+        mutableStateOf(ownProfile.bannerGradient.clamped())
+    }
+    var activeGradientSlot by remember { mutableStateOf(GradientColorSlot.ACCENT) }
 
     val liveDraftProfile = remember(
         ownProfile,
@@ -622,6 +643,7 @@ private fun InventoryLiveCustomizerSection(
         bannerAlignX,
         bannerAlignY,
         frameScale,
+        bannerGradient,
     ) {
         ownProfile.copy(
             bannerAlignX = bannerAlignX,
@@ -637,6 +659,7 @@ private fun InventoryLiveCustomizerSection(
                 intensity = effectIntensity,
                 speedMultiplier = effectSpeed,
             ).clamped(),
+            bannerGradient = bannerGradient.clamped(),
         )
     }
 
@@ -693,8 +716,9 @@ private fun InventoryLiveCustomizerSection(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(164.dp)
+                                .height(212.dp)
                                 .clip(RoundedCornerShape(20.dp))
+                                .background(presetTheme.bgBottom)
                                 .border(1.dp, presetTheme.glassBorder, RoundedCornerShape(20.dp)),
                         ) {
                             ProfileBannerBackdrop(
@@ -703,38 +727,62 @@ private fun InventoryLiveCustomizerSection(
                                 effectConfig = liveDraftProfile.activeEffect,
                                 bannerAlignX = liveDraftProfile.bannerAlignX,
                                 bannerAlignY = liveDraftProfile.bannerAlignY,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                            Row(
+                                drawBottomScrim = false,
+                                seamlessEdgeFade = true,
                                 modifier = Modifier
-                                    .align(Alignment.BottomStart)
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(142.dp),
+                            )
+                            ProfileBannerGradientOverlay(
+                                config = liveDraftProfile.bannerGradient,
+                                transitionYFraction = 0.65f,
+                                modifier = Modifier.matchParentSize(),
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
                                     .padding(14.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalArrangement = Arrangement.Bottom,
                             ) {
-                                ModularFramedAvatar(
-                                    avatarType = liveDraftProfile.avatarType,
-                                    avatarValue = liveDraftProfile.avatarValue,
-                                    username = liveDraftProfile.username,
-                                    frameConfig = liveDraftProfile.activeFrame,
-                                    size = 78.dp,
-                                    frameScale = liveDraftProfile.frameScale,
-                                )
-                                Column {
-                                    Text(
-                                        text = liveDraftProfile.username,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = KoriPalette.TextPrimary,
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ModularFramedAvatar(
+                                        avatarType = liveDraftProfile.avatarType,
+                                        avatarValue = liveDraftProfile.avatarValue,
+                                        username = liveDraftProfile.username,
+                                        frameConfig = liveDraftProfile.activeFrame,
+                                        size = 74.dp,
+                                        frameScale = liveDraftProfile.frameScale,
                                     )
-                                    if (liveDraftProfile.currentStatus.isNotBlank()) {
+                                    Column {
                                         Text(
-                                            text = liveDraftProfile.currentStatus,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = presetTheme.primaryAccent,
+                                            text = liveDraftProfile.username,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = KoriPalette.TextPrimary,
                                         )
+                                        if (liveDraftProfile.currentStatus.isNotBlank()) {
+                                            Text(
+                                                text = liveDraftProfile.currentStatus,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = presetTheme.primaryAccent,
+                                            )
+                                        }
                                     }
                                 }
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = liveDraftProfile.bio.ifBlank {
+                                        "Así se fusionará tu banner con el fondo y tu biografía."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = KoriPalette.TextSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
@@ -876,7 +924,258 @@ private fun InventoryLiveCustomizerSection(
             }
         }
 
-        // 3. Live Visual Adjustment Controls (Colors, Positions, Effects, Scale)
+        // 3. Banner Gradient & Seamless Transition Customizer
+        GlassCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("inventory_banner_gradient_card"),
+            shape = RoundedCornerShape(22.dp),
+            borderColor = parseHexColorOrFallback(bannerGradient.accentColorHex, presetTheme.primaryAccent).copy(alpha = 0.35f),
+            contentPadding = PaddingValues(16.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Degradado y fusión del banner",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = KoriPalette.TextPrimary,
+                )
+
+                // Quick artistic presets
+                Text(
+                    text = "Estilos rápidos",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = KoriPalette.TextSecondary,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StarterCosmeticsCatalog.bannerGradientPresets.forEach { preset ->
+                        val active = bannerGradient.style == preset.config.style &&
+                            bannerGradient.accentColorHex.equals(preset.config.accentColorHex, ignoreCase = true) &&
+                            bannerGradient.midColorHex.equals(preset.config.midColorHex, ignoreCase = true)
+                        val pAccent = parseHexColorOrFallback(preset.config.accentColorHex, presetTheme.primaryAccent)
+                        val pBottom = parseHexColorOrFallback(preset.config.bottomColorHex, presetTheme.bgBottom)
+                        Surface(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { bannerGradient = preset.config.clamped() }
+                                .testTag("gradient_preset_${preset.id}"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (active) presetTheme.activePillBg else presetTheme.glassSurfaceElevated,
+                            border = BorderStroke(
+                                width = if (active) 1.5.dp else 1.dp,
+                                color = if (active) pAccent else presetTheme.glassBorder,
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(Brush.verticalGradient(listOf(pAccent, pBottom)))
+                                        .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                                )
+                                Text(
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) KoriPalette.TextPrimary else KoriPalette.TextSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Pattern style selector
+                Text(
+                    text = "Forma de transición",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = KoriPalette.TextSecondary,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BannerGradientStyle.entries.forEach { style ->
+                        val active = bannerGradient.style == style
+                        Surface(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { bannerGradient = bannerGradient.copy(style = style) }
+                                .testTag("gradient_style_${style.name.lowercase()}"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (active) presetTheme.primaryAccent else presetTheme.glassSurfaceElevated,
+                            border = BorderStroke(1.dp, if (active) presetTheme.primaryAccent else presetTheme.glassBorder),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = style.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) presetTheme.onPrimaryAccent else KoriPalette.TextPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = KoriPalette.DividerSubtle)
+
+                // Color layer selector + Swatches + Full HSV Custom Color Picker
+                Text(
+                    text = "Colores de cada capa (elige cualquier tono)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = KoriPalette.TextSecondary,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GradientColorSlot.entries.forEach { slot ->
+                        val selected = activeGradientSlot == slot
+                        val slotHex = when (slot) {
+                            GradientColorSlot.TOP -> bannerGradient.topColorHex
+                            GradientColorSlot.MID -> bannerGradient.midColorHex
+                            GradientColorSlot.BOTTOM -> bannerGradient.bottomColorHex
+                            GradientColorSlot.ACCENT -> bannerGradient.accentColorHex
+                        }
+                        val slotColor = parseHexColorOrFallback(slotHex, presetTheme.primaryAccent)
+                        Surface(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { activeGradientSlot = slot }
+                                .testTag("gradient_slot_${slot.name.lowercase()}"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) presetTheme.activePillBg else presetTheme.glassSurfaceElevated,
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) presetTheme.primaryAccent else presetTheme.glassBorder,
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(slotColor)
+                                        .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                                )
+                                Text(
+                                    text = slot.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) KoriPalette.TextPrimary else KoriPalette.TextSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val currentSlotHex = when (activeGradientSlot) {
+                    GradientColorSlot.TOP -> bannerGradient.topColorHex
+                    GradientColorSlot.MID -> bannerGradient.midColorHex
+                    GradientColorSlot.BOTTOM -> bannerGradient.bottomColorHex
+                    GradientColorSlot.ACCENT -> bannerGradient.accentColorHex
+                }
+                val updateSlotHex: (String) -> Unit = { newHex ->
+                    bannerGradient = when (activeGradientSlot) {
+                        GradientColorSlot.TOP -> bannerGradient.copy(topColorHex = newHex)
+                        GradientColorSlot.MID -> bannerGradient.copy(midColorHex = newHex)
+                        GradientColorSlot.BOTTOM -> bannerGradient.copy(bottomColorHex = newHex)
+                        GradientColorSlot.ACCENT -> bannerGradient.copy(accentColorHex = newHex)
+                    }.clamped()
+                }
+
+                ColorSwatchPickerRow(
+                    label = "Paleta rápida (${activeGradientSlot.label})",
+                    selectedHex = currentSlotHex,
+                    onSelectHex = updateSlotHex,
+                )
+
+                HsvColorPickerControls(
+                    selectedHex = currentSlotHex,
+                    onHexChanged = updateSlotHex,
+                )
+
+                HorizontalDivider(color = KoriPalette.DividerSubtle)
+
+                LabeledSlider(
+                    label = "Alcance del degradado",
+                    valueText = "${(bannerGradient.coverage * 100).roundToInt()}%",
+                    value = bannerGradient.coverage,
+                    valueRange = 0.25f..1.0f,
+                    onValueChange = { bannerGradient = bannerGradient.copy(coverage = it) },
+                )
+                LabeledSlider(
+                    label = "Intensidad y opacidad",
+                    valueText = "${(bannerGradient.intensity * 100).roundToInt()}%",
+                    value = bannerGradient.intensity,
+                    valueRange = 0.15f..1.0f,
+                    onValueChange = { bannerGradient = bannerGradient.copy(intensity = it) },
+                )
+                LabeledSlider(
+                    label = "Escala del patrón",
+                    valueText = "${String.format("%.2f", bannerGradient.patternScale)}x",
+                    value = bannerGradient.patternScale,
+                    valueRange = 0.5f..2.0f,
+                    onValueChange = { bannerGradient = bannerGradient.copy(patternScale = it) },
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable {
+                            bannerGradient = bannerGradient.copy(animated = !bannerGradient.animated)
+                        },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Animación del degradado",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = KoriPalette.TextPrimary,
+                        )
+                        Text(
+                            text = "Movimiento sutil en gotas, láser y ondas",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = KoriPalette.TextSecondary,
+                        )
+                    }
+                    Switch(
+                        checked = bannerGradient.animated,
+                        onCheckedChange = { bannerGradient = bannerGradient.copy(animated = it) },
+                        modifier = Modifier.testTag("gradient_animated_switch"),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = presetTheme.onPrimaryAccent,
+                            checkedTrackColor = presetTheme.primaryAccent,
+                        ),
+                    )
+                }
+            }
+        }
+
+        // 4. Live Visual Adjustment Controls (Colors, Positions, Effects, Scale)
         GlassCard(
             modifier = Modifier
                 .fillMaxWidth()
@@ -956,6 +1255,7 @@ private fun InventoryLiveCustomizerSection(
                             frameScale = 1.0f
                             effectIntensity = 0.7f
                             effectSpeed = 1.0f
+                            bannerGradient = BannerGradientConfig()
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -976,6 +1276,7 @@ private fun InventoryLiveCustomizerSection(
                                 bannerAlignX,
                                 bannerAlignY,
                                 frameScale,
+                                bannerGradient.clamped(),
                             )
                         },
                         enabled = !busy,
@@ -1000,6 +1301,111 @@ private fun InventoryLiveCustomizerSection(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HsvColorPickerControls(
+    selectedHex: String,
+    onHexChanged: (String) -> Unit,
+) {
+    val presetTheme = LocalArcticTheme.current
+    val resolvedColor = parseHexColorOrFallback(selectedHex, presetTheme.primaryAccent)
+    val hsv = remember(selectedHex) {
+        FloatArray(3).also { out ->
+            android.graphics.Color.colorToHSV(resolvedColor.toArgb(), out)
+        }
+    }
+    val hue = hsv[0]
+    val sat = hsv[1]
+    val value = hsv[2]
+
+    fun emitHsv(h: Float, s: Float, v: Float) {
+        val intColor = android.graphics.Color.HSVToColor(floatArrayOf(h.coerceIn(0f, 360f), s.coerceIn(0f, 1f), v.coerceIn(0f, 1f)))
+        onHexChanged(String.format("#%06X", 0xFFFFFF and intColor))
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(presetTheme.glassSurfaceElevated.copy(alpha = 0.65f))
+            .border(1.dp, presetTheme.glassBorder, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Selector cromático libre",
+                style = MaterialTheme.typography.labelMedium,
+                color = KoriPalette.TextPrimary,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(resolvedColor)
+                        .border(1.dp, Color.White.copy(alpha = 0.5f), CircleShape),
+                )
+                Text(
+                    text = selectedHex.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = presetTheme.primaryAccent,
+                )
+            }
+        }
+
+        // Spectrum visual reference bar
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Red,
+                            Color.Yellow,
+                            Color.Green,
+                            Color.Cyan,
+                            Color.Blue,
+                            Color.Magenta,
+                            Color.Red,
+                        ),
+                    ),
+                ),
+        )
+
+        LabeledSlider(
+            label = "Tono",
+            valueText = "${hue.roundToInt()}°",
+            value = hue,
+            valueRange = 0f..360f,
+            onValueChange = { emitHsv(it, sat, value) },
+        )
+        LabeledSlider(
+            label = "Saturación",
+            valueText = "${(sat * 100).roundToInt()}%",
+            value = sat,
+            valueRange = 0f..1f,
+            onValueChange = { emitHsv(hue, it, value) },
+        )
+        LabeledSlider(
+            label = "Brillo",
+            valueText = "${(value * 100).roundToInt()}%",
+            value = value,
+            valueRange = 0.03f..1f,
+            onValueChange = { emitHsv(hue, sat, it) },
+        )
     }
 }
 

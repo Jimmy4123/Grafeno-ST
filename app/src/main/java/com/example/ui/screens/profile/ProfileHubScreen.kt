@@ -1,27 +1,42 @@
 package com.example.ui.screens.profile
 
+import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,8 +45,6 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Stars
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,8 +62,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -58,6 +85,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -69,15 +97,15 @@ import com.example.data.remote.firebase.CommunityLoadState
 import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.StoreCategory
 import com.example.domain.model.WatchStatus
-import com.example.ui.auth.GoogleGradientContinueButton
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.components.GlobalEventsBannerStrip
 import com.example.ui.components.ModularFramedAvatar
 import com.example.ui.components.ProfileBannerBackdrop
+import com.example.ui.components.ProfileGenreTasteSection
 import com.example.ui.components.ProfileHeroShowcaseCard
 import com.example.ui.components.ProfilePinnedShowcaseSection
 import com.example.ui.components.ProfileRecentActivityCard
-import com.example.ui.components.ProfileTasteAndStatsSection
+import com.example.ui.components.ProfileStatsSection
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalArcticTheme
@@ -92,10 +120,10 @@ private enum class ProfileHubTab(val labelRes: Int) {
 @Composable
 fun ProfileHubScreen(
     viewModel: ProfileViewModel,
-    onOpenSettings: () -> Unit,
     onOpenAdminConsole: () -> Unit,
     onOpenPublicProfile: (String) -> Unit,
     onOpenAnime: (String) -> Unit,
+    onOpenStats: () -> Unit = {},
     contentBottomPadding: Dp,
 ) {
     val presetTheme = LocalArcticTheme.current
@@ -125,389 +153,291 @@ fun ProfileHubScreen(
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
 
-    Column(
+    val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val supportsRealtimeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val backdropLayer = if (supportsRealtimeBlur) rememberGraphicsLayer() else null
+    var rootOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
+    var pillOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
+    var adminOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
+    var pointsOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
+
+    val glassTint = presetTheme.glassSurfaceElevated.copy(
+        alpha = if (supportsRealtimeBlur) 0.44f else 0.80f,
+    )
+    val glassBorderBrush = Brush.verticalGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.24f),
+            presetTheme.glassBorder.copy(alpha = 0.55f),
+        ),
+    )
+
+    val profileListState = rememberLazyListState()
+    val storeListState = rememberLazyListState()
+    val communityListState = rememberLazyListState()
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding(),
+            .onGloballyPositioned { rootOriginInWindow = it.positionInWindow() },
     ) {
-        // Top Header: Title + Points Pill + optional Admin button + Settings button
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.nav_profile),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = KoriPalette.TextPrimary,
-                )
-                Text(
-                    text = if (viewModel.isGuest) {
-                        "Perfil local • Comunidad disponible"
-                    } else {
-                        "Perfil público sincronizado"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = KoriPalette.TextSecondary,
-                )
-            }
-
-            // Points Pill Shortcut -> jumps to Tienda
-            Surface(
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable {
-                        selectedTab = ProfileHubTab.STORE.ordinal
-                        storeSubTab = StoreSubTab.CATALOG
-                    }
-                    .testTag("header_points_pill"),
-                shape = RoundedCornerShape(16.dp),
-                color = presetTheme.glassSurfaceElevated,
-                border = BorderStroke(1.dp, KoriPalette.BadgeAmber.copy(alpha = 0.4f)),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Stars,
-                        contentDescription = "Puntos disponibles",
-                        tint = KoriPalette.BadgeAmber,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "${economySummary.availablePoints} pts",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = KoriPalette.TextPrimary,
-                    )
-                }
-            }
-
-            if (viewModel.isDeveloperAdmin) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = presetTheme.glassSurfaceElevated,
-                    border = BorderStroke(1.dp, KoriPalette.BadgeAmber.copy(alpha = 0.55f)),
-                ) {
-                    IconButton(
-                        onClick = onOpenAdminConsole,
-                        modifier = Modifier.testTag("header_admin_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AdminPanelSettings,
-                            contentDescription = stringResource(R.string.admin_console_title),
-                            tint = KoriPalette.BadgeAmber,
-                        )
-                    }
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = presetTheme.glassSurfaceElevated,
-                border = BorderStroke(1.dp, presetTheme.glassBorder),
-            ) {
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.testTag("open_settings_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = stringResource(R.string.nav_settings),
-                        tint = presetTheme.primaryAccent,
-                    )
-                }
-            }
-        }
-
-        // 3 Top Navigation Tabs: Mi Perfil | Tienda | Comunidad
-        GlassCard(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(20.dp),
-            containerColor = presetTheme.glassSurfaceElevated.copy(alpha = 0.85f),
-            contentPadding = PaddingValues(4.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                ProfileHubTab.entries.forEachIndexed { idx, tab ->
-                    val active = selectedTab == idx
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (active) presetTheme.primaryAccent else presetTheme.glassSurface.copy(alpha = 0f))
-                            .clickable { selectedTab = idx }
-                            .testTag("profile_hub_tab_${tab.name.lowercase()}"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = stringResource(tab.labelRes),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) presetTheme.onPrimaryAccent else KoriPalette.TextSecondary,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-        }
-
-        statusBanner?.let { banner ->
-            GlassCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(14.dp),
-                containerColor = presetTheme.infoBannerBg,
-                borderColor = presetTheme.primaryAccent.copy(alpha = 0.45f),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                onClick = viewModel::dismissBanner,
-            ) {
-                Text(
-                    text = banner,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = KoriPalette.TextPrimary,
-                )
-            }
-        }
-
-        LazyColumn(
+        // Scrollable content fills the entire screen so items glide underneath the floating top bar
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .testTag("profile_hub_list"),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 12.dp,
-                bottom = contentBottomPadding + 20.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            when (ProfileHubTab.entries[selectedTab]) {
-                ProfileHubTab.MY_PROFILE -> {
-                    // 1. Unified Hero Showcase (exact public appearance)
-                    item(key = "own_hero") {
-                        ProfileHeroShowcaseCard(
-                            profile = ownProfile,
-                            isOwnProfile = true,
-                            isGuest = viewModel.isGuest,
-                            onEditClick = { showEditSheet = true },
-                            onOpenStoreClick = {
-                                selectedTab = ProfileHubTab.STORE.ordinal
-                                storeSubTab = StoreSubTab.INVENTORY
-                            },
-                        )
-                    }
-
-                    if (activeGlobalEvents.isNotEmpty()) {
-                        item(key = "own_global_events") {
-                            GlobalEventsBannerStrip(events = activeGlobalEvents)
-                        }
-                    }
-
-                    // Guest Google Sign-In Upsell Card
-                    if (viewModel.isGuest) {
-                        item(key = "guest_connect") {
-                            GlassCard(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("profile_guest_connect_card"),
-                                shape = RoundedCornerShape(22.dp),
-                                contentPadding = PaddingValues(16.dp),
-                            ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text(
-                                        text = "Publica tu perfil y biblioteca en Comunidad",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = KoriPalette.TextPrimary,
-                                    )
-                                    Text(
-                                        text = "Personaliza tu avatar, banner y vitrina localmente. Inicia sesión con Google para aparecer en Comunidad y sincronizar tu inventario.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = KoriPalette.TextSecondary,
-                                    )
-                                    authError?.let { err ->
-                                        Text(
-                                            text = err,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = KoriPalette.ErrorRed,
-                                        )
-                                    }
-                                    GoogleGradientContinueButton(
-                                        busy = isSigningIn,
-                                        label = if (isSigningIn) {
-                                            stringResource(R.string.auth_signing_in)
-                                        } else {
-                                            stringResource(R.string.auth_sign_in_google)
-                                        },
-                                        onClick = {
-                                            authError = null
-                                            isSigningIn = true
-                                            onGoogleSignInClicked(
-                                                context = context,
-                                                credentialManager = credentialManager,
-                                                onAuthSuccess = {
-                                                    scope.launch {
-                                                        viewModel.clearSkippedAuthOnSignIn()
-                                                        isSigningIn = false
-                                                    }
-                                                },
-                                                onAuthError = { msg ->
-                                                    isSigningIn = false
-                                                    authError = msg
-                                                },
-                                                scope = scope,
-                                                onAuthCancelled = { isSigningIn = false },
-                                            )
-                                        },
-                                        modifier = Modifier.testTag("profile_connect_google_button"),
-                                    )
-                                }
+                .then(
+                    if (backdropLayer != null) {
+                        Modifier.drawWithContent {
+                            backdropLayer.record {
+                                this@drawWithContent.drawContent()
                             }
-                        }
-                    }
-
-                    // 2. Estado Actual & Actividad Reciente
-                    item(key = "own_activity") {
-                        ProfileRecentActivityCard(profile = ownProfile)
-                    }
-
-                    // 3. Vitrina Pública (Top Favoritos Fijados)
-                    item(key = "own_pinned") {
-                        ProfilePinnedShowcaseSection(
-                            pinnedFavorites = ownProfile.pinnedFavorites,
-                            isOwnProfile = true,
-                            onOpenAnime = onOpenAnime,
-                            onEditFavorites = { showEditSheet = true },
-                        )
-                    }
-
-                    // 4. Estadísticas y Gráfica de Géneros Favoritos
-                    item(key = "own_stats_genres") {
-                        ProfileTasteAndStatsSection(profile = ownProfile)
-                    }
-
-                    // 5. Public Library Preview
-                    item(key = "own_library_header") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.public_library_section),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = KoriPalette.TextPrimary,
-                                )
-                                Text(
-                                    text = if (ownProfile.showPublicLibrary) "Visible" else "Privada",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (ownProfile.showPublicLibrary) KoriPalette.BadgeEmerald else KoriPalette.TextMuted,
-                                )
-                            }
-
-                            if (ownProfile.showPublicLibrary && ownSavedAnime.isNotEmpty()) {
-                                val visibleAllowed = remember(ownProfile.visibleStatuses) {
-                                    ownProfile.visibleStatuses.map { it.name }.toSet()
-                                }
-                                val visibleList = remember(ownSavedAnime, visibleAllowed) {
-                                    ownSavedAnime.filter { it.watchStatus in visibleAllowed }
-                                }
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    item {
-                                        OwnLibraryChip(
-                                            label = "Todo (${visibleList.size})",
-                                            selected = selectedLibraryStatus == null,
-                                            onClick = { selectedLibraryStatus = null },
-                                        )
-                                    }
-                                    items(ownProfile.visibleStatuses) { st ->
-                                        val count = visibleList.count { it.watchStatus == st.name }
-                                        OwnLibraryChip(
-                                            label = "${st.label} ($count)",
-                                            selected = selectedLibraryStatus == st,
-                                            onClick = { selectedLibraryStatus = st },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (!ownProfile.showPublicLibrary) {
-                        item(key = "own_library_private") {
-                            GlassCard(
-                                modifier = Modifier.fillMaxWidth(),
-                                contentPadding = PaddingValues(16.dp),
-                            ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = KoriPalette.TextSecondary)
-                                    Text(
-                                        text = "Tu biblioteca está oculta para otros usuarios. Puedes activarla desde Editar perfil.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = KoriPalette.TextSecondary,
-                                    )
-                                }
-                            }
-                        }
-                    } else if (ownSavedAnime.isEmpty()) {
-                        item(key = "own_library_empty") {
-                            GlassCard(
-                                modifier = Modifier.fillMaxWidth(),
-                                contentPadding = PaddingValues(18.dp),
-                            ) {
-                                Text(
-                                    text = "Agrega series a Mi Lista para mostrarlas en tu vitrina pública.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = KoriPalette.TextSecondary,
-                                )
-                            }
+                            drawLayer(backdropLayer)
                         }
                     } else {
-                        val visibleAllowed = ownProfile.visibleStatuses.map { it.name }.toSet()
-                        val filteredSaved = ownSavedAnime
-                            .filter { it.watchStatus in visibleAllowed }
-                            .filter { selectedLibraryStatus == null || it.watchStatus == selectedLibraryStatus?.name }
-                        item(key = "own_library_row") {
-                            if (filteredSaved.isEmpty()) {
-                                GlassCard(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    contentPadding = PaddingValues(16.dp),
-                                ) {
-                                    Text(
-                                        text = "Sin títulos en esta categoría.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = KoriPalette.TextSecondary,
+                        Modifier
+                    },
+                ),
+        ) {
+            AnimatedContent(
+                targetState = ProfileHubTab.entries[selectedTab],
+                transitionSpec = {
+                    fadeIn(animationSpec = tween(durationMillis = 190))
+                        .togetherWith(fadeOut(animationSpec = tween(durationMillis = 140)))
+                },
+                label = "profile_hub_tab_transition",
+            ) { activeTab ->
+                val listState = when (activeTab) {
+                    ProfileHubTab.MY_PROFILE -> profileListState
+                    ProfileHubTab.STORE -> storeListState
+                    ProfileHubTab.COMMUNITY -> communityListState
+                }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("profile_hub_list"),
+                    contentPadding = if (activeTab == ProfileHubTab.MY_PROFILE) {
+                        PaddingValues(
+                            top = 0.dp,
+                            bottom = contentBottomPadding + 20.dp,
+                        )
+                    } else {
+                        PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = statusBarTopPadding + 74.dp,
+                            bottom = contentBottomPadding + 20.dp,
+                        )
+                    },
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    when (activeTab) {
+                        ProfileHubTab.MY_PROFILE -> {
+                            // 1. Unified Edge-to-Edge Hero Showcase (banner flows behind top bar)
+                            item(key = "own_hero") {
+                                ProfileHeroShowcaseCard(
+                                    profile = ownProfile,
+                                    isOwnProfile = true,
+                                    isGuest = viewModel.isGuest,
+                                    onEditClick = { showEditSheet = true },
+                                    onOpenStoreClick = {
+                                        selectedTab = ProfileHubTab.STORE.ordinal
+                                        storeSubTab = StoreSubTab.INVENTORY
+                                    },
+                                    onConnectGoogleClick = {
+                                        authError = null
+                                        isSigningIn = true
+                                        onGoogleSignInClicked(
+                                            context = context,
+                                            credentialManager = credentialManager,
+                                            onAuthSuccess = {
+                                                scope.launch {
+                                                    viewModel.clearSkippedAuthOnSignIn()
+                                                    isSigningIn = false
+                                                }
+                                            },
+                                            onAuthError = { msg ->
+                                                isSigningIn = false
+                                                authError = msg
+                                            },
+                                            scope = scope,
+                                            onAuthCancelled = { isSigningIn = false },
+                                        )
+                                    },
+                                    isConnectingGoogle = isSigningIn,
+                                    authError = authError,
+                                    topInsetPadding = statusBarTopPadding + 74.dp,
+                                )
+                            }
+
+                            if (activeGlobalEvents.isNotEmpty()) {
+                                item(key = "own_global_events") {
+                                    GlobalEventsBannerStrip(
+                                        events = activeGlobalEvents,
+                                        modifier = Modifier.padding(horizontal = 16.dp),
                                     )
                                 }
-                            } else {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    items(filteredSaved.take(18), key = { it.slug }) { anime ->
-                                        CompactSavedAnimeCard(
-                                            anime = anime,
-                                            onClick = { onOpenAnime(anime.slug) },
+                            }
+
+                            // 2. Estadísticas (4 compact metric tiles)
+                            item(key = "own_stats") {
+                                ProfileStatsSection(
+                                    profile = ownProfile,
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
+                            }
+
+                            // 3. Vitrina Pública (Top Favoritos Fijados)
+                            item(key = "own_pinned") {
+                                ProfilePinnedShowcaseSection(
+                                    pinnedFavorites = ownProfile.pinnedFavorites,
+                                    isOwnProfile = true,
+                                    onOpenAnime = onOpenAnime,
+                                    onEditFavorites = { showEditSheet = true },
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
+                            }
+
+                            // 4. Estado Actual & Actividad Reciente
+                            item(key = "own_activity") {
+                                ProfileRecentActivityCard(
+                                    profile = ownProfile,
+                                    onClick = onOpenStats,
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
+                            }
+
+                            // 5. Gráfica de Géneros Favoritos (solo si ya hay datos)
+                            if (ownProfile.genreStats.isNotEmpty()) {
+                                item(key = "own_genre_chart") {
+                                    ProfileGenreTasteSection(
+                                        genreStats = ownProfile.genreStats,
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
+                                }
+                            }
+
+                            // 6. Public Library Preview
+                            item(key = "own_library_header") {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.public_library_section),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = KoriPalette.TextPrimary,
                                         )
+                                        Text(
+                                            text = if (ownProfile.showPublicLibrary) "Visible" else "Privada",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (ownProfile.showPublicLibrary) KoriPalette.BadgeEmerald else KoriPalette.TextMuted,
+                                        )
+                                    }
+
+                                    if (ownProfile.showPublicLibrary && ownSavedAnime.isNotEmpty()) {
+                                        val visibleAllowed = remember(ownProfile.visibleStatuses) {
+                                            ownProfile.visibleStatuses.map { it.name }.toSet()
+                                        }
+                                        val visibleList = remember(ownSavedAnime, visibleAllowed) {
+                                            ownSavedAnime.filter { it.watchStatus in visibleAllowed }
+                                        }
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            item {
+                                                OwnLibraryChip(
+                                                    label = "Todo (${visibleList.size})",
+                                                    selected = selectedLibraryStatus == null,
+                                                    onClick = { selectedLibraryStatus = null },
+                                                )
+                                            }
+                                            items(ownProfile.visibleStatuses) { st ->
+                                                val count = visibleList.count { it.watchStatus == st.name }
+                                                OwnLibraryChip(
+                                                    label = "${st.label} ($count)",
+                                                    selected = selectedLibraryStatus == st,
+                                                    onClick = { selectedLibraryStatus = st },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (!ownProfile.showPublicLibrary) {
+                                item(key = "own_library_private") {
+                                    GlassCard(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp),
+                                        contentPadding = PaddingValues(16.dp),
+                                    ) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(Icons.Rounded.Lock, contentDescription = null, tint = KoriPalette.TextSecondary)
+                                            Text(
+                                                text = "Tu biblioteca está oculta para otros usuarios. Puedes activarla desde Editar perfil.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = KoriPalette.TextSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+                            } else if (ownSavedAnime.isEmpty()) {
+                                item(key = "own_library_empty") {
+                                    GlassCard(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp),
+                                        contentPadding = PaddingValues(18.dp),
+                                    ) {
+                                        Text(
+                                            text = "Agrega series a Mi Lista para mostrarlas en tu vitrina pública.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = KoriPalette.TextSecondary,
+                                        )
+                                    }
+                                }
+                            } else {
+                                val visibleAllowed = ownProfile.visibleStatuses.map { it.name }.toSet()
+                                val filteredSaved = ownSavedAnime
+                                    .filter { it.watchStatus in visibleAllowed }
+                                    .filter { selectedLibraryStatus == null || it.watchStatus == selectedLibraryStatus?.name }
+                                item(key = "own_library_row") {
+                                    if (filteredSaved.isEmpty()) {
+                                        GlassCard(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp),
+                                            contentPadding = PaddingValues(16.dp),
+                                        ) {
+                                            Text(
+                                                text = "Sin títulos en esta categoría.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = KoriPalette.TextSecondary,
+                                            )
+                                        }
+                                    } else {
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 16.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            items(filteredSaved.take(18), key = { it.slug }) { anime ->
+                                                CompactSavedAnimeCard(
+                                                    anime = anime,
+                                                    onClick = { onOpenAnime(anime.slug) },
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                }
 
                 ProfileHubTab.STORE -> {
                     if (activeGlobalEvents.isNotEmpty()) {
@@ -680,8 +610,214 @@ fun ProfileHubScreen(
                                     )
                                 }
                             }
+                    }
+                }
+            }
+            }
+        }
+        }
+        }
+
+        // Floating Translucent Blurred Top Bar Overlay
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp)
+                        .onGloballyPositioned { pillOriginInWindow = it.positionInWindow() }
+                        .clip(CircleShape),
+                ) {
+                    FrostedBackdropOverlay(
+                        backdropLayer = backdropLayer,
+                        rootOriginInWindow = rootOriginInWindow,
+                        targetOriginInWindow = pillOriginInWindow,
+                        tintColor = glassTint,
+                        borderBrush = glassBorderBrush,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ProfileHubTab.entries.forEachIndexed { idx, tab ->
+                            val active = selectedTab == idx
+                            val pillBg by animateColorAsState(
+                                targetValue = if (active) {
+                                    presetTheme.primaryAccent.copy(alpha = 0.88f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                animationSpec = tween(durationMillis = 200),
+                                label = "profile_tab_bg",
+                            )
+                            val labelColor by animateColorAsState(
+                                targetValue = if (active) presetTheme.onPrimaryAccent else KoriPalette.TextPrimary.copy(alpha = 0.85f),
+                                animationSpec = tween(durationMillis = 200),
+                                label = "profile_tab_text",
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(pillBg)
+                                    .clickable { selectedTab = idx }
+                                    .padding(horizontal = 6.dp)
+                                    .testTag("profile_hub_tab_${tab.name.lowercase()}"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = stringResource(tab.labelRes),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = labelColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
+                }
+
+                if (viewModel.isDeveloperAdmin) {
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .onGloballyPositioned { adminOriginInWindow = it.positionInWindow() }
+                            .clip(CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        FrostedBackdropOverlay(
+                            backdropLayer = backdropLayer,
+                            rootOriginInWindow = rootOriginInWindow,
+                            targetOriginInWindow = adminOriginInWindow,
+                            tintColor = glassTint,
+                            borderBrush = Brush.verticalGradient(
+                                colors = listOf(
+                                    KoriPalette.BadgeAmber.copy(alpha = 0.72f),
+                                    KoriPalette.BadgeAmber.copy(alpha = 0.35f),
+                                ),
+                            ),
+                        )
+                        IconButton(
+                            onClick = onOpenAdminConsole,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("header_admin_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AdminPanelSettings,
+                                contentDescription = stringResource(R.string.admin_console_title),
+                                tint = KoriPalette.BadgeAmber,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Circular Points Badge on the far right -> jumps to Tienda
+                val pointsValue by animateIntAsState(
+                    targetValue = economySummary.availablePoints,
+                    animationSpec = tween(durationMillis = 400),
+                    label = "header_points_value",
+                )
+                val pointsFontSize = when {
+                    pointsValue >= 10_000 -> 10.sp
+                    pointsValue >= 1_000 -> 12.sp
+                    else -> 14.sp
+                }
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .onGloballyPositioned { pointsOriginInWindow = it.positionInWindow() }
+                        .clip(CircleShape)
+                        .clickable {
+                            selectedTab = ProfileHubTab.STORE.ordinal
+                            storeSubTab = StoreSubTab.CATALOG
+                        }
+                        .testTag("header_points_pill"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    FrostedBackdropOverlay(
+                        backdropLayer = backdropLayer,
+                        rootOriginInWindow = rootOriginInWindow,
+                        targetOriginInWindow = pointsOriginInWindow,
+                        tintColor = glassTint,
+                        borderBrush = Brush.verticalGradient(
+                            colors = listOf(
+                                KoriPalette.BadgeAmber.copy(alpha = 0.75f),
+                                KoriPalette.BadgeAmber.copy(alpha = 0.40f),
+                            ),
+                        ),
+                        borderWidth = 1.5.dp,
+                        extraOverlay = Brush.radialGradient(
+                            colors = listOf(
+                                KoriPalette.BadgeAmber.copy(alpha = 0.16f),
+                                Color.Transparent,
+                            ),
+                        ),
+                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            text = "$pointsValue",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = pointsFontSize,
+                                lineHeight = pointsFontSize,
+                            ),
+                            fontWeight = FontWeight.ExtraBold,
+                            color = KoriPalette.TextPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Text(
+                            text = "pts",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                lineHeight = 9.sp,
+                            ),
+                            fontWeight = FontWeight.SemiBold,
+                            color = KoriPalette.BadgeAmber,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+
+            statusBanner?.let { banner ->
+                GlassCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    containerColor = presetTheme.infoBannerBg.copy(alpha = 0.90f),
+                    borderColor = presetTheme.primaryAccent.copy(alpha = 0.45f),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    onClick = viewModel::dismissBanner,
+                ) {
+                    Text(
+                        text = banner,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = KoriPalette.TextPrimary,
+                    )
                 }
             }
         }
@@ -927,3 +1063,42 @@ private fun CommunityUserCard(
         }
     }
 }
+
+@Composable
+private fun BoxScope.FrostedBackdropOverlay(
+    backdropLayer: GraphicsLayer?,
+    rootOriginInWindow: Offset,
+    targetOriginInWindow: Offset,
+    tintColor: Color,
+    borderBrush: Brush,
+    borderWidth: Dp = 1.dp,
+    extraOverlay: Brush? = null,
+) {
+    if (
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        backdropLayer != null &&
+        rootOriginInWindow.isSpecified &&
+        targetOriginInWindow.isSpecified
+    ) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .blur(radius = 20.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                .drawBehind {
+                    val dx = targetOriginInWindow.x - rootOriginInWindow.x
+                    val dy = targetOriginInWindow.y - rootOriginInWindow.y
+                    translate(left = -dx, top = -dy) {
+                        drawLayer(backdropLayer)
+                    }
+                },
+        )
+    }
+    Box(
+        modifier = Modifier
+            .matchParentSize()
+            .background(tintColor)
+            .then(if (extraOverlay != null) Modifier.background(extraOverlay) else Modifier)
+            .border(width = borderWidth, brush = borderBrush, shape = CircleShape),
+    )
+}
+

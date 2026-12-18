@@ -153,6 +153,48 @@ data class GenreStatEntry(
     val percentage: Int = 0,
 )
 
+enum class BannerGradientStyle(val label: String) {
+    SOFT_FADE("Fundido suave"),
+    BLOOD_DRIPS("Gotas de sangre"),
+    CYBERPUNK_GRID("Cyberpunk"),
+    AURORA_WAVE("Onda aurora"),
+    INK_SPLASH("Tinta líquida"),
+    RADIAL_HALO("Halo radial");
+
+    companion object {
+        fun fromName(raw: String?): BannerGradientStyle =
+            entries.firstOrNull { it.name == raw } ?: SOFT_FADE
+    }
+}
+
+data class BannerGradientConfig(
+    val style: BannerGradientStyle = BannerGradientStyle.SOFT_FADE,
+    val topColorHex: String = "#060E1F",
+    val midColorHex: String = "#0A1A36",
+    val bottomColorHex: String = "#060B16",
+    val accentColorHex: String = "#38BDF8",
+    val coverage: Float = 0.72f,
+    val intensity: Float = 0.92f,
+    val patternScale: Float = 1.0f,
+    val animated: Boolean = true,
+) {
+    fun clamped(): BannerGradientConfig = copy(
+        topColorHex = normalizeHexColor(topColorHex, "#060E1F"),
+        midColorHex = normalizeHexColor(midColorHex, "#0A1A36"),
+        bottomColorHex = normalizeHexColor(bottomColorHex, "#060B16"),
+        accentColorHex = normalizeHexColor(accentColorHex, "#38BDF8"),
+        coverage = coverage.coerceIn(0.25f, 1.0f),
+        intensity = intensity.coerceIn(0.15f, 1.0f),
+        patternScale = patternScale.coerceIn(0.5f, 2.0f),
+    )
+}
+
+data class BannerGradientPreset(
+    val id: String,
+    val label: String,
+    val config: BannerGradientConfig,
+)
+
 data class PublicUserProfile(
     val userId: String = "",
     val username: String = "Explorador",
@@ -170,6 +212,7 @@ data class PublicUserProfile(
     val badges: List<String> = listOf("Coleccionista"),
     val activeFrame: ModularFrameConfig = ModularFrameConfig(),
     val activeEffect: ModularEffectConfig = ModularEffectConfig(),
+    val bannerGradient: BannerGradientConfig = BannerGradientConfig(),
     val pinnedFavorites: List<PinnedFavoriteAnime> = emptyList(),
     val genreStats: List<GenreStatEntry> = emptyList(),
     val recentActivityTitle: String = "",
@@ -392,6 +435,101 @@ object StarterCosmeticsCatalog {
         "#38D4B8",
         "#56B4FF",
         "#F43F5E",
+        "#B91C1C",
+        "#060B16",
+    )
+
+    val bannerGradientPresets: List<BannerGradientPreset> = listOf(
+        BannerGradientPreset(
+            id = "arctic_clean",
+            label = "Ártico",
+            config = BannerGradientConfig(
+                style = BannerGradientStyle.SOFT_FADE,
+                topColorHex = "#060E1F",
+                midColorHex = "#0A1A36",
+                bottomColorHex = "#060B16",
+                accentColorHex = "#38BDF8",
+                coverage = 0.72f,
+                intensity = 0.92f,
+                patternScale = 1.0f,
+                animated = true,
+            ),
+        ),
+        BannerGradientPreset(
+            id = "blood_crimson",
+            label = "Gotas Carmesí",
+            config = BannerGradientConfig(
+                style = BannerGradientStyle.BLOOD_DRIPS,
+                topColorHex = "#1A0308",
+                midColorHex = "#7F1D1D",
+                bottomColorHex = "#140409",
+                accentColorHex = "#EF4444",
+                coverage = 0.76f,
+                intensity = 0.95f,
+                patternScale = 1.15f,
+                animated = true,
+            ),
+        ),
+        BannerGradientPreset(
+            id = "cyberpunk_neon",
+            label = "Cyberpunk",
+            config = BannerGradientConfig(
+                style = BannerGradientStyle.CYBERPUNK_GRID,
+                topColorHex = "#07091A",
+                midColorHex = "#4C1D95",
+                bottomColorHex = "#080B18",
+                accentColorHex = "#00F0FF",
+                coverage = 0.78f,
+                intensity = 0.92f,
+                patternScale = 1.1f,
+                animated = true,
+            ),
+        ),
+        BannerGradientPreset(
+            id = "abyssal_ink",
+            label = "Tinta Abisal",
+            config = BannerGradientConfig(
+                style = BannerGradientStyle.INK_SPLASH,
+                topColorHex = "#060919",
+                midColorHex = "#1E1B4B",
+                bottomColorHex = "#060B16",
+                accentColorHex = "#818CF8",
+                coverage = 0.74f,
+                intensity = 0.92f,
+                patternScale = 1.05f,
+                animated = true,
+            ),
+        ),
+        BannerGradientPreset(
+            id = "emerald_aurora",
+            label = "Aurora",
+            config = BannerGradientConfig(
+                style = BannerGradientStyle.AURORA_WAVE,
+                topColorHex = "#05141C",
+                midColorHex = "#064E3B",
+                bottomColorHex = "#060B16",
+                accentColorHex = "#34D399",
+                coverage = 0.75f,
+                intensity = 0.90f,
+                patternScale = 1.0f,
+                animated = true,
+            ),
+        ),
+        BannerGradientPreset(
+            id = "toxic_halo",
+            label = "Pulso Tóxico",
+            config = BannerGradientConfig(
+                style = BannerGradientStyle.RADIAL_HALO,
+                topColorHex = "#0B190C",
+                midColorHex = "#14532D",
+                bottomColorHex = "#070D0A",
+                accentColorHex = "#A3E635",
+                coverage = 0.80f,
+                intensity = 0.92f,
+                patternScale = 1.0f,
+                animated = true,
+            ),
+        ),
     )
 
     val badgeSuggestions: List<String> = listOf(

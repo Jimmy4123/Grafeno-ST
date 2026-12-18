@@ -2,6 +2,8 @@ package com.example.data.remote.firebase
 
 import androidx.annotation.Keep
 import com.example.data.local.SavedAnimeEntity
+import com.example.domain.model.BannerGradientConfig
+import com.example.domain.model.BannerGradientStyle
 import com.example.domain.model.CommunityCosmeticPreset
 import com.example.domain.model.CosmeticKind
 import com.example.domain.model.FrameOrnament
@@ -81,6 +83,36 @@ fun modularEffectFromMap(raw: Map<String, Any?>?): ModularEffectConfig {
     ).clamped()
 }
 
+fun BannerGradientConfig.toFirestoreMap(): Map<String, Any> {
+    val safe = clamped()
+    return mapOf(
+        "style" to safe.style.name,
+        "topColorHex" to safe.topColorHex,
+        "midColorHex" to safe.midColorHex,
+        "bottomColorHex" to safe.bottomColorHex,
+        "accentColorHex" to safe.accentColorHex,
+        "coverage" to safe.coverage.toDouble(),
+        "intensity" to safe.intensity.toDouble(),
+        "patternScale" to safe.patternScale.toDouble(),
+        "animated" to safe.animated,
+    )
+}
+
+fun bannerGradientFromMap(raw: Map<String, Any?>?): BannerGradientConfig {
+    if (raw.isNullOrEmpty()) return BannerGradientConfig()
+    return BannerGradientConfig(
+        style = BannerGradientStyle.fromName(raw["style"] as? String),
+        topColorHex = normalizeHexColor(raw["topColorHex"] as? String, "#060E1F"),
+        midColorHex = normalizeHexColor(raw["midColorHex"] as? String, "#0A1A36"),
+        bottomColorHex = normalizeHexColor(raw["bottomColorHex"] as? String, "#060B16"),
+        accentColorHex = normalizeHexColor(raw["accentColorHex"] as? String, "#38BDF8"),
+        coverage = (raw["coverage"] as? Number)?.toFloat() ?: 0.72f,
+        intensity = (raw["intensity"] as? Number)?.toFloat() ?: 0.92f,
+        patternScale = (raw["patternScale"] as? Number)?.toFloat() ?: 1.0f,
+        animated = (raw["animated"] as? Boolean) ?: true,
+    ).clamped()
+}
+
 private fun PinnedFavoriteAnime.toFirestoreMap(): Map<String, Any> {
     val raw = mutableMapOf<String, Any?>(
         "slug" to slug.take(160),
@@ -146,6 +178,7 @@ data class PublicUserProfileDoc(
     val totalWatchMinutes: Long = 0L,
     val activeFrame: Map<String, Any?> = ModularFrameConfig().toFirestoreMap(),
     val activeEffect: Map<String, Any?> = ModularEffectConfig().toFirestoreMap(),
+    val bannerGradient: Map<String, Any?> = BannerGradientConfig().toFirestoreMap(),
     val savedCount: Long = 0L,
     val watchingCount: Long = 0L,
     val completedCount: Long = 0L,
@@ -178,6 +211,7 @@ data class PublicUserProfileDoc(
         totalWatchMinutes = totalWatchMinutes.toInt().coerceAtLeast(0),
         activeFrame = modularFrameFromMap(activeFrame),
         activeEffect = modularEffectFromMap(activeEffect),
+        bannerGradient = bannerGradientFromMap(bannerGradient),
         savedCount = savedCount.toInt().coerceAtLeast(0),
         watchingCount = watchingCount.toInt().coerceAtLeast(0),
         completedCount = completedCount.toInt().coerceAtLeast(0),
@@ -213,6 +247,7 @@ data class PublicUserProfileDoc(
                 totalWatchMinutes = profile.totalWatchMinutes.toLong().coerceIn(0L, 10_000_000L),
                 activeFrame = profile.activeFrame.toFirestoreMap(),
                 activeEffect = profile.activeEffect.toFirestoreMap(),
+                bannerGradient = profile.bannerGradient.toFirestoreMap(),
                 savedCount = profile.savedCount.toLong().coerceIn(0L, 10_000L),
                 watchingCount = profile.watchingCount.toLong().coerceIn(0L, 10_000L),
                 completedCount = profile.completedCount.toLong().coerceIn(0L, 10_000L),
@@ -244,6 +279,7 @@ data class PublicUserProfileDoc(
         "totalWatchMinutes" to totalWatchMinutes.coerceIn(0L, 10_000_000L),
         "activeFrame" to modularFrameFromMap(activeFrame).toFirestoreMap(),
         "activeEffect" to modularEffectFromMap(activeEffect).toFirestoreMap(),
+        "bannerGradient" to bannerGradientFromMap(bannerGradient).toFirestoreMap(),
         "savedCount" to savedCount.coerceIn(0L, 10_000L),
         "watchingCount" to watchingCount.coerceIn(0L, 10_000L),
         "completedCount" to completedCount.coerceIn(0L, 10_000L),
@@ -274,6 +310,7 @@ data class PublicUserProfileDoc(
         "totalWatchMinutes" to totalWatchMinutes.coerceIn(0L, 10_000_000L),
         "activeFrame" to modularFrameFromMap(activeFrame).toFirestoreMap(),
         "activeEffect" to modularEffectFromMap(activeEffect).toFirestoreMap(),
+        "bannerGradient" to bannerGradientFromMap(bannerGradient).toFirestoreMap(),
         "savedCount" to savedCount.coerceIn(0L, 10_000L),
         "watchingCount" to watchingCount.coerceIn(0L, 10_000L),
         "completedCount" to completedCount.coerceIn(0L, 10_000L),

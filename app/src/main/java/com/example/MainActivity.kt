@@ -281,10 +281,10 @@ private fun KoriAnimeRoot(
                 composable<ProfileRoute> {
                     ProfileHubScreen(
                         viewModel = profileViewModel,
-                        onOpenSettings = { navController.navigate(SettingsRoute) },
                         onOpenAdminConsole = { navController.navigate(AdminConsoleRoute) },
                         onOpenPublicProfile = { uid -> navController.navigate(PublicProfileRoute(uid)) },
                         onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
+                        onOpenStats = { navigateTopTab(StatsRoute) },
                         contentBottomPadding = dockReservedPadding,
                     )
                 }
@@ -374,6 +374,11 @@ private fun KoriAnimeRoot(
                 FloatingBottomDock(
                     selectedTab = currentTab,
                     onSelectTab = { tab -> navigateTopTab(tab.route) },
+                    onLongPressProfile = {
+                        navController.navigate(SettingsRoute) {
+                            launchSingleTop = true
+                        }
+                    },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }

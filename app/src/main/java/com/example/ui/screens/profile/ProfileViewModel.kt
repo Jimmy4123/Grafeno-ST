@@ -13,6 +13,7 @@ import com.example.data.remote.firebase.CommunityLoadState
 import com.example.data.remote.firebase.CommunityProfileRepository
 import com.example.data.repository.AnimeRepository
 import com.example.domain.model.AdminAccessPolicy
+import com.example.domain.model.BannerGradientConfig
 import com.example.domain.model.GenreStatEntry
 import com.example.domain.model.GlobalEventAnnouncement
 import com.example.domain.model.MediaSourceType
@@ -473,6 +474,7 @@ class ProfileViewModel(
         bannerAlignX: Float,
         bannerAlignY: Float,
         frameScale: Float,
+        bannerGradient: BannerGradientConfig,
     ) {
         viewModelScope.launch {
             _isStoreBusy.value = true
@@ -487,6 +489,7 @@ class ProfileViewModel(
                 intensity = effectIntensity.coerceIn(0.1f, 1.0f),
                 speedMultiplier = effectSpeed.coerceIn(0.25f, 3.0f),
             ).clamped()
+            val updatedGradient = bannerGradient.clamped()
 
             val updated = current.copy(
                 userId = if (isGuest) "guest" else currentUserId,
@@ -495,6 +498,7 @@ class ProfileViewModel(
                 frameScale = frameScale.coerceIn(0.85f, 1.15f),
                 activeFrame = updatedFrame,
                 activeEffect = updatedEffect,
+                bannerGradient = updatedGradient,
                 updatedAtMs = System.currentTimeMillis(),
             )
             preferences.saveLocalProfile(updated)

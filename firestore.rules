@@ -46,21 +46,12 @@ service cloud.firestore {
     }
 
     function isValidHexColor(hex) {
-      return hex is string && hex.size() >= 4 && hex.size() <= 9 && hex.matches('^#[0-9a-fA-F]{6,8}$');
+      return hex is string && hex.matches('^#[0-9a-fA-F]{6,8}$');
     }
 
     function isValidModularFrame(frame) {
       return frame is map &&
-             frame.keys().hasAll([
-               'shape', 'strokeStyle', 'primaryColorHex', 'secondaryColorHex',
-               'tertiaryColorHex', 'strokeWidthDp', 'glowRadiusDp', 'doubleRing',
-               'ornament', 'speedMultiplier'
-             ]) &&
-             frame.keys().hasOnly([
-               'shape', 'strokeStyle', 'primaryColorHex', 'secondaryColorHex',
-               'tertiaryColorHex', 'strokeWidthDp', 'glowRadiusDp', 'doubleRing',
-               'ornament', 'speedMultiplier'
-             ]) &&
+             frame.size() == 10 &&
              frame.shape in ['CIRCLE', 'SQUIRCLE', 'HEXAGON', 'OCTAGON'] &&
              frame.strokeStyle in ['SOLID', 'ROTATING_GRADIENT', 'NEON_PULSE', 'DOUBLE_PRISM'] &&
              isValidHexColor(frame.primaryColorHex) &&
@@ -75,19 +66,26 @@ service cloud.firestore {
 
     function isValidModularEffect(effect) {
       return effect is map &&
-             effect.keys().hasAll([
-               'effectType', 'accentColorHex', 'secondaryColorHex',
-               'speedMultiplier', 'intensity'
-             ]) &&
-             effect.keys().hasOnly([
-               'effectType', 'accentColorHex', 'secondaryColorHex',
-               'speedMultiplier', 'intensity'
-             ]) &&
+             effect.size() == 5 &&
              effect.effectType in ['NONE', 'ORBIT_HALO', 'PULSE_AURA', 'CYBER_SCAN', 'RISING_PARTICLES', 'PRISM_WAVE'] &&
              isValidHexColor(effect.accentColorHex) &&
              isValidHexColor(effect.secondaryColorHex) &&
              effect.speedMultiplier is number && effect.speedMultiplier >= 0.25 && effect.speedMultiplier <= 3.0 &&
              effect.intensity is number && effect.intensity >= 0.1 && effect.intensity <= 1.0;
+    }
+
+    function isValidBannerGradient(grad) {
+      return grad is map &&
+             grad.size() == 9 &&
+             grad.style in ['SOFT_FADE', 'BLOOD_DRIPS', 'CYBERPUNK_GRID', 'AURORA_WAVE', 'INK_SPLASH', 'RADIAL_HALO'] &&
+             isValidHexColor(grad.topColorHex) &&
+             isValidHexColor(grad.midColorHex) &&
+             isValidHexColor(grad.bottomColorHex) &&
+             isValidHexColor(grad.accentColorHex) &&
+             grad.coverage is number && grad.coverage >= 0.25 && grad.coverage <= 1.0 &&
+             grad.intensity is number && grad.intensity >= 0.15 && grad.intensity <= 1.0 &&
+             grad.patternScale is number && grad.patternScale >= 0.5 && grad.patternScale <= 2.0 &&
+             grad.animated is bool;
     }
 
     // Validation Helper: UserProfile
@@ -164,9 +162,24 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function hasOnlyPublicProfileKeys(data) {
+      return data.size() == 19 +
+        ('currentStatus' in data ? 1 : 0) +
+        ('bannerAlignX' in data ? 1 : 0) +
+        ('bannerAlignY' in data ? 1 : 0) +
+        ('frameScale' in data ? 1 : 0) +
+        ('pinnedFavorites' in data ? 1 : 0) +
+        ('genreStats' in data ? 1 : 0) +
+        ('recentActivityTitle' in data ? 1 : 0) +
+        ('recentActivityDetail' in data ? 1 : 0) +
+        ('totalWatchMinutes' in data ? 1 : 0) +
+        ('bannerGradient' in data ? 1 : 0);
+    }
+
     // Validation Helper: PublicUserProfile
     function isValidPublicProfile(data, userId) {
       return data.userId is string && data.userId == userId &&
+             hasOnlyPublicProfileKeys(data) &&
              data.username is string && data.username.size() >= 1 && data.username.size() <= 40 &&
              data.bio is string && data.bio.size() <= 240 &&
              (!('currentStatus' in data) || (data.currentStatus is string && data.currentStatus.size() <= 100)) &&
@@ -189,6 +202,7 @@ service cloud.firestore {
              (!('totalWatchMinutes' in data) || (data.totalWatchMinutes is int && data.totalWatchMinutes >= 0 && data.totalWatchMinutes <= 10000000)) &&
              isValidModularFrame(data.activeFrame) &&
              isValidModularEffect(data.activeEffect) &&
+             (!('bannerGradient' in data) || isValidBannerGradient(data.bannerGradient)) &&
              data.savedCount is int && data.savedCount >= 0 && data.savedCount <= 10000 &&
              data.watchingCount is int && data.watchingCount >= 0 && data.watchingCount <= 10000 &&
              data.completedCount is int && data.completedCount >= 0 && data.completedCount <= 10000 &&
@@ -504,43 +518,14 @@ service cloud.firestore {
       allow create: if isValidId(userId) &&
                        isOwner(userId) &&
                        !isBanned(request.auth.uid) &&
-                       incoming().keys().hasAll([
-                         'userId', 'username', 'bio', 'avatarType', 'avatarValue',
-                         'bannerType', 'bannerValue', 'showPublicLibrary', 'visibleStatuses',
-                         'badges', 'activeFrame', 'activeEffect', 'savedCount',
-                         'watchingCount', 'completedCount', 'watchedEpisodesCount',
-                         'updatedAtMs', 'createdAt', 'updatedAt'
-                       ]) &&
-                       incoming().keys().hasOnly([
-                         'userId', 'username', 'bio', 'currentStatus',
-                         'avatarType', 'avatarValue', 'bannerType', 'bannerValue',
-                         'bannerAlignX', 'bannerAlignY', 'frameScale',
-                         'showPublicLibrary', 'visibleStatuses', 'badges',
-                         'pinnedFavorites', 'genreStats', 'recentActivityTitle',
-                         'recentActivityDetail', 'totalWatchMinutes',
-                         'activeFrame', 'activeEffect', 'savedCount',
-                         'watchingCount', 'completedCount', 'watchedEpisodesCount',
-                         'updatedAtMs', 'createdAt', 'updatedAt'
-                       ]) &&
                        isValidPublicProfile(incoming(), userId);
 
       allow update: if isValidId(userId) &&
                        isOwner(userId) &&
                        !isBanned(request.auth.uid) &&
-                       isValidPublicProfile(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'username', 'bio', 'currentStatus',
-                         'avatarType', 'avatarValue', 'bannerType', 'bannerValue',
-                         'bannerAlignX', 'bannerAlignY', 'frameScale',
-                         'showPublicLibrary', 'visibleStatuses', 'badges',
-                         'pinnedFavorites', 'genreStats', 'recentActivityTitle',
-                         'recentActivityDetail', 'totalWatchMinutes',
-                         'activeFrame', 'activeEffect', 'savedCount',
-                         'watchingCount', 'completedCount', 'watchedEpisodesCount',
-                         'updatedAtMs', 'updatedAt'
-                       ]);
+                       isValidPublicProfile(incoming(), userId);
 
       allow delete: if isValidId(userId) && (isOwner(userId) || isDeveloperAdmin());
 
