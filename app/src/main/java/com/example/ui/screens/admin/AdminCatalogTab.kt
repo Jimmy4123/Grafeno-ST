@@ -151,13 +151,39 @@ fun LazyListScope.adminCatalogTabItems(
     } else {
         items(catalogItems, key = { "admin_cat_${it.itemId}" }) { item ->
             val isStarter = StarterCosmeticsCatalog.storeStarterItems.any { it.itemId == item.itemId }
+            var confirmDelete by remember(item.itemId) { mutableStateOf(false) }
+            if (confirmDelete) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { confirmDelete = false },
+                    title = { Text("Eliminar artículo") },
+                    text = {
+                        Text("¿Seguro que deseas eliminar \"${item.title}\" del catálogo global?")
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                confirmDelete = false
+                                onDeleteAnyItem(item)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = KoriPalette.ErrorRed),
+                        ) {
+                            Text("Eliminar", color = KoriPalette.TextPrimary)
+                        }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = { confirmDelete = false }) {
+                            Text("Cancelar")
+                        }
+                    },
+                )
+            }
             AdminStoreCatalogRow(
                 item = item,
                 isStarter = isStarter,
                 busy = busy,
                 onEdit = { onEditItem(item) },
                 onToggleActive = { onToggleActive(item) },
-                onDelete = { onDeleteAnyItem(item) },
+                onDelete = { confirmDelete = true },
             )
         }
     }
@@ -368,7 +394,7 @@ private fun AdminCatalogActionsCard(
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Spamear / Publicar $batchCount en Tienda", fontWeight = FontWeight.Bold)
+                        Text("Publicar $batchCount en Tienda", fontWeight = FontWeight.Bold)
                     }
                 }
             }

@@ -1326,6 +1326,15 @@ fun GlobalCommentIdentityHeader(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (profile.formattedHandle.isNotBlank()) {
+                        Text(
+                            text = profile.formattedHandle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = presetTheme.primaryAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     if (!badgeText.isNullOrBlank()) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),

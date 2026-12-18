@@ -11,13 +11,19 @@ import com.example.data.local.WatchHistoryEntity
 import com.example.data.remote.firebase.AdminControlRepository
 import com.example.data.remote.firebase.CommunityLoadState
 import com.example.data.remote.firebase.CommunityProfileRepository
+import com.example.data.remote.firebase.HandleAlreadyTakenException
 import com.example.data.repository.AnimeRepository
-import com.example.domain.model.AdminAccessPolicy
+import com.example.domain.model.AdminAccessState
 import com.example.domain.model.BannerGradientConfig
+import com.example.domain.model.EconomyConfig
 import com.example.domain.model.GenreStatEntry
 import com.example.domain.model.GlobalEventAnnouncement
+import com.example.domain.model.HandleValidator
 import com.example.domain.model.MediaSourceType
+import com.example.domain.model.ModularEffectConfig
+import com.example.domain.model.ModularFrameConfig
 import com.example.domain.model.PinnedFavoriteAnime
+import com.example.domain.model.PointClaimsState
 import com.example.domain.model.PointsEconomySummary
 import com.example.domain.model.ProfileArtworkCatalog
 import com.example.domain.model.PublicLibraryItem
@@ -32,8 +38,12 @@ import com.example.domain.model.UserBanRecord
 import com.example.domain.model.WatchStats
 import com.example.domain.model.WatchStatus
 import com.example.domain.model.normalizeHexColor
+import com.example.ui.components.AppNotificationHub
+import com.example.ui.components.NotificationSeverity
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -47,27 +57,41 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+sealed interface HandleCheckState {
+    data object Idle : HandleCheckState
+    data object Checking : HandleCheckState
+    data class Available(val handle: String) : HandleCheckState
+    data class Taken(val handle: String, val suggestions: List<String>) : HandleCheckState
+    data class Invalid(val message: String) : HandleCheckState
+}
+
 class ProfileViewModel(
     private val animeRepository: AnimeRepository,
     private val preferences: UserPreferencesRepository,
     private val communityRepo: CommunityProfileRepository,
     private val adminRepo: AdminControlRepository,
+    private val notificationHub: AppNotificationHub,
     val currentUserId: String,
 ) : ViewModel() {
 
     val isGuest: Boolean get() = currentUserId == "guest" || currentUserId.isBlank()
 
-    val isDeveloperAdmin: Boolean
-        get() {
-            val user = Firebase.auth.currentUser ?: return false
-            return AdminAccessPolicy.isDeveloperAdmin(user.email, user.isEmailVerified)
-        }
+    val adminAccess: StateFlow<AdminAccessState> =
+        if (isGuest) {
+            flowOf(AdminAccessState())
+        } else {
+            adminRepo.observeOwnAdminAccessState(currentUserId)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AdminAccessState())
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    private val _statusBanner = MutableStateFlow<String?>(null)
-    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+    private val _remoteSearchResults = MutableStateFlow<List<PublicUserProfile>?>(null)
+    private var searchJob: Job? = null
+
+    private val _handleCheckState = MutableStateFlow<HandleCheckState>(HandleCheckState.Idle)
+    val handleCheckState: StateFlow<HandleCheckState> = _handleCheckState.asStateFlow()
+    private var handleCheckJob: Job? = null
 
     private val _isSavingProfile = MutableStateFlow(false)
     val isSavingProfile: StateFlow<Boolean> = _isSavingProfile.asStateFlow()
@@ -94,6 +118,17 @@ class ProfileViewModel(
         } else {
             communityRepo.observeStoreWallet(currentUserId)
         }
+
+    private val remotePointClaimsFlow: Flow<CommunityLoadState<PointClaimsState?>> =
+        if (isGuest) {
+            flowOf(CommunityLoadState.Success(null))
+        } else {
+            communityRepo.observePointClaims(currentUserId)
+        }
+
+    val economyConfig: StateFlow<EconomyConfig> = adminRepo.observeEconomyConfig()
+        .map { (it as? CommunityLoadState.Success)?.data ?: EconomyConfig() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EconomyConfig())
 
     val ownAdminGrant: StateFlow<UserAdminGrant?> =
         if (isGuest) {
@@ -153,8 +188,14 @@ class ProfileViewModel(
         )
     }
 
+    init {
+        viewModelScope.launch {
+            animeRepository.ensureClaimsBootstrappedForLegacyUser(currentUserId)
+        }
+    }
+
     val ownProfile: StateFlow<PublicUserProfile> = combine(
-        preferences.localProfileFlow,
+        preferences.localProfileFlowFor(currentUserId),
         remoteOwnProfileFlow,
         derivedActivityFlow,
     ) { local, remoteState, snapshot ->
@@ -189,6 +230,7 @@ class ProfileViewModel(
         base.copy(
             userId = if (isGuest) "guest" else currentUserId,
             username = cleanName.ifBlank { "Explorador" },
+            usernameLower = cleanName.ifBlank { "Explorador" }.lowercase(),
             badges = base.badges.filter { it.isNotBlank() && !it.equals("Otaku", ignoreCase = true) }.take(4),
             genreStats = computedGenres,
             recentActivityTitle = recentTitle,
@@ -204,7 +246,7 @@ class ProfileViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PublicUserProfile())
 
     val walletState: StateFlow<StoreWalletState> = combine(
-        preferences.localStoreWalletFlow,
+        preferences.localStoreWalletFlowFor(currentUserId),
         remoteWalletFlow,
         ownAdminGrant,
         catalogConfigFlow,
@@ -234,15 +276,48 @@ class ProfileViewModel(
             StoreWalletState(ownedItemIds = starterFreeIds()),
         )
 
+    val pointClaimsState: StateFlow<PointClaimsState> = combine(
+        preferences.pointClaimsFlowFor(currentUserId),
+        remotePointClaimsFlow,
+    ) { local, remoteState ->
+        val remote = (remoteState as? CommunityLoadState.Success)?.data
+        if (remote == null) {
+            local
+        } else {
+            val latestDailyKey = listOf(local.dailyDateKey, remote.dailyDateKey)
+                .filter { it.isNotBlank() }
+                .maxOrNull().orEmpty()
+            val dailyPts = if (latestDailyKey.isNotEmpty()) {
+                maxOf(
+                    if (local.dailyDateKey == latestDailyKey) local.dailyEarnedPoints else 0,
+                    if (remote.dailyDateKey == latestDailyKey) remote.dailyEarnedPoints else 0,
+                )
+            } else {
+                0
+            }
+            PointClaimsState(
+                claimedEpisodeKeys = local.claimedEpisodeKeys + remote.claimedEpisodeKeys,
+                claimedCompletedSlugs = local.claimedCompletedSlugs + remote.claimedCompletedSlugs,
+                claimedSavedSlugs = local.claimedSavedSlugs + remote.claimedSavedSlugs,
+                dailyDateKey = latestDailyKey,
+                dailyEarnedPoints = dailyPts,
+                lifetimeEarnedPoints = maxOf(local.lifetimeEarnedPoints, remote.lifetimeEarnedPoints),
+                updatedAtMs = maxOf(local.updatedAtMs, remote.updatedAtMs),
+            )
+        }
+    }
+        .flowOn(AppDispatchers.compute)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PointClaimsState())
+
     val economySummary: StateFlow<PointsEconomySummary> = combine(
-        watchStats,
+        pointClaimsState,
+        economyConfig,
         walletState,
         ownAdminGrant,
-    ) { stats, wallet, grant ->
-        PointsEconomySummary.fromProfileStats(
-            watchedEpisodesCount = stats.watchedEpisodesCount,
-            completedCount = stats.completedTitlesCount,
-            savedCount = stats.savedTitlesCount,
+    ) { claims, eco, wallet, grant ->
+        PointsEconomySummary.fromClaimsAndEconomy(
+            claims = claims,
+            economy = eco,
             bonusPoints = grant?.bonusPoints ?: 0,
             spentPoints = wallet.spentPoints,
         )
@@ -273,8 +348,10 @@ class ProfileViewModel(
         combine(
             communityRepo.observePublicProfiles(limitCount = 60L),
             _searchQuery,
-        ) { loadState, query ->
+            _remoteSearchResults,
+        ) { loadState, query, remoteSearch ->
             val trimmed = query.trim()
+            val handleNeedle = HandleValidator.normalize(trimmed)
             when (loadState) {
                 is CommunityLoadState.Loading -> CommunityLoadState.Loading
                 is CommunityLoadState.Error -> loadState
@@ -282,8 +359,12 @@ class ProfileViewModel(
                     val filtered = if (trimmed.isEmpty()) {
                         loadState.data
                     } else {
-                        loadState.data.filter { user ->
+                        val combined = (loadState.data + remoteSearch.orEmpty())
+                            .distinctBy { it.userId }
+                        combined.filter { user ->
                             user.username.contains(trimmed, ignoreCase = true) ||
+                                (handleNeedle.isNotEmpty() && user.handleLower.contains(handleNeedle, ignoreCase = true)) ||
+                                user.formattedHandle.contains(trimmed, ignoreCase = true) ||
                                 user.bio.contains(trimmed, ignoreCase = true) ||
                                 user.currentStatus.contains(trimmed, ignoreCase = true) ||
                                 user.badges.any { it.contains(trimmed, ignoreCase = true) }
@@ -296,12 +377,85 @@ class ProfileViewModel(
             .flowOn(AppDispatchers.compute)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CommunityLoadState.Loading)
 
-    fun updateSearchQuery(query: String) {
-        _searchQuery.value = query
+    private fun postNotice(
+        message: String,
+        severity: NotificationSeverity = NotificationSeverity.INFO,
+        dedupKey: String? = null,
+    ) {
+        viewModelScope.launch {
+            notificationHub.post(
+                message = message,
+                severity = severity,
+                dedupKey = dedupKey,
+            )
+        }
     }
 
-    fun dismissBanner() {
-        _statusBanner.value = null
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
+        searchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            _remoteSearchResults.value = null
+            return
+        }
+        searchJob = viewModelScope.launch {
+            delay(280L)
+            val res = communityRepo.searchPublicProfiles(trimmed, limitCount = 30L)
+            if (_searchQuery.value.trim() == trimmed) {
+                _remoteSearchResults.value = res.getOrNull()
+            }
+        }
+    }
+
+    fun resetHandleCheckState() {
+        handleCheckJob?.cancel()
+        _handleCheckState.value = HandleCheckState.Idle
+    }
+
+    fun checkHandleAvailability(rawHandle: String) {
+        handleCheckJob?.cancel()
+        val normalized = HandleValidator.normalize(rawHandle)
+        if (normalized.isEmpty()) {
+            _handleCheckState.value = HandleCheckState.Idle
+            return
+        }
+        val err = HandleValidator.validateFormat(normalized)
+        if (err != null) {
+            _handleCheckState.value = HandleCheckState.Invalid(err)
+            return
+        }
+        val currentOwn = ownProfile.value.handleLower
+        if (!isGuest && currentOwn.isNotBlank() && normalized == currentOwn) {
+            _handleCheckState.value = HandleCheckState.Available(normalized)
+            return
+        }
+        _handleCheckState.value = HandleCheckState.Checking
+        handleCheckJob = viewModelScope.launch {
+            delay(300L)
+            val res = communityRepo.checkHandleAvailability(
+                rawHandle = normalized,
+                excludeUid = if (isGuest) null else currentUserId,
+            )
+            res.fold(
+                onSuccess = { available ->
+                    if (available) {
+                        _handleCheckState.value = HandleCheckState.Available(normalized)
+                    } else {
+                        val suggestions = communityRepo.suggestAvailableHandles(
+                            baseHandle = normalized,
+                            seedUid = if (isGuest) "guest" else currentUserId,
+                        ).getOrDefault(HandleValidator.buildCandidates(normalized, currentUserId))
+                        _handleCheckState.value = HandleCheckState.Taken(normalized, suggestions)
+                    }
+                },
+                onFailure = { e ->
+                    _handleCheckState.value = HandleCheckState.Invalid(
+                        e.localizedMessage ?: "No se pudo verificar disponibilidad.",
+                    )
+                },
+            )
+        }
     }
 
     fun observePublicUser(userId: String): Flow<CommunityLoadState<PublicUserProfile?>> =
@@ -316,15 +470,25 @@ class ProfileViewModel(
 
     fun saveProfileEdit(
         username: String,
+        handle: String,
         bio: String,
         currentStatus: String,
         pinnedFavorites: List<PinnedFavoriteAnime>,
         showPublicLibrary: Boolean,
         visibleStatuses: List<WatchStatus>,
         badges: List<String>,
-        onComplete: () -> Unit = {},
+        onSuccess: () -> Unit = {},
     ) {
         val cleanName = username.trim().ifBlank { "Explorador" }.take(32)
+        val cleanHandle = HandleValidator.normalize(handle)
+        if (cleanHandle.isNotBlank() || !isGuest) {
+            val handleError = HandleValidator.validateFormat(cleanHandle)
+            if (handleError != null) {
+                _handleCheckState.value = HandleCheckState.Invalid(handleError)
+                postNotice(handleError, NotificationSeverity.ERROR, dedupKey = "profile_handle_err")
+                return
+            }
+        }
         val cleanBio = bio.trim().take(200)
         val cleanStatus = currentStatus.trim().take(100)
         val cleanPinned = pinnedFavorites.distinctBy { it.slug }.take(5)
@@ -336,37 +500,66 @@ class ProfileViewModel(
 
         viewModelScope.launch {
             _isSavingProfile.value = true
-            val current = ownProfile.value
-            val updated = current.copy(
-                userId = if (isGuest) "guest" else currentUserId,
-                username = cleanName,
-                bio = cleanBio,
-                currentStatus = cleanStatus,
-                pinnedFavorites = cleanPinned,
-                showPublicLibrary = showPublicLibrary,
-                visibleStatuses = cleanStatuses,
-                badges = cleanBadges,
-                updatedAtMs = System.currentTimeMillis(),
-            )
-            preferences.saveLocalProfile(updated)
-            if (!isGuest) {
-                val res = communityRepo.upsertPublicProfile(updated)
-                val savedList = animeRepository.savedAnimeFlow.first()
-                communityRepo.syncFullPublicLibrary(
-                    savedAnime = savedList,
-                    showPublicLibrary = updated.showPublicLibrary,
-                    visibleStatuses = updated.visibleStatuses,
+            try {
+                val current = ownProfile.value
+                val updated = current.copy(
+                    userId = if (isGuest) "guest" else currentUserId,
+                    username = cleanName,
+                    usernameLower = cleanName.lowercase(),
+                    handle = cleanHandle,
+                    handleLower = cleanHandle,
+                    bio = cleanBio,
+                    currentStatus = cleanStatus,
+                    pinnedFavorites = cleanPinned,
+                    showPublicLibrary = showPublicLibrary,
+                    visibleStatuses = cleanStatuses,
+                    badges = cleanBadges,
+                    updatedAtMs = System.currentTimeMillis(),
                 )
-                _statusBanner.value = if (res.isSuccess) {
-                    "Perfil público actualizado."
+                if (!isGuest) {
+                    val res = communityRepo.claimProfileAndHandle(updated, cleanHandle)
+                    if (res.isFailure) {
+                        val err = res.exceptionOrNull()
+                        if (err is HandleAlreadyTakenException) {
+                            val suggestions = communityRepo.suggestAvailableHandles(cleanHandle, currentUserId)
+                                .getOrDefault(HandleValidator.buildCandidates(cleanHandle, currentUserId))
+                            _handleCheckState.value = HandleCheckState.Taken(cleanHandle, suggestions)
+                            postNotice(
+                                "El alias @$cleanHandle ya está ocupado.",
+                                NotificationSeverity.WARNING,
+                                dedupKey = "profile_handle_taken",
+                            )
+                        } else {
+                            postNotice(
+                                err?.localizedMessage ?: "No se pudo guardar en la nube.",
+                                NotificationSeverity.ERROR,
+                                dedupKey = "profile_save",
+                            )
+                        }
+                        return@launch
+                    }
+                    val savedProfile = res.getOrThrow()
+                    preferences.saveLocalProfileFor(currentUserId, savedProfile)
+                    val savedList = animeRepository.savedAnimeFlow.first()
+                    communityRepo.syncFullPublicLibrary(
+                        savedAnime = savedList,
+                        showPublicLibrary = savedProfile.showPublicLibrary,
+                        visibleStatuses = savedProfile.visibleStatuses,
+                    )
+                    postNotice("Perfil público actualizado.", NotificationSeverity.SUCCESS, dedupKey = "profile_save")
+                    onSuccess()
                 } else {
-                    res.exceptionOrNull()?.localizedMessage ?: "No se pudo guardar en la nube."
+                    preferences.saveLocalProfileFor("guest", updated)
+                    postNotice(
+                        "Perfil guardado localmente. Conecta Google para publicarlo.",
+                        NotificationSeverity.INFO,
+                        dedupKey = "profile_save",
+                    )
+                    onSuccess()
                 }
-            } else {
-                _statusBanner.value = "Perfil guardado localmente. Conecta Google para hacerlo visible en Comunidad."
+            } finally {
+                _isSavingProfile.value = false
             }
-            _isSavingProfile.value = false
-            onComplete()
         }
     }
 
@@ -375,16 +568,33 @@ class ProfileViewModel(
 
     fun isItemEquipped(item: StoreCosmeticItem, profile: PublicUserProfile = ownProfile.value): Boolean =
         when (item.category) {
-            StoreCategory.AVATAR -> profile.avatarType == item.mediaType && profile.avatarValue == item.mediaValue
-            StoreCategory.BANNER -> profile.bannerType == item.mediaType && profile.bannerValue == item.mediaValue
-            StoreCategory.FRAME -> profile.activeFrame.shape == item.frameConfig.shape &&
-                profile.activeFrame.strokeStyle == item.frameConfig.strokeStyle &&
-                profile.activeFrame.ornament == item.frameConfig.ornament
-            StoreCategory.EFFECT -> profile.activeEffect.effectType == item.effectConfig.effectType
+            StoreCategory.AVATAR -> if (profile.equippedAvatarId.isNotBlank()) {
+                profile.equippedAvatarId == item.itemId
+            } else {
+                profile.avatarType == item.mediaType && profile.avatarValue == item.mediaValue
+            }
+            StoreCategory.BANNER -> if (profile.equippedBannerId.isNotBlank()) {
+                profile.equippedBannerId == item.itemId
+            } else {
+                profile.bannerType == item.mediaType && profile.bannerValue == item.mediaValue
+            }
+            StoreCategory.FRAME -> if (profile.equippedFrameId.isNotBlank()) {
+                profile.equippedFrameId == item.itemId
+            } else {
+                profile.activeFrame.shape == item.frameConfig.shape &&
+                    profile.activeFrame.strokeStyle == item.frameConfig.strokeStyle &&
+                    profile.activeFrame.ornament == item.frameConfig.ornament
+            }
+            StoreCategory.EFFECT -> if (profile.equippedEffectId.isNotBlank()) {
+                profile.equippedEffectId == item.itemId
+            } else {
+                profile.activeEffect.effectType == item.effectConfig.effectType
+            }
             StoreCategory.ALL -> false
         }
 
     fun purchaseStoreItem(item: StoreCosmeticItem) {
+        if (_isStoreBusy.value) return
         val currentWallet = walletState.value
         if (isItemOwned(item, currentWallet)) {
             equipStoreItem(item)
@@ -393,38 +603,111 @@ class ProfileViewModel(
         val available = economySummary.value.availablePoints
         if (available < item.pricePoints) {
             val missing = item.pricePoints - available
-            _statusBanner.value = "Te faltan $missing pts para desbloquear \"${item.title}\". Mira episodios o guarda títulos para ganar puntos."
+            postNotice(
+                "Te faltan $missing pts para \"${item.title}\".",
+                NotificationSeverity.WARNING,
+                dedupKey = "store_missing_pts",
+            )
             return
         }
 
+        _isStoreBusy.value = true
         viewModelScope.launch {
-            _isStoreBusy.value = true
-            val nextWallet = currentWallet.copy(
-                ownedItemIds = currentWallet.ownedItemIds + item.itemId,
-                spentPoints = currentWallet.spentPoints + item.pricePoints.coerceAtLeast(0),
-                updatedAtMs = System.currentTimeMillis(),
-            )
-            preferences.saveLocalStoreWallet(nextWallet)
-            if (!isGuest) {
-                val res = communityRepo.saveStoreWallet(nextWallet)
-                if (res.isFailure) {
-                    _statusBanner.value = res.exceptionOrNull()?.localizedMessage ?: "No se pudo sincronizar la compra."
+            try {
+                if (!isGuest) {
+                    val txRes = communityRepo.purchaseStoreItemTransaction(
+                        item = item,
+                        claimsState = pointClaimsState.value,
+                        economyConfig = economyConfig.value,
+                        adminGrant = ownAdminGrant.value,
+                    )
+                    if (txRes.isFailure) {
+                        postNotice(
+                            txRes.exceptionOrNull()?.localizedMessage ?: "No se pudo completar la compra.",
+                            NotificationSeverity.ERROR,
+                            dedupKey = "store_tx_err",
+                        )
+                        return@launch
+                    }
+                    preferences.saveLocalStoreWalletFor(currentUserId, txRes.getOrThrow())
+                } else {
+                    val nextWallet = currentWallet.copy(
+                        ownedItemIds = currentWallet.ownedItemIds + item.itemId,
+                        spentPoints = currentWallet.spentPoints + item.pricePoints.coerceAtLeast(0),
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                    preferences.saveLocalStoreWalletFor("guest", nextWallet)
                 }
+                equipStoreItemInternal(item, customBannerMessage = "\"${item.title}\" desbloqueado y equipado.")
+            } finally {
+                _isStoreBusy.value = false
             }
-            equipStoreItemInternal(item, customBannerMessage = "\"${item.title}\" desbloqueado y equipado.")
-            _isStoreBusy.value = false
         }
     }
 
     fun equipStoreItem(item: StoreCosmeticItem) {
+        if (_isStoreBusy.value) return
         if (!isItemOwned(item)) {
-            _statusBanner.value = "Desbloquea \"${item.title}\" primero en el Catálogo."
+            postNotice("Desbloquea \"${item.title}\" primero en el Catálogo.", NotificationSeverity.WARNING)
             return
         }
+        _isStoreBusy.value = true
         viewModelScope.launch {
-            _isStoreBusy.value = true
-            equipStoreItemInternal(item, customBannerMessage = "\"${item.title}\" equipado en tu perfil.")
-            _isStoreBusy.value = false
+            try {
+                equipStoreItemInternal(item, customBannerMessage = "\"${item.title}\" equipado en tu perfil.")
+            } finally {
+                _isStoreBusy.value = false
+            }
+        }
+    }
+
+    fun unequipStoreCategory(category: StoreCategory) {
+        if (_isStoreBusy.value || category == StoreCategory.ALL) return
+        _isStoreBusy.value = true
+        viewModelScope.launch {
+            try {
+                val current = ownProfile.value
+                val updated = when (category) {
+                    StoreCategory.AVATAR -> current.copy(
+                        avatarType = MediaSourceType.PRESET,
+                        avatarValue = ProfileArtworkCatalog.DEFAULT_AVATAR_ID,
+                        equippedAvatarId = "",
+                    )
+                    StoreCategory.BANNER -> current.copy(
+                        bannerType = MediaSourceType.PRESET,
+                        bannerValue = ProfileArtworkCatalog.DEFAULT_BANNER_ID,
+                        equippedBannerId = "",
+                    )
+                    StoreCategory.FRAME -> current.copy(
+                        activeFrame = ModularFrameConfig(),
+                        equippedFrameId = "",
+                    )
+                    StoreCategory.EFFECT -> current.copy(
+                        activeEffect = ModularEffectConfig(),
+                        equippedEffectId = "",
+                    )
+                    StoreCategory.ALL -> current
+                }.copy(
+                    userId = if (isGuest) "guest" else currentUserId,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+                preferences.saveLocalProfileFor(currentUserId, updated)
+                if (!isGuest) {
+                    val res = communityRepo.upsertPublicProfile(updated)
+                    if (res.isSuccess) {
+                        postNotice("${category.singularLabel} restablecido.", NotificationSeverity.INFO, dedupKey = "store_unequip")
+                    } else {
+                        postNotice(
+                            res.exceptionOrNull()?.localizedMessage ?: "No se pudo actualizar el perfil.",
+                            NotificationSeverity.ERROR,
+                        )
+                    }
+                } else {
+                    postNotice("${category.singularLabel} restablecido (local).", NotificationSeverity.INFO, dedupKey = "store_unequip")
+                }
+            } finally {
+                _isStoreBusy.value = false
+            }
         }
     }
 
@@ -437,16 +720,20 @@ class ProfileViewModel(
             StoreCategory.AVATAR -> current.copy(
                 avatarType = item.mediaType,
                 avatarValue = item.mediaValue.ifBlank { ProfileArtworkCatalog.DEFAULT_AVATAR_ID },
+                equippedAvatarId = item.itemId,
             )
             StoreCategory.BANNER -> current.copy(
                 bannerType = item.mediaType,
                 bannerValue = item.mediaValue.ifBlank { ProfileArtworkCatalog.DEFAULT_BANNER_ID },
+                equippedBannerId = item.itemId,
             )
             StoreCategory.FRAME -> current.copy(
                 activeFrame = item.frameConfig.clamped(),
+                equippedFrameId = item.itemId,
             )
             StoreCategory.EFFECT -> current.copy(
                 activeEffect = item.effectConfig.clamped(),
+                equippedEffectId = item.itemId,
             )
             StoreCategory.ALL -> current
         }.copy(
@@ -454,14 +741,19 @@ class ProfileViewModel(
             updatedAtMs = System.currentTimeMillis(),
         )
 
-        preferences.saveLocalProfile(updated)
+        preferences.saveLocalProfileFor(currentUserId, updated)
         if (!isGuest) {
             val res = communityRepo.upsertPublicProfile(updated)
-            _statusBanner.value = if (res.isSuccess) customBannerMessage else {
-                res.exceptionOrNull()?.localizedMessage ?: "Error al sincronizar el artículo."
+            if (res.isSuccess) {
+                postNotice(customBannerMessage, NotificationSeverity.SUCCESS, dedupKey = "store_equip")
+            } else {
+                postNotice(
+                    res.exceptionOrNull()?.localizedMessage ?: "Error al sincronizar el artículo.",
+                    NotificationSeverity.ERROR,
+                )
             }
         } else {
-            _statusBanner.value = "$customBannerMessage (modo local)"
+            postNotice("$customBannerMessage (modo local)", NotificationSeverity.SUCCESS, dedupKey = "store_equip")
         }
     }
 
@@ -476,43 +768,50 @@ class ProfileViewModel(
         frameScale: Float,
         bannerGradient: BannerGradientConfig,
     ) {
+        if (_isStoreBusy.value) return
+        _isStoreBusy.value = true
         viewModelScope.launch {
-            _isStoreBusy.value = true
-            val current = ownProfile.value
-            val updatedFrame = current.activeFrame.copy(
-                primaryColorHex = normalizeHexColor(framePrimaryHex, current.activeFrame.primaryColorHex),
-                secondaryColorHex = normalizeHexColor(frameSecondaryHex, current.activeFrame.secondaryColorHex),
-            ).clamped()
-            val updatedEffect = current.activeEffect.copy(
-                accentColorHex = normalizeHexColor(effectAccentHex, current.activeEffect.accentColorHex),
-                secondaryColorHex = normalizeHexColor(frameSecondaryHex, current.activeEffect.secondaryColorHex),
-                intensity = effectIntensity.coerceIn(0.1f, 1.0f),
-                speedMultiplier = effectSpeed.coerceIn(0.25f, 3.0f),
-            ).clamped()
-            val updatedGradient = bannerGradient.clamped()
+            try {
+                val current = ownProfile.value
+                val updatedFrame = current.activeFrame.copy(
+                    primaryColorHex = normalizeHexColor(framePrimaryHex, current.activeFrame.primaryColorHex),
+                    secondaryColorHex = normalizeHexColor(frameSecondaryHex, current.activeFrame.secondaryColorHex),
+                ).clamped()
+                val updatedEffect = current.activeEffect.copy(
+                    accentColorHex = normalizeHexColor(effectAccentHex, current.activeEffect.accentColorHex),
+                    secondaryColorHex = normalizeHexColor(frameSecondaryHex, current.activeEffect.secondaryColorHex),
+                    intensity = effectIntensity.coerceIn(0.1f, 1.0f),
+                    speedMultiplier = effectSpeed.coerceIn(0.25f, 3.0f),
+                ).clamped()
+                val updatedGradient = bannerGradient.clamped()
 
-            val updated = current.copy(
-                userId = if (isGuest) "guest" else currentUserId,
-                bannerAlignX = bannerAlignX.coerceIn(-1f, 1f),
-                bannerAlignY = bannerAlignY.coerceIn(-1f, 1f),
-                frameScale = frameScale.coerceIn(0.85f, 1.15f),
-                activeFrame = updatedFrame,
-                activeEffect = updatedEffect,
-                bannerGradient = updatedGradient,
-                updatedAtMs = System.currentTimeMillis(),
-            )
-            preferences.saveLocalProfile(updated)
-            if (!isGuest) {
-                val res = communityRepo.upsertPublicProfile(updated)
-                _statusBanner.value = if (res.isSuccess) {
-                    "Ajustes visuales guardados globalmente."
+                val updated = current.copy(
+                    userId = if (isGuest) "guest" else currentUserId,
+                    bannerAlignX = bannerAlignX.coerceIn(-1f, 1f),
+                    bannerAlignY = bannerAlignY.coerceIn(-1f, 1f),
+                    frameScale = frameScale.coerceIn(0.85f, 1.15f),
+                    activeFrame = updatedFrame,
+                    activeEffect = updatedEffect,
+                    bannerGradient = updatedGradient,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+                preferences.saveLocalProfileFor(currentUserId, updated)
+                if (!isGuest) {
+                    val res = communityRepo.upsertPublicProfile(updated)
+                    if (res.isSuccess) {
+                        postNotice("Ajustes visuales guardados globalmente.", NotificationSeverity.SUCCESS, dedupKey = "visual_customizer")
+                    } else {
+                        postNotice(
+                            res.exceptionOrNull()?.localizedMessage ?: "No se pudieron sincronizar los ajustes.",
+                            NotificationSeverity.ERROR,
+                        )
+                    }
                 } else {
-                    res.exceptionOrNull()?.localizedMessage ?: "No se pudo sincronizar los ajustes."
+                    postNotice("Ajustes aplicados localmente.", NotificationSeverity.SUCCESS, dedupKey = "visual_customizer")
                 }
-            } else {
-                _statusBanner.value = "Ajustes aplicados localmente."
+            } finally {
+                _isStoreBusy.value = false
             }
-            _isStoreBusy.value = false
         }
     }
 
@@ -559,6 +858,7 @@ class ProfileViewModel(
             preferences: UserPreferencesRepository,
             communityRepo: CommunityProfileRepository,
             adminRepo: AdminControlRepository,
+            notificationHub: AppNotificationHub,
             currentUserId: String,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -568,9 +868,11 @@ class ProfileViewModel(
                     preferences = preferences,
                     communityRepo = communityRepo,
                     adminRepo = adminRepo,
+                    notificationHub = notificationHub,
                     currentUserId = currentUserId,
                 ) as T
             }
         }
     }
 }
+

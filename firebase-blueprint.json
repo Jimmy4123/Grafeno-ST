@@ -343,7 +343,19 @@
         },
         "username": {
           "type": "string",
-          "description": "Public display name or handle (1..40 chars)."
+          "description": "Public display name (1..40 chars)."
+        },
+        "handle": {
+          "type": "string",
+          "description": "Unique normalized lowercase @handle (3..24 chars)."
+        },
+        "handleLower": {
+          "type": "string",
+          "description": "Canonical lowercase handle for uniqueness & prefix search."
+        },
+        "usernameLower": {
+          "type": "string",
+          "description": "Canonical lowercase display name for search."
         },
         "bio": {
           "type": "string",
@@ -386,6 +398,26 @@
         "activeEffect": {
           "type": "object",
           "description": "Modular profile animation effect configuration map."
+        },
+        "bannerGradient": {
+          "type": "object",
+          "description": "Modular banner gradient overlay configuration."
+        },
+        "equippedAvatarId": {
+          "type": "string",
+          "description": "Equipped store avatar cosmetic ID."
+        },
+        "equippedBannerId": {
+          "type": "string",
+          "description": "Equipped store banner cosmetic ID."
+        },
+        "equippedFrameId": {
+          "type": "string",
+          "description": "Equipped store frame cosmetic ID."
+        },
+        "equippedEffectId": {
+          "type": "string",
+          "description": "Equipped store effect cosmetic ID."
         },
         "currentStatus": {
           "type": "string",
@@ -725,7 +757,7 @@
     },
     "UserBanRecord": {
       "title": "UserBanRecord",
-      "description": "Account moderation ban state managed exclusively by the developer admin.",
+      "description": "Account moderation ban state with optional expiration managed by Super Admin or moderators.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -733,6 +765,7 @@
         "banned": { "type": "boolean" },
         "reason": { "type": "string" },
         "bannedBy": { "type": "string" },
+        "expiresAtMs": { "type": "integer" },
         "updatedAtMs": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -740,6 +773,128 @@
       "required": [
         "userId", "username", "banned", "reason",
         "bannedBy", "updatedAtMs", "createdAt", "updatedAt"
+      ]
+    },
+    "UsernameReservation": {
+      "title": "UsernameReservation",
+      "description": "Atomic unique @handle reservation mapping normalized lowercase handle to owner UID.",
+      "type": "object",
+      "properties": {
+        "handle": { "type": "string" },
+        "handleLower": { "type": "string" },
+        "userId": { "type": "string" },
+        "updatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["handle", "handleLower", "userId", "updatedAtMs", "createdAt", "updatedAt"]
+    },
+    "PointClaimsState": {
+      "title": "PointClaimsState",
+      "description": "Per-user lifetime claim registry and daily earning cap ledger.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "claimedEpisodeKeys": { "type": "array" },
+        "claimedCompletedSlugs": { "type": "array" },
+        "claimedSavedSlugs": { "type": "array" },
+        "dailyDateKey": { "type": "string" },
+        "dailyEarnedPoints": { "type": "integer" },
+        "lifetimeEarnedPoints": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "claimedEpisodeKeys", "claimedCompletedSlugs", "claimedSavedSlugs",
+        "dailyDateKey", "dailyEarnedPoints", "lifetimeEarnedPoints",
+        "updatedAtMs", "createdAt", "updatedAt"
+      ]
+    },
+    "PurchaseReceipt": {
+      "title": "PurchaseReceipt",
+      "description": "Immutable transaction receipt created on store cosmetic purchase.",
+      "type": "object",
+      "properties": {
+        "receiptId": { "type": "string" },
+        "userId": { "type": "string" },
+        "itemId": { "type": "string" },
+        "itemTitle": { "type": "string" },
+        "pricePoints": { "type": "integer" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "receiptId", "userId", "itemId", "itemTitle",
+        "pricePoints", "createdAtMs", "createdAt", "updatedAt"
+      ]
+    },
+    "EconomyConfig": {
+      "title": "EconomyConfig",
+      "description": "Configurable global points economy and anti-farming daily cap parameters.",
+      "type": "object",
+      "properties": {
+        "docId": { "type": "string" },
+        "welcomeBonus": { "type": "integer" },
+        "pointsPerEpisode": { "type": "integer" },
+        "pointsPerCompletedTitle": { "type": "integer" },
+        "pointsPerSavedTitle": { "type": "integer" },
+        "dailyEarnedCap": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "updatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "docId", "welcomeBonus", "pointsPerEpisode", "pointsPerCompletedTitle",
+        "pointsPerSavedTitle", "dailyEarnedCap", "updatedBy",
+        "updatedAtMs", "createdAt", "updatedAt"
+      ]
+    },
+    "AdminRoleRecord": {
+      "title": "AdminRoleRecord",
+      "description": "Delegated admin capabilities granted exclusively by the Super Admin.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "displayLabel": { "type": "string" },
+        "canManageCatalog": { "type": "boolean" },
+        "canManageEvents": { "type": "boolean" },
+        "canManageEconomy": { "type": "boolean" },
+        "canGrantRewards": { "type": "boolean" },
+        "canModerateUsers": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "grantedBy": { "type": "string" },
+        "updatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "email", "displayLabel", "canManageCatalog", "canManageEvents",
+        "canManageEconomy", "canGrantRewards", "canModerateUsers", "active",
+        "grantedBy", "updatedAtMs", "createdAt", "updatedAt"
+      ]
+    },
+    "AdminAuditLogEntry": {
+      "title": "AdminAuditLogEntry",
+      "description": "Immutable admin action audit entry.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "action": { "type": "string" },
+        "targetId": { "type": "string" },
+        "summary": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "logId", "actorUid", "actorEmail", "action", "targetId",
+        "summary", "createdAtMs", "createdAt", "updatedAt"
       ]
     }
   },
@@ -764,13 +919,25 @@
       "schema": { "$ref": "#/entities/StoreWalletState" },
       "description": "User's store cosmetic ownership and points expenditure."
     },
+    "/users/{userId}/point_claims/{docId}": {
+      "schema": { "$ref": "#/entities/PointClaimsState" },
+      "description": "User's lifetime point claim registry and daily cap tracking."
+    },
+    "/users/{userId}/purchase_receipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/PurchaseReceipt" },
+      "description": "User's immutable store purchase receipts."
+    },
     "/public_profiles/{userId}": {
       "schema": { "$ref": "#/entities/PublicUserProfile" },
-      "description": "Public community profiles visible to all users and guests; editable only by owner."
+      "description": "Public community profiles visible to all users and guests; editable by owner or moderators for handle enforcement."
     },
     "/public_profiles/{userId}/public_library/{docId}": {
       "schema": { "$ref": "#/entities/PublicLibraryItem" },
       "description": "Public anime library entries shared by the profile owner."
+    },
+    "/usernames/{handleLower}": {
+      "schema": { "$ref": "#/entities/UsernameReservation" },
+      "description": "Global unique lowercase @handle ownership registry."
     },
     "/community_cosmetics/{cosmeticId}": {
       "schema": { "$ref": "#/entities/CommunityCosmeticPreset" },
@@ -778,23 +945,35 @@
     },
     "/store_cosmetics/{itemId}": {
       "schema": { "$ref": "#/entities/StoreCosmeticItem" },
-      "description": "Global store catalog items managed exclusively by the developer admin."
+      "description": "Global store catalog items managed by Super Admin or catalog admins."
     },
     "/store_config/{docId}": {
       "schema": { "$ref": "#/entities/StoreCatalogConfig" },
       "description": "Global store configuration including deleted starter item IDs."
     },
+    "/app_config/{docId}": {
+      "schema": { "$ref": "#/entities/EconomyConfig" },
+      "description": "Global economy parameters and anti-farming daily caps."
+    },
     "/global_events/{eventId}": {
       "schema": { "$ref": "#/entities/GlobalEventAnnouncement" },
-      "description": "Global announcements and events published by the developer admin."
+      "description": "Global announcements and events published by admins."
     },
     "/admin_grants/{userId}": {
       "schema": { "$ref": "#/entities/UserAdminGrant" },
-      "description": "Bonus points and gifted cosmetics granted by the developer admin."
+      "description": "Bonus points and gifted cosmetics granted by admins."
     },
     "/user_bans/{userId}": {
       "schema": { "$ref": "#/entities/UserBanRecord" },
-      "description": "Account suspension records managed by the developer admin."
+      "description": "Account suspension records managed by admins."
+    },
+    "/admin_roles/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRoleRecord" },
+      "description": "Delegated admin capability roles managed exclusively by Super Admin."
+    },
+    "/admin_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLogEntry" },
+      "description": "Immutable admin audit log entries."
     }
   }
 }

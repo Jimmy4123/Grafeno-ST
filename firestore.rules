@@ -12,6 +12,16 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidHandleFormat(handle) {
+      return handle is string &&
+             handle.matches('^[a-z0-9_]{3,24}$') &&
+             !(handle in [
+               'admin', 'superadmin', 'soporte', 'support', 'moderador', 'mod',
+               'staff', 'system', 'sistema', 'grafeno', 'grafenost', 'guest',
+               'invitado', 'explorador', 'official', 'oficial', 'root', 'null', 'undefined'
+             ]);
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -28,7 +38,7 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isDeveloperAdmin() {
+    function isSuperAdmin() {
       return isSignedIn() &&
              'email' in request.auth.token &&
              request.auth.token.email is string &&
@@ -36,9 +46,51 @@ service cloud.firestore {
              request.auth.token.email.lower() == 'saoblood77@gmail.com';
     }
 
+    function isBanDocActive(banData) {
+      return banData.banned == true &&
+             (banData.get('expiresAtMs', 0) == 0 || request.time.toMillis() < banData.get('expiresAtMs', 0));
+    }
+
     function isBanned(uid) {
       return exists(/databases/$(database)/documents/user_bans/$(uid)) &&
-             get(/databases/$(database)/documents/user_bans/$(uid)).data.banned == true;
+             isBanDocActive(get(/databases/$(database)/documents/user_bans/$(uid)).data);
+    }
+
+    function hasDelegatedRole(uid) {
+      return exists(/databases/$(database)/documents/admin_roles/$(uid)) &&
+             get(/databases/$(database)/documents/admin_roles/$(uid)).data.active == true;
+    }
+
+    function isRoleWithCap(roleData, cap) {
+      return roleData.active == true && roleData.get(cap, false) == true;
+    }
+
+    function isAnyRoleActive(roleData) {
+      return roleData.active == true && (
+        roleData.get('canManageCatalog', false) == true ||
+        roleData.get('canManageEvents', false) == true ||
+        roleData.get('canManageEconomy', false) == true ||
+        roleData.get('canGrantRewards', false) == true ||
+        roleData.get('canModerateUsers', false) == true
+      );
+    }
+
+    function hasAdminCap(cap) {
+      return isSuperAdmin() || (
+        isSignedIn() &&
+        !isBanned(request.auth.uid) &&
+        exists(/databases/$(database)/documents/admin_roles/$(request.auth.uid)) &&
+        isRoleWithCap(get(/databases/$(database)/documents/admin_roles/$(request.auth.uid)).data, cap)
+      );
+    }
+
+    function hasAnyAdminCap() {
+      return isSuperAdmin() || (
+        isSignedIn() &&
+        !isBanned(request.auth.uid) &&
+        exists(/databases/$(database)/documents/admin_roles/$(request.auth.uid)) &&
+        isAnyRoleActive(get(/databases/$(database)/documents/admin_roles/$(request.auth.uid)).data)
+      );
     }
 
     function isValidTimestamp(ts) {
@@ -57,11 +109,11 @@ service cloud.firestore {
              isValidHexColor(frame.primaryColorHex) &&
              isValidHexColor(frame.secondaryColorHex) &&
              isValidHexColor(frame.tertiaryColorHex) &&
-             frame.strokeWidthDp is number && frame.strokeWidthDp >= 1.5 && frame.strokeWidthDp <= 8.0 &&
-             frame.glowRadiusDp is number && frame.glowRadiusDp >= 0.0 && frame.glowRadiusDp <= 24.0 &&
+             frame.strokeWidthDp >= 1.5 && frame.strokeWidthDp <= 8.0 &&
+             frame.glowRadiusDp >= 0.0 && frame.glowRadiusDp <= 24.0 &&
              frame.doubleRing is bool &&
              frame.ornament in ['NONE', 'CARDINAL_DOTS', 'CORNER_SPARKS', 'ORBIT_GEMS', 'CYBER_BRACKETS'] &&
-             frame.speedMultiplier is number && frame.speedMultiplier >= 0.25 && frame.speedMultiplier <= 3.0;
+             frame.speedMultiplier >= 0.25 && frame.speedMultiplier <= 3.0;
     }
 
     function isValidModularEffect(effect) {
@@ -70,8 +122,8 @@ service cloud.firestore {
              effect.effectType in ['NONE', 'ORBIT_HALO', 'PULSE_AURA', 'CYBER_SCAN', 'RISING_PARTICLES', 'PRISM_WAVE'] &&
              isValidHexColor(effect.accentColorHex) &&
              isValidHexColor(effect.secondaryColorHex) &&
-             effect.speedMultiplier is number && effect.speedMultiplier >= 0.25 && effect.speedMultiplier <= 3.0 &&
-             effect.intensity is number && effect.intensity >= 0.1 && effect.intensity <= 1.0;
+             effect.speedMultiplier >= 0.25 && effect.speedMultiplier <= 3.0 &&
+             effect.intensity >= 0.1 && effect.intensity <= 1.0;
     }
 
     function isValidBannerGradient(grad) {
@@ -82,9 +134,9 @@ service cloud.firestore {
              isValidHexColor(grad.midColorHex) &&
              isValidHexColor(grad.bottomColorHex) &&
              isValidHexColor(grad.accentColorHex) &&
-             grad.coverage is number && grad.coverage >= 0.25 && grad.coverage <= 1.0 &&
-             grad.intensity is number && grad.intensity >= 0.15 && grad.intensity <= 1.0 &&
-             grad.patternScale is number && grad.patternScale >= 0.5 && grad.patternScale <= 2.0 &&
+             grad.coverage >= 0.25 && grad.coverage <= 1.0 &&
+             grad.intensity >= 0.15 && grad.intensity <= 1.0 &&
+             grad.patternScale >= 0.5 && grad.patternScale <= 2.0 &&
              grad.animated is bool;
     }
 
@@ -163,56 +215,70 @@ service cloud.firestore {
     }
 
     function hasOnlyPublicProfileKeys(data) {
-      return data.size() == 19 +
-        ('currentStatus' in data ? 1 : 0) +
-        ('bannerAlignX' in data ? 1 : 0) +
-        ('bannerAlignY' in data ? 1 : 0) +
-        ('frameScale' in data ? 1 : 0) +
-        ('pinnedFavorites' in data ? 1 : 0) +
-        ('genreStats' in data ? 1 : 0) +
-        ('recentActivityTitle' in data ? 1 : 0) +
-        ('recentActivityDetail' in data ? 1 : 0) +
-        ('totalWatchMinutes' in data ? 1 : 0) +
-        ('bannerGradient' in data ? 1 : 0);
+      return data.keys().hasOnly([
+        'userId', 'username', 'handle', 'handleLower', 'usernameLower', 'bio', 'currentStatus',
+        'avatarType', 'avatarValue', 'bannerType', 'bannerValue', 'bannerAlignX', 'bannerAlignY',
+        'frameScale', 'showPublicLibrary', 'visibleStatuses', 'badges', 'pinnedFavorites',
+        'genreStats', 'recentActivityTitle', 'recentActivityDetail', 'totalWatchMinutes',
+        'activeFrame', 'activeEffect', 'bannerGradient',
+        'equippedAvatarId', 'equippedBannerId', 'equippedFrameId', 'equippedEffectId',
+        'savedCount', 'watchingCount', 'completedCount', 'watchedEpisodesCount',
+        'updatedAtMs', 'createdAt', 'updatedAt'
+      ]);
     }
 
     // Validation Helper: PublicUserProfile
     function isValidPublicProfile(data, userId) {
-      return data.userId is string && data.userId == userId &&
+      return data.userId == userId &&
              hasOnlyPublicProfileKeys(data) &&
              data.username is string && data.username.size() >= 1 && data.username.size() <= 40 &&
+             (!('handle' in data) || (data.handle is string && (data.handle == '' || data.handle.matches('^[a-z0-9_]{3,24}$')))) &&
+             (!('handleLower' in data) || (data.handleLower is string && (data.handleLower == '' || data.handleLower.matches('^[a-z0-9_]{3,24}$')))) &&
+             (!('usernameLower' in data) || (data.usernameLower is string && data.usernameLower.size() <= 40)) &&
              data.bio is string && data.bio.size() <= 240 &&
              (!('currentStatus' in data) || (data.currentStatus is string && data.currentStatus.size() <= 100)) &&
              data.avatarType in ['PRESET', 'DATA_URI', 'HTTPS_URL'] &&
              data.avatarValue is string && data.avatarValue.size() <= 200000 &&
              data.bannerType in ['PRESET', 'DATA_URI', 'HTTPS_URL'] &&
              data.bannerValue is string && data.bannerValue.size() <= 250000 &&
-             (!('bannerAlignX' in data) || (data.bannerAlignX is number && data.bannerAlignX >= -1.0 && data.bannerAlignX <= 1.0)) &&
-             (!('bannerAlignY' in data) || (data.bannerAlignY is number && data.bannerAlignY >= -1.0 && data.bannerAlignY <= 1.0)) &&
-             (!('frameScale' in data) || (data.frameScale is number && data.frameScale >= 0.85 && data.frameScale <= 1.15)) &&
+             (!('bannerAlignX' in data) || (data.bannerAlignX >= -1.0 && data.bannerAlignX <= 1.0)) &&
+             (!('bannerAlignY' in data) || (data.bannerAlignY >= -1.0 && data.bannerAlignY <= 1.0)) &&
+             (!('frameScale' in data) || (data.frameScale >= 0.85 && data.frameScale <= 1.15)) &&
              data.showPublicLibrary is bool &&
              data.visibleStatuses is list && data.visibleStatuses.size() <= 3 &&
-             (data.visibleStatuses.size() == 0 || data.visibleStatuses[0] is string) &&
              data.badges is list && data.badges.size() <= 4 &&
-             (data.badges.size() == 0 || data.badges[0] is string) &&
              (!('pinnedFavorites' in data) || (data.pinnedFavorites is list && data.pinnedFavorites.size() <= 5)) &&
              (!('genreStats' in data) || (data.genreStats is list && data.genreStats.size() <= 6)) &&
              (!('recentActivityTitle' in data) || (data.recentActivityTitle is string && data.recentActivityTitle.size() <= 240)) &&
              (!('recentActivityDetail' in data) || (data.recentActivityDetail is string && data.recentActivityDetail.size() <= 160)) &&
-             (!('totalWatchMinutes' in data) || (data.totalWatchMinutes is int && data.totalWatchMinutes >= 0 && data.totalWatchMinutes <= 10000000)) &&
+             (!('totalWatchMinutes' in data) || (data.totalWatchMinutes >= 0 && data.totalWatchMinutes <= 10000000)) &&
+             data.get('equippedAvatarId', '') is string &&
+             data.get('equippedBannerId', '') is string &&
+             data.get('equippedFrameId', '') is string &&
+             data.get('equippedEffectId', '') is string &&
              isValidModularFrame(data.activeFrame) &&
              isValidModularEffect(data.activeEffect) &&
              (!('bannerGradient' in data) || isValidBannerGradient(data.bannerGradient)) &&
-             data.savedCount is int && data.savedCount >= 0 && data.savedCount <= 10000 &&
-             data.watchingCount is int && data.watchingCount >= 0 && data.watchingCount <= 10000 &&
-             data.completedCount is int && data.completedCount >= 0 && data.completedCount <= 10000 &&
-             data.watchedEpisodesCount is int && data.watchedEpisodesCount >= 0 && data.watchedEpisodesCount <= 100000 &&
+             data.savedCount >= 0 && data.savedCount <= 10000 &&
+             data.watchingCount >= 0 && data.watchingCount <= 10000 &&
+             data.completedCount >= 0 && data.completedCount <= 10000 &&
+             data.watchedEpisodesCount >= 0 && data.watchedEpisodesCount <= 100000 &&
+             data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: UsernameReservation
+    function isValidUsernameReservation(data, handleLower) {
+      return data.handle is string && data.handle == handleLower &&
+             data.handleLower is string && data.handleLower == handleLower &&
+             data.userId is string && isValidId(data.userId) &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
 
-    // Validation Helper: StoreCosmeticItem (Developer Admin catalog)
+    // Validation Helper: StoreCosmeticItem
     function isValidStoreCosmetic(data, itemId) {
       return data.itemId is string && data.itemId == itemId &&
              data.category in ['AVATAR', 'BANNER', 'FRAME', 'EFFECT'] &&
@@ -238,6 +304,32 @@ service cloud.firestore {
              data.ownedItemIds is list && data.ownedItemIds.size() <= 300 &&
              data.spentPoints is int && data.spentPoints >= 0 && data.spentPoints <= 10000000 &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: PointClaimsState
+    function isValidPointClaims(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.claimedEpisodeKeys is list && data.claimedEpisodeKeys.size() <= 5000 &&
+             data.claimedCompletedSlugs is list && data.claimedCompletedSlugs.size() <= 2000 &&
+             data.claimedSavedSlugs is list && data.claimedSavedSlugs.size() <= 2000 &&
+             data.dailyDateKey is string && data.dailyDateKey.size() <= 16 &&
+             data.dailyEarnedPoints is int && data.dailyEarnedPoints >= 0 && data.dailyEarnedPoints <= 100000 &&
+             data.lifetimeEarnedPoints is int && data.lifetimeEarnedPoints >= 0 && data.lifetimeEarnedPoints <= 10000000 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: PurchaseReceipt
+    function isValidPurchaseReceipt(data, userId, receiptId) {
+      return data.receiptId is string && data.receiptId == receiptId &&
+             data.userId is string && data.userId == userId &&
+             data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 120 &&
+             data.itemTitle is string && data.itemTitle.size() >= 1 && data.itemTitle.size() <= 60 &&
+             data.pricePoints is int && data.pricePoints >= 0 && data.pricePoints <= 100000 &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -286,6 +378,20 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    // Validation Helper: EconomyConfig
+    function isValidEconomyConfig(data, docId) {
+      return data.docId is string && data.docId == docId &&
+             data.welcomeBonus is int && data.welcomeBonus >= 0 && data.welcomeBonus <= 5000 &&
+             data.pointsPerEpisode is int && data.pointsPerEpisode >= 0 && data.pointsPerEpisode <= 500 &&
+             data.pointsPerCompletedTitle is int && data.pointsPerCompletedTitle >= 0 && data.pointsPerCompletedTitle <= 1000 &&
+             data.pointsPerSavedTitle is int && data.pointsPerSavedTitle >= 0 && data.pointsPerSavedTitle <= 500 &&
+             data.dailyEarnedCap is int && data.dailyEarnedCap >= 0 && data.dailyEarnedCap <= 10000 &&
+             data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
     // Validation Helper: GlobalEventAnnouncement
     function isValidGlobalEvent(data, eventId) {
       return data.eventId is string && data.eventId == eventId &&
@@ -322,7 +428,38 @@ service cloud.firestore {
              data.banned is bool &&
              data.reason is string && data.reason.size() <= 240 &&
              data.bannedBy is string && data.bannedBy.size() >= 1 && data.bannedBy.size() <= 128 &&
+             (!('expiresAtMs' in data) || (data.expiresAtMs is int && data.expiresAtMs >= 0)) &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: AdminRoleRecord
+    function isValidAdminRole(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.email is string && data.email.size() <= 128 &&
+             data.displayLabel is string && data.displayLabel.size() >= 1 && data.displayLabel.size() <= 40 &&
+             data.canManageCatalog is bool &&
+             data.canManageEvents is bool &&
+             data.canManageEconomy is bool &&
+             data.canGrantRewards is bool &&
+             data.canModerateUsers is bool &&
+             data.active is bool &&
+             data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: AdminAuditLogEntry
+    function isValidAuditLog(data, logId) {
+      return data.logId is string && data.logId == logId &&
+             data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+             data.actorEmail is string && data.actorEmail.size() >= 1 && data.actorEmail.size() <= 128 &&
+             data.action is string && data.action.size() >= 1 && data.action.size() <= 40 &&
+             data.targetId is string && data.targetId.size() <= 128 &&
+             data.summary is string && data.summary.size() <= 240 &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -502,15 +639,122 @@ service cloud.firestore {
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().spentPoints >= existing().spentPoints &&
+                         incoming().ownedItemIds.size() >= existing().ownedItemIds.size() &&
+                         incoming().ownedItemIds.hasAll(existing().ownedItemIds) &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'ownedItemIds', 'spentPoints', 'updatedAtMs', 'updatedAt'
                          ]);
 
-        allow delete: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow delete: if false;
+      }
+
+      // Subcollection: /users/{userId}/point_claims/{docId}
+      match /point_claims/{docId} {
+        allow get: if isValidId(userId) && docId == 'state' && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) &&
+                         docId == 'state' &&
+                         isOwner(userId) &&
+                         !isBanned(request.auth.uid) &&
+                         incoming().keys().hasAll([
+                           'userId', 'claimedEpisodeKeys', 'claimedCompletedSlugs',
+                           'claimedSavedSlugs', 'dailyDateKey', 'dailyEarnedPoints',
+                           'lifetimeEarnedPoints', 'updatedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'claimedEpisodeKeys', 'claimedCompletedSlugs',
+                           'claimedSavedSlugs', 'dailyDateKey', 'dailyEarnedPoints',
+                           'lifetimeEarnedPoints', 'updatedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPointClaims(incoming(), userId);
+
+        allow update: if isValidId(userId) &&
+                         docId == 'state' &&
+                         isOwner(userId) &&
+                         !isBanned(request.auth.uid) &&
+                         isValidPointClaims(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().lifetimeEarnedPoints >= existing().lifetimeEarnedPoints &&
+                         incoming().claimedEpisodeKeys.size() >= existing().claimedEpisodeKeys.size() &&
+                         incoming().claimedCompletedSlugs.size() >= existing().claimedCompletedSlugs.size() &&
+                         incoming().claimedSavedSlugs.size() >= existing().claimedSavedSlugs.size() &&
+                         incoming().claimedEpisodeKeys.hasAll(existing().claimedEpisodeKeys) &&
+                         incoming().claimedCompletedSlugs.hasAll(existing().claimedCompletedSlugs) &&
+                         incoming().claimedSavedSlugs.hasAll(existing().claimedSavedSlugs) &&
+                         (incoming().dailyDateKey != existing().dailyDateKey || incoming().dailyEarnedPoints >= existing().dailyEarnedPoints) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'claimedEpisodeKeys', 'claimedCompletedSlugs', 'claimedSavedSlugs',
+                           'dailyDateKey', 'dailyEarnedPoints', 'lifetimeEarnedPoints',
+                           'updatedAtMs', 'updatedAt'
+                         ]);
+
+        allow delete: if false;
+      }
+
+      // Subcollection: /users/{userId}/purchase_receipts/{receiptId}
+      match /purchase_receipts/{receiptId} {
+        allow get: if isValidId(userId) && isValidId(receiptId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) &&
+                         isValidId(receiptId) &&
+                         isOwner(userId) &&
+                         !isBanned(request.auth.uid) &&
+                         incoming().keys().hasAll([
+                           'receiptId', 'userId', 'itemId', 'itemTitle',
+                           'pricePoints', 'createdAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'receiptId', 'userId', 'itemId', 'itemTitle',
+                           'pricePoints', 'createdAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPurchaseReceipt(incoming(), userId, receiptId);
+
+        allow update, delete: if false;
       }
     }
 
-    // Collection: /public_profiles/{userId} (PII-free public profiles readable by all, editable only by owner)
+    // Collection: /usernames/{handleLower} (Global atomic handle registry)
+    match /usernames/{handleLower} {
+      allow get: if isValidId(handleLower);
+      allow list: if false;
+
+      allow create: if isValidHandleFormat(handleLower) &&
+                       isSignedIn() &&
+                       !isBanned(request.auth.uid) &&
+                       incoming().keys().hasAll([
+                         'handle', 'handleLower', 'userId', 'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'handle', 'handleLower', 'userId', 'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUsernameReservation(incoming(), handleLower) &&
+                       (incoming().userId == request.auth.uid || hasAdminCap('canModerateUsers'));
+
+      allow update: if isValidHandleFormat(handleLower) &&
+                       isSignedIn() &&
+                       !isBanned(request.auth.uid) &&
+                       isValidUsernameReservation(incoming(), handleLower) &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (existing().userId == request.auth.uid && incoming().userId == request.auth.uid) ||
+                         hasAdminCap('canModerateUsers')
+                       ) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'handle', 'handleLower', 'userId', 'updatedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(handleLower) &&
+                       isSignedIn() &&
+                       (
+                         (existing().userId == request.auth.uid && !isBanned(request.auth.uid)) ||
+                         hasAdminCap('canModerateUsers')
+                       );
+    }
+
+    // Collection: /public_profiles/{userId} (PII-free public profiles readable by all)
     match /public_profiles/{userId} {
       allow get: if isValidId(userId);
       allow list: if true;
@@ -527,7 +771,19 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        isValidPublicProfile(incoming(), userId);
 
-      allow delete: if isValidId(userId) && (isOwner(userId) || isDeveloperAdmin());
+      allow update: if isValidId(userId) &&
+                       hasAdminCap('canModerateUsers') &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'handle', 'handleLower', 'updatedAtMs', 'updatedAt'
+                       ]) &&
+                       isValidHandleFormat(incoming().get('handle', '')) &&
+                       incoming().get('handleLower', '') == incoming().get('handle', '') &&
+                       incoming().updatedAtMs is int && incoming().updatedAtMs >= 0 &&
+                       isValidTimestamp(incoming().updatedAt);
+
+      allow delete: if isValidId(userId) && (isOwner(userId) || hasAdminCap('canModerateUsers'));
 
       // Subcollection: /public_profiles/{userId}/public_library/{docId}
       match /public_library/{docId} {
@@ -564,11 +820,11 @@ service cloud.firestore {
                            'lastWatchedEpisode', 'updatedAtMs', 'updatedAt'
                          ]);
 
-        allow delete: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || hasAdminCap('canModerateUsers'));
       }
     }
 
-    // Collection: /community_cosmetics/{cosmeticId} (Shareable modular frame & effect presets)
+    // Collection: /community_cosmetics/{cosmeticId}
     match /community_cosmetics/{cosmeticId} {
       allow get: if isValidId(cosmeticId);
       allow list: if true;
@@ -615,13 +871,13 @@ service cloud.firestore {
                        existing().authorId == request.auth.uid;
     }
 
-    // Collection: /store_cosmetics/{itemId} (Global curated store catalog; write restricted to saoblood77@gmail.com)
+    // Collection: /store_cosmetics/{itemId}
     match /store_cosmetics/{itemId} {
       allow get: if isValidId(itemId);
       allow list: if true;
 
       allow create: if isValidId(itemId) &&
-                       isDeveloperAdmin() &&
+                       hasAdminCap('canManageCatalog') &&
                        incoming().keys().hasAll([
                          'itemId', 'category', 'title', 'description', 'rarity', 'pricePoints',
                          'mediaType', 'mediaValue', 'frameConfig', 'effectConfig',
@@ -635,7 +891,7 @@ service cloud.firestore {
                        isValidStoreCosmetic(incoming(), itemId);
 
       allow update: if isValidId(itemId) &&
-                       isDeveloperAdmin() &&
+                       hasAdminCap('canManageCatalog') &&
                        isValidStoreCosmetic(incoming(), itemId) &&
                        incoming().itemId == existing().itemId &&
                        incoming().createdBy == existing().createdBy &&
@@ -646,16 +902,16 @@ service cloud.firestore {
                          'active', 'featured', 'updatedAtMs', 'updatedAt'
                        ]);
 
-      allow delete: if isValidId(itemId) && isDeveloperAdmin();
+      allow delete: if isValidId(itemId) && hasAdminCap('canManageCatalog');
     }
 
-    // Collection: /store_config/{docId} (Global store deleted starter IDs; write strictly admin-only)
+    // Collection: /store_config/{docId}
     match /store_config/{docId} {
       allow get: if isValidId(docId);
       allow list: if true;
 
       allow create: if isValidId(docId) &&
-                       isDeveloperAdmin() &&
+                       hasAdminCap('canManageCatalog') &&
                        incoming().keys().hasAll([
                          'docId', 'deletedItemIds', 'updatedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
@@ -665,7 +921,7 @@ service cloud.firestore {
                        isValidStoreCatalogConfig(incoming(), docId);
 
       allow update: if isValidId(docId) &&
-                       isDeveloperAdmin() &&
+                       hasAdminCap('canManageCatalog') &&
                        isValidStoreCatalogConfig(incoming(), docId) &&
                        incoming().docId == existing().docId &&
                        incoming().createdAt == existing().createdAt &&
@@ -673,16 +929,49 @@ service cloud.firestore {
                          'deletedItemIds', 'updatedBy', 'updatedAtMs', 'updatedAt'
                        ]);
 
-      allow delete: if isValidId(docId) && isDeveloperAdmin();
+      allow delete: if isValidId(docId) && hasAdminCap('canManageCatalog');
     }
 
-    // Collection: /global_events/{eventId} (Global announcements & events; write strictly admin-only)
+    // Collection: /app_config/{docId} (Global economy parameters)
+    match /app_config/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if true;
+
+      allow create: if isValidId(docId) &&
+                       hasAdminCap('canManageEconomy') &&
+                       incoming().keys().hasAll([
+                         'docId', 'welcomeBonus', 'pointsPerEpisode', 'pointsPerCompletedTitle',
+                         'pointsPerSavedTitle', 'dailyEarnedCap', 'updatedBy',
+                         'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'docId', 'welcomeBonus', 'pointsPerEpisode', 'pointsPerCompletedTitle',
+                         'pointsPerSavedTitle', 'dailyEarnedCap', 'updatedBy',
+                         'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidEconomyConfig(incoming(), docId);
+
+      allow update: if isValidId(docId) &&
+                       hasAdminCap('canManageEconomy') &&
+                       isValidEconomyConfig(incoming(), docId) &&
+                       incoming().docId == existing().docId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'welcomeBonus', 'pointsPerEpisode', 'pointsPerCompletedTitle',
+                         'pointsPerSavedTitle', 'dailyEarnedCap', 'updatedBy',
+                         'updatedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(docId) && isSuperAdmin();
+    }
+
+    // Collection: /global_events/{eventId}
     match /global_events/{eventId} {
       allow get: if isValidId(eventId);
       allow list: if true;
 
       allow create: if isValidId(eventId) &&
-                       isDeveloperAdmin() &&
+                       hasAdminCap('canManageEvents') &&
                        incoming().keys().hasAll([
                          'eventId', 'title', 'message', 'badgeLabel', 'accentColorHex',
                          'bonusPointsHint', 'active', 'pinned', 'createdBy',
@@ -696,7 +985,7 @@ service cloud.firestore {
                        isValidGlobalEvent(incoming(), eventId);
 
       allow update: if isValidId(eventId) &&
-                       isDeveloperAdmin() &&
+                       hasAdminCap('canManageEvents') &&
                        isValidGlobalEvent(incoming(), eventId) &&
                        incoming().eventId == existing().eventId &&
                        incoming().createdBy == existing().createdBy &&
@@ -706,16 +995,16 @@ service cloud.firestore {
                          'bonusPointsHint', 'active', 'pinned', 'updatedAtMs', 'updatedAt'
                        ]);
 
-      allow delete: if isValidId(eventId) && isDeveloperAdmin();
+      allow delete: if isValidId(eventId) && hasAdminCap('canManageEvents');
     }
 
-    // Collection: /admin_grants/{userId} (Bonus coins & gifted store items; owner/admin get, admin list/write)
+    // Collection: /admin_grants/{userId}
     match /admin_grants/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isDeveloperAdmin());
-      allow list: if isDeveloperAdmin();
+      allow get: if isValidId(userId) && (isOwner(userId) || hasAdminCap('canGrantRewards'));
+      allow list: if hasAdminCap('canGrantRewards');
 
       allow create: if isValidId(userId) &&
-                       isDeveloperAdmin() &&
+                       hasAdminCap('canGrantRewards') &&
                        incoming().keys().hasAll([
                          'userId', 'bonusPoints', 'giftedItemIds', 'lastGiftNote',
                          'updatedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
@@ -727,7 +1016,7 @@ service cloud.firestore {
                        isValidAdminGrant(incoming(), userId);
 
       allow update: if isValidId(userId) &&
-                       isDeveloperAdmin() &&
+                       hasAdminCap('canGrantRewards') &&
                        isValidAdminGrant(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
@@ -736,37 +1025,93 @@ service cloud.firestore {
                          'updatedBy', 'updatedAtMs', 'updatedAt'
                        ]);
 
-      allow delete: if isValidId(userId) && isDeveloperAdmin();
+      allow delete: if isValidId(userId) && hasAdminCap('canGrantRewards');
     }
 
-    // Collection: /user_bans/{userId} (Account moderation; owner/admin get, admin list/write)
+    // Collection: /user_bans/{userId}
     match /user_bans/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isDeveloperAdmin());
-      allow list: if isDeveloperAdmin();
+      allow get: if isValidId(userId) && (isOwner(userId) || hasAdminCap('canModerateUsers'));
+      allow list: if hasAdminCap('canModerateUsers');
 
       allow create: if isValidId(userId) &&
-                       isDeveloperAdmin() &&
+                       hasAdminCap('canModerateUsers') &&
+                       (isSuperAdmin() || (!hasDelegatedRole(userId) && userId != request.auth.uid)) &&
                        incoming().keys().hasAll([
                          'userId', 'username', 'banned', 'reason',
                          'bannedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'username', 'banned', 'reason',
-                         'bannedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
+                         'bannedBy', 'expiresAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserBan(incoming(), userId);
 
       allow update: if isValidId(userId) &&
-                       isDeveloperAdmin() &&
+                       hasAdminCap('canModerateUsers') &&
+                       (isSuperAdmin() || (!hasDelegatedRole(userId) && userId != request.auth.uid)) &&
                        isValidUserBan(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'username', 'banned', 'reason',
-                         'bannedBy', 'updatedAtMs', 'updatedAt'
+                         'bannedBy', 'expiresAtMs', 'updatedAtMs', 'updatedAt'
                        ]);
 
-      allow delete: if isValidId(userId) && isDeveloperAdmin();
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // Collection: /admin_roles/{userId} (Delegated roles strictly controlled by Super Admin)
+    match /admin_roles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+
+      allow create: if isValidId(userId) &&
+                       isSuperAdmin() &&
+                       incoming().keys().hasAll([
+                         'userId', 'email', 'displayLabel', 'canManageCatalog', 'canManageEvents',
+                         'canManageEconomy', 'canGrantRewards', 'canModerateUsers', 'active',
+                         'grantedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'email', 'displayLabel', 'canManageCatalog', 'canManageEvents',
+                         'canManageEconomy', 'canGrantRewards', 'canModerateUsers', 'active',
+                         'grantedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAdminRole(incoming(), userId);
+
+      allow update: if isValidId(userId) &&
+                       isSuperAdmin() &&
+                       isValidAdminRole(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'email', 'displayLabel', 'canManageCatalog', 'canManageEvents',
+                         'canManageEconomy', 'canGrantRewards', 'canModerateUsers', 'active',
+                         'grantedBy', 'updatedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // Collection: /admin_audit_logs/{logId} (Immutable admin audit trail)
+    match /admin_audit_logs/{logId} {
+      allow get: if isValidId(logId) && hasAnyAdminCap();
+      allow list: if hasAnyAdminCap();
+
+      allow create: if isValidId(logId) &&
+                       hasAnyAdminCap() &&
+                       incoming().actorUid == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'logId', 'actorUid', 'actorEmail', 'action', 'targetId',
+                         'summary', 'createdAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'logId', 'actorUid', 'actorEmail', 'action', 'targetId',
+                         'summary', 'createdAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAuditLog(incoming(), logId);
+
+      allow update, delete: if false;
     }
   }
 }

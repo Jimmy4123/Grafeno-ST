@@ -26,11 +26,15 @@ import com.example.domain.model.AudioTrackType
 import com.example.domain.model.CatalogFilterQuery
 import com.example.domain.model.CatalogPage
 import com.example.domain.model.CatalogSortOrder
+import com.example.domain.model.EconomyConfig
 import com.example.domain.model.EpisodeSources
+import com.example.domain.model.PointClaimsState
 import com.example.domain.model.PreparedServerEntry
 import com.example.domain.model.VideoSource
 import com.example.domain.model.WatchStats
 import com.example.domain.model.WatchStatus
+import com.example.ui.components.AppNotificationHub
+import com.example.ui.components.NotificationSeverity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
@@ -40,7 +44,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 class AnimeRepository(
     private val context: Context,
@@ -50,8 +57,13 @@ class AnimeRepository(
     val preferences: UserPreferencesRepository,
     private val prewarmEngine: ServerPrewarmEngine,
     private val cloudSync: FirestoreSyncCoordinator? = null,
+    private val notificationHub: AppNotificationHub? = null,
+    private val activeScopeProvider: () -> String = { "guest" },
 ) {
     private val persistenceScope = CoroutineScope(SupervisorJob() + AppDispatchers.io)
+
+    @Volatile
+    var activeEconomyConfig: EconomyConfig = EconomyConfig()
 
     val cloudSyncState: StateFlow<CloudSyncState>? get() = cloudSync?.syncState
 
@@ -323,6 +335,10 @@ class AnimeRepository(
             preferences.saveAnimeGenres(detail.slug, detail.genres)
         }
         cloudSync?.pushSavedAnimeAsync(entity)
+        awardPointsIfEligible(
+            savedSlug = detail.slug,
+            completedSlug = if (status == WatchStatus.COMPLETED) detail.slug else null,
+        )
     }
 
     suspend fun updateWatchStatus(slug: String, status: WatchStatus) {
@@ -333,6 +349,9 @@ class AnimeRepository(
         )
         dao.upsertSavedAnime(updated)
         cloudSync?.pushSavedAnimeAsync(updated)
+        if (status == WatchStatus.COMPLETED) {
+            awardPointsIfEligible(completedSlug = slug)
+        }
     }
 
     suspend fun removeSavedAnime(slug: String) {
@@ -365,6 +384,7 @@ class AnimeRepository(
             )
             dao.upsertSavedAnime(entity)
             cloudSync?.pushSavedAnimeAsync(entity)
+            awardPointsIfEligible(savedSlug = summary.slug)
             true
         }
     }
@@ -391,7 +411,16 @@ class AnimeRepository(
             )
             dao.upsertWatchHistory(entity)
             cloudSync?.pushWatchHistoryAsync(entity)
-            syncLibraryStatusAfterProgress(detail.slug, episodeNumber, completed = true, detail.episodesCount)
+            val completedTitleSlug = syncLibraryStatusAfterProgress(
+                detail.slug,
+                episodeNumber,
+                completed = true,
+                detail.episodesCount,
+            )
+            awardPointsIfEligible(
+                episodeKey = key,
+                completedSlug = completedTitleSlug,
+            )
         } else {
             dao.deleteHistoryEntry(key)
             cloudSync?.deleteWatchHistoryAsync(key)
@@ -431,8 +460,9 @@ class AnimeRepository(
     ) {
         val completed = durationMs > 0L && positionMs >= (durationMs * 0.85f)
         val resolvedCategoryId = dao.getSavedEntry(slug)?.categoryId ?: categoryId
+        val key = WatchHistoryEntity.keyFor(slug, episodeNumber)
         val entity = WatchHistoryEntity(
-            key = WatchHistoryEntity.keyFor(slug, episodeNumber),
+            key = key,
             slug = slug,
             animeTitle = animeTitle,
             posterUrl = posterUrl,
@@ -445,7 +475,13 @@ class AnimeRepository(
         )
         dao.upsertWatchHistory(entity)
         cloudSync?.pushWatchHistoryAsync(entity)
-        syncLibraryStatusAfterProgress(slug, episodeNumber, completed, totalEpisodesHint = 0)
+        val completedTitleSlug = syncLibraryStatusAfterProgress(slug, episodeNumber, completed, totalEpisodesHint = 0)
+        if (completed) {
+            awardPointsIfEligible(
+                episodeKey = key,
+                completedSlug = completedTitleSlug,
+            )
+        }
     }
 
     suspend fun upsertPlaybackSessionSegment(
@@ -571,13 +607,119 @@ class AnimeRepository(
         cloudSync?.prepareForSignOut()
     }
 
+    suspend fun ensureClaimsBootstrappedForLegacyUser(userIdOrGuest: String) {
+        val scope = preferences.scopeKeyFor(userIdOrGuest)
+        val current = preferences.pointClaimsFlowFor(scope).first()
+        if (current.lifetimeEarnedPoints > 0 ||
+            current.claimedEpisodeKeys.isNotEmpty() ||
+            current.claimedCompletedSlugs.isNotEmpty() ||
+            current.claimedSavedSlugs.isNotEmpty()
+        ) {
+            return
+        }
+        val saved = dao.observeSavedAnime().first()
+        val history = dao.observeHistory().first()
+        if (saved.isEmpty() && history.isEmpty()) return
+
+        val eco = activeEconomyConfig
+        val savedSlugs = saved.map { it.slug }.toSet()
+        val completedSlugs = saved.filter { it.watchStatus == WatchStatus.COMPLETED.name }.map { it.slug }.toSet()
+        val episodeKeys = history.map { it.key }.toSet()
+        val legacyTotal = (episodeKeys.size * eco.pointsPerEpisode) +
+            (completedSlugs.size * eco.pointsPerCompletedTitle) +
+            (savedSlugs.size * eco.pointsPerSavedTitle)
+
+        val bootstrapped = PointClaimsState(
+            claimedEpisodeKeys = episodeKeys,
+            claimedCompletedSlugs = completedSlugs,
+            claimedSavedSlugs = savedSlugs,
+            dailyDateKey = todayDateKey(),
+            dailyEarnedPoints = 0,
+            lifetimeEarnedPoints = legacyTotal.coerceAtLeast(0),
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        preferences.savePointClaimsFor(scope, bootstrapped)
+        if (scope != "guest") {
+            cloudSync?.pushPointClaimsAsync(bootstrapped)
+        }
+    }
+
+    private fun todayDateKey(): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    private suspend fun awardPointsIfEligible(
+        episodeKey: String? = null,
+        completedSlug: String? = null,
+        savedSlug: String? = null,
+    ) {
+        val scope = preferences.scopeKeyFor(activeScopeProvider())
+        val eco = activeEconomyConfig
+        val today = todayDateKey()
+        var awardedNow = 0
+        var changed = false
+
+        val updated = preferences.updatePointClaimsFor(scope) { current ->
+            val baseDaily = if (current.dailyDateKey == today) current.dailyEarnedPoints else 0
+            val remainingCap = (eco.dailyEarnedCap - baseDaily).coerceAtLeast(0)
+
+            var rawGain = 0
+            val nextEpisodes = if (!episodeKey.isNullOrBlank() && episodeKey !in current.claimedEpisodeKeys) {
+                rawGain += eco.pointsPerEpisode
+                changed = true
+                current.claimedEpisodeKeys + episodeKey
+            } else {
+                current.claimedEpisodeKeys
+            }
+            val nextCompleted = if (!completedSlug.isNullOrBlank() && completedSlug !in current.claimedCompletedSlugs) {
+                rawGain += eco.pointsPerCompletedTitle
+                changed = true
+                current.claimedCompletedSlugs + completedSlug
+            } else {
+                current.claimedCompletedSlugs
+            }
+            val nextSaved = if (!savedSlug.isNullOrBlank() && savedSlug !in current.claimedSavedSlugs) {
+                rawGain += eco.pointsPerSavedTitle
+                changed = true
+                current.claimedSavedSlugs + savedSlug
+            } else {
+                current.claimedSavedSlugs
+            }
+
+            if (!changed) {
+                current
+            } else {
+                awardedNow = rawGain.coerceAtMost(remainingCap)
+                current.copy(
+                    claimedEpisodeKeys = nextEpisodes,
+                    claimedCompletedSlugs = nextCompleted,
+                    claimedSavedSlugs = nextSaved,
+                    dailyDateKey = today,
+                    dailyEarnedPoints = baseDaily + awardedNow,
+                    lifetimeEarnedPoints = current.lifetimeEarnedPoints + awardedNow,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+            }
+        }
+
+        if (changed && scope != "guest") {
+            cloudSync?.pushPointClaimsAsync(updated)
+        }
+        if (awardedNow > 0) {
+            notificationHub?.post(
+                message = "+$awardedNow pts ganados",
+                severity = NotificationSeverity.SUCCESS,
+                dedupKey = "pts_${episodeKey ?: completedSlug ?: savedSlug}",
+            )
+        }
+    }
+
     private suspend fun syncLibraryStatusAfterProgress(
         slug: String,
         episodeNumber: Int,
         completed: Boolean,
         totalEpisodesHint: Int,
-    ) {
-        val saved = dao.getSavedEntry(slug) ?: return
+    ): String? {
+        val saved = dao.getSavedEntry(slug) ?: return null
         val total = totalEpisodesHint.coerceAtLeast(saved.episodesCount)
         val nextStatus = when {
             completed && total > 0 && episodeNumber >= total -> WatchStatus.COMPLETED.name
@@ -591,6 +733,7 @@ class AnimeRepository(
         )
         dao.upsertSavedAnime(updated)
         cloudSync?.pushSavedAnimeAsync(updated)
+        return if (nextStatus == WatchStatus.COMPLETED.name) slug else null
     }
 
     suspend fun getSavedPositionMs(slug: String, episodeNumber: Int): Long {

@@ -39,7 +39,84 @@ data class UserBanRecord(
     val banned: Boolean = false,
     val reason: String = "",
     val bannedBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
+    val expiresAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
+) {
+    fun isActiveAt(nowMs: Long = System.currentTimeMillis()): Boolean =
+        banned && (expiresAtMs <= 0L || nowMs < expiresAtMs)
+}
+
+enum class BanDurationOption(val label: String, val durationMs: Long) {
+    HOURS_24("24 horas", 24L * 60L * 60L * 1000L),
+    DAYS_7("7 días", 7L * 24L * 60L * 60L * 1000L),
+    DAYS_30("30 días", 30L * 24L * 60L * 60L * 1000L),
+    PERMANENT("Permanente", 0L),
+}
+
+data class AdminRoleRecord(
+    val userId: String = "",
+    val email: String = "",
+    val displayLabel: String = "",
+    val canManageCatalog: Boolean = false,
+    val canManageEvents: Boolean = false,
+    val canManageEconomy: Boolean = false,
+    val canGrantRewards: Boolean = false,
+    val canModerateUsers: Boolean = false,
+    val active: Boolean = true,
+    val grantedBy: String = "",
+    val updatedAtMs: Long = 0L,
+) {
+    val hasAnyCapability: Boolean
+        get() = active && (
+            canManageCatalog ||
+                canManageEvents ||
+                canManageEconomy ||
+                canGrantRewards ||
+                canModerateUsers
+            )
+}
+
+data class AdminAccessState(
+    val isSuperAdmin: Boolean = false,
+    val delegatedRole: AdminRoleRecord? = null,
+    val actorEmail: String = "",
+) {
+    val canManageCatalog: Boolean
+        get() = isSuperAdmin || (delegatedRole?.active == true && delegatedRole.canManageCatalog)
+
+    val canManageEvents: Boolean
+        get() = isSuperAdmin || (delegatedRole?.active == true && delegatedRole.canManageEvents)
+
+    val canManageEconomy: Boolean
+        get() = isSuperAdmin || (delegatedRole?.active == true && delegatedRole.canManageEconomy)
+
+    val canGrantRewards: Boolean
+        get() = isSuperAdmin || (delegatedRole?.active == true && delegatedRole.canGrantRewards)
+
+    val canModerateUsers: Boolean
+        get() = isSuperAdmin || (delegatedRole?.active == true && delegatedRole.canModerateUsers)
+
+    val canManageRoles: Boolean get() = isSuperAdmin
+
+    val hasAnyAccess: Boolean
+        get() = isSuperAdmin || (delegatedRole?.hasAnyCapability == true)
+
+    val roleLabel: String
+        get() = when {
+            isSuperAdmin -> "Super Admin"
+            delegatedRole?.hasAnyCapability == true -> delegatedRole.displayLabel.ifBlank { "Admin Delegado" }
+            else -> "Sin permisos"
+        }
+}
+
+data class AdminAuditLogEntry(
+    val logId: String = "",
+    val actorUid: String = "",
+    val actorEmail: String = "",
+    val action: String = "",
+    val targetId: String = "",
+    val summary: String = "",
+    val createdAtMs: Long = 0L,
 )
 
 object AdminBatchCatalogFactory {

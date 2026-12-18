@@ -326,14 +326,25 @@ fun PublicProfileScreen(
                         tint = presetTheme.primaryAccent,
                     )
                 }
-                Text(
-                    text = (profileState as? CommunityLoadState.Success)?.data?.username
-                        ?: stringResource(R.string.public_profile_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = KoriPalette.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val headerProfile = (profileState as? CommunityLoadState.Success)?.data
+                Column {
+                    Text(
+                        text = headerProfile?.username ?: stringResource(R.string.public_profile_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = KoriPalette.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (headerProfile != null && headerProfile.formattedHandle.isNotBlank()) {
+                        Text(
+                            text = headerProfile.formattedHandle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = presetTheme.primaryAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }

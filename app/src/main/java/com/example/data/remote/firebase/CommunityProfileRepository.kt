@@ -3,11 +3,15 @@ package com.example.data.remote.firebase
 import android.content.Context
 import com.example.R
 import com.example.data.local.SavedAnimeEntity
-import com.example.domain.model.AdminAccessPolicy
+import com.example.domain.model.EconomyConfig
+import com.example.domain.model.HandleValidator
+import com.example.domain.model.PointClaimsState
+import com.example.domain.model.PointsEconomySummary
 import com.example.domain.model.PublicLibraryItem
 import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.StoreCosmeticItem
 import com.example.domain.model.StoreWalletState
+import com.example.domain.model.UserAdminGrant
 import com.example.domain.model.WatchStatus
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -31,6 +35,9 @@ sealed interface CommunityLoadState<out T> {
     data class Error(val message: String) : CommunityLoadState<Nothing>
 }
 
+class HandleAlreadyTakenException(val handle: String) :
+    IllegalStateException("El @usuario \"$handle\" ya está en uso.")
+
 class CommunityProfileRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
@@ -46,13 +53,12 @@ class CommunityProfileRepository(
             ?: throw IllegalStateException("Inicia sesión con Google para sincronizar o publicar.")
     }
 
-    private fun requireDeveloperAdminEmail(): String {
-        val user = auth.currentUser
-            ?: throw IllegalStateException("Inicia sesión con la cuenta de administrador.")
-        if (!AdminAccessPolicy.isDeveloperAdmin(user.email, user.isEmailVerified)) {
-            throw SecurityException("Acceso restringido a la cuenta de administrador.")
+    private suspend fun requireCatalogAdminActor(): String {
+        val state = resolveAdminAccessState(db, auth)
+        if (!state.canManageCatalog) {
+            throw SecurityException("Tu cuenta no tiene permisos para gestionar el catálogo.")
         }
-        return user.email ?: AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL
+        return state.actorEmail.ifBlank { auth.currentUser?.uid ?: "admin" }
     }
 
     fun observePublicProfiles(limitCount: Long = 50L): Flow<CommunityLoadState<List<PublicUserProfile>>> = flow {
@@ -77,6 +83,57 @@ class CommunityProfileRepository(
                     )
                 },
         )
+    }
+
+    suspend fun searchPublicProfiles(queryText: String, limitCount: Long = 30L): Result<List<PublicUserProfile>> {
+        val clean = queryText.trim()
+        if (clean.isEmpty()) return Result.success(emptyList())
+        val lower = clean.lowercase()
+        val handlePrefix = HandleValidator.normalize(clean)
+        return try {
+            val byUserMap = linkedMapOf<String, PublicUserProfile>()
+
+            if (handlePrefix.isNotEmpty()) {
+                val handleSnap = db.collection("public_profiles")
+                    .orderBy("handleLower")
+                    .startAt(handlePrefix)
+                    .endAt("$handlePrefix\uf8ff")
+                    .limit(limitCount)
+                    .get()
+                    .await()
+                handleSnap.toObjects(
+                    PublicUserProfileDoc::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                ).forEach { doc ->
+                    val domain = doc.toDomain()
+                    if (domain.userId.isNotBlank()) byUserMap[domain.userId] = domain
+                }
+            }
+
+            if (!clean.startsWith("@")) {
+                val nameSnap = db.collection("public_profiles")
+                    .orderBy("usernameLower")
+                    .startAt(lower)
+                    .endAt("$lower\uf8ff")
+                    .limit(limitCount)
+                    .get()
+                    .await()
+                nameSnap.toObjects(
+                    PublicUserProfileDoc::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                ).forEach { doc ->
+                    val domain = doc.toDomain()
+                    if (domain.userId.isNotBlank()) byUserMap.putIfAbsent(domain.userId, domain)
+                }
+            }
+
+            Result.success(byUserMap.values.toList())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "public_profiles")
+            Result.failure(e)
+        }
     }
 
     fun observePublicProfile(userId: String): Flow<CommunityLoadState<PublicUserProfile?>> = flow {
@@ -198,32 +255,77 @@ class CommunityProfileRepository(
         )
     }
 
-    private fun unwrapFirestoreError(
-        error: Throwable,
-        op: OperationType,
-        path: String,
-    ): Throwable {
-        val firestoreError = generateSequence(error) { it.cause }
-            .filterIsInstance<FirebaseFirestoreException>()
-            .firstOrNull()
-        if (firestoreError == null && error is CancellationException) throw error
-        val target = firestoreError ?: (error as? Exception) ?: error
-        if (target is Exception) {
-            handleFirestoreError(target, op, path)
+    fun observePointClaims(userId: String): Flow<CommunityLoadState<PointClaimsState?>> = flow {
+        if (userId.isBlank() || userId == "guest") {
+            emit(CommunityLoadState.Success(null))
+            return@flow
         }
-        return target
+        val uid = sanitizeFirestoreDocId(userId)
+        val docRef = db.collection("users")
+            .document(uid)
+            .collection("point_claims")
+            .document(PointClaimsState.DOC_ID)
+        emitAll(
+            docRef.snapshots()
+                .map<DocumentSnapshot, CommunityLoadState<PointClaimsState?>> { snap ->
+                    val state = if (snap.exists()) {
+                        snap.toObject(
+                            PointClaimsDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                        )?.toDomain()
+                    } else {
+                        null
+                    }
+                    CommunityLoadState.Success(state)
+                }
+                .catch { error ->
+                    val firestoreError = unwrapFirestoreError(error, OperationType.GET, docRef.path)
+                    emit(
+                        CommunityLoadState.Error(
+                            firestoreError.localizedMessage ?: "No se pudo cargar el registro de puntos.",
+                        ),
+                    )
+                },
+        )
     }
 
-    suspend fun upsertPublicProfile(profile: PublicUserProfile): Result<PublicUserProfile> {
-        var path = "public_profiles"
+    suspend fun getPointClaimsOnce(userId: String): Result<PointClaimsState?> {
+        if (userId.isBlank() || userId == "guest") return Result.success(null)
+        val uid = sanitizeFirestoreDocId(userId)
+        val docRef = db.collection("users")
+            .document(uid)
+            .collection("point_claims")
+            .document(PointClaimsState.DOC_ID)
+        return try {
+            val snap = docRef.get().await()
+            val state = if (snap.exists()) {
+                snap.toObject(
+                    PointClaimsDoc::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                )?.toDomain()
+            } else {
+                null
+            }
+            Result.success(state)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun savePointClaims(userId: String, state: PointClaimsState): Result<PointClaimsState> {
+        var path = "users/$userId/point_claims/${PointClaimsState.DOC_ID}"
         return try {
             val uid = requireUserId()
-            val docRef = db.collection("public_profiles").document(uid)
+            check(uid == userId) { "La sesión activa cambió; sincronización cancelada." }
+            val docRef = db.collection("users")
+                .document(uid)
+                .collection("point_claims")
+                .document(PointClaimsState.DOC_ID)
             path = docRef.path
-            val doc = PublicUserProfileDoc.fromDomain(
-                profile.copy(updatedAtMs = System.currentTimeMillis()),
-                ownerUid = uid,
-            )
+            val doc = PointClaimsDoc.fromDomain(state, uid)
             val exists = docRef.get().await().exists()
             if (exists) {
                 docRef.update(doc.toUpdateMap()).await()
@@ -231,6 +333,190 @@ class CommunityProfileRepository(
                 docRef.set(doc.toCreateMap(uid)).await()
             }
             Result.success(doc.toDomain())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun checkHandleAvailability(rawHandle: String, excludeUid: String? = null): Result<Boolean> {
+        val normalized = HandleValidator.normalize(rawHandle)
+        val validationError = HandleValidator.validateFormat(normalized)
+        if (validationError != null) {
+            return Result.failure(IllegalArgumentException(validationError))
+        }
+        val docRef = db.collection("usernames").document(normalized)
+        return try {
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                Result.success(true)
+            } else {
+                val ownerUid = snap.getString("userId").orEmpty()
+                Result.success(!excludeUid.isNullOrBlank() && ownerUid == excludeUid)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun suggestAvailableHandles(baseHandle: String, seedUid: String): Result<List<String>> {
+        val candidates = HandleValidator.buildCandidates(baseHandle, seedUid)
+        return try {
+            val free = mutableListOf<String>()
+            for (candidate in candidates) {
+                val snap = db.collection("usernames").document(candidate).get().await()
+                if (!snap.exists()) {
+                    free.add(candidate)
+                    if (free.size >= 4) break
+                }
+            }
+            if (free.isEmpty()) {
+                val fallback = HandleValidator.normalize("${baseHandle.take(16)}_${(System.currentTimeMillis() % 9000 + 1000)}")
+                if (HandleValidator.validateFormat(fallback) == null) {
+                    free.add(fallback)
+                }
+            }
+            Result.success(free)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun claimProfileAndHandle(
+        profile: PublicUserProfile,
+        requestedHandle: String? = null,
+    ): Result<PublicUserProfile> {
+        var path = "public_profiles"
+        return try {
+            val uid = requireUserId()
+            val candidateRaw = requestedHandle ?: profile.handleLower.ifBlank { profile.handle }
+            val normalizedHandle = HandleValidator.normalize(candidateRaw)
+            val validationError = HandleValidator.validateFormat(normalizedHandle)
+            if (validationError != null) {
+                return Result.failure(IllegalArgumentException(validationError))
+            }
+
+            val profileRef = db.collection("public_profiles").document(uid)
+            val handleRef = db.collection("usernames").document(normalizedHandle)
+            path = profileRef.path
+
+            val finalProfile = db.runTransaction { tx ->
+                val profileSnap = tx.get(profileRef)
+                val targetHandleSnap = tx.get(handleRef)
+
+                val existingOldHandle = if (profileSnap.exists()) {
+                    HandleValidator.normalize(
+                        profileSnap.getString("handleLower").orEmpty()
+                            .ifBlank { profileSnap.getString("handle").orEmpty() },
+                    )
+                } else {
+                    ""
+                }
+
+                val oldHandleRef = if (existingOldHandle.isNotBlank() && existingOldHandle != normalizedHandle) {
+                    db.collection("usernames").document(existingOldHandle)
+                } else {
+                    null
+                }
+                val oldHandleSnap = oldHandleRef?.let { tx.get(it) }
+
+                if (targetHandleSnap.exists()) {
+                    val ownerUid = targetHandleSnap.getString("userId").orEmpty()
+                    if (ownerUid != uid) {
+                        throw HandleAlreadyTakenException(normalizedHandle)
+                    }
+                }
+
+                val cleanProfile = profile.copy(
+                    userId = uid,
+                    handle = normalizedHandle,
+                    handleLower = normalizedHandle,
+                    usernameLower = profile.username.trim().ifBlank { "Explorador" }.lowercase(),
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+                val profileDoc = PublicUserProfileDoc.fromDomain(cleanProfile, uid)
+                val handleDoc = UsernameReservationDoc(
+                    handle = normalizedHandle,
+                    handleLower = normalizedHandle,
+                    userId = uid,
+                )
+
+                if (oldHandleRef != null && oldHandleSnap?.exists() == true &&
+                    oldHandleSnap.getString("userId") == uid
+                ) {
+                    tx.delete(oldHandleRef)
+                }
+
+                if (targetHandleSnap.exists()) {
+                    tx.update(handleRef, handleDoc.toUpdateMap(uid, normalizedHandle))
+                } else {
+                    tx.set(handleRef, handleDoc.toCreateMap(uid, normalizedHandle))
+                }
+
+                if (profileSnap.exists()) {
+                    tx.update(profileRef, profileDoc.toUpdateMap())
+                } else {
+                    tx.set(profileRef, profileDoc.toCreateMap(uid))
+                }
+
+                profileDoc.toDomain()
+            }.await()
+
+            Result.success(finalProfile)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HandleAlreadyTakenException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertPublicProfile(profile: PublicUserProfile): Result<PublicUserProfile> {
+        val currentHandle = HandleValidator.normalize(profile.handleLower.ifBlank { profile.handle })
+        if (currentHandle.isNotBlank() && HandleValidator.validateFormat(currentHandle) == null) {
+            return claimProfileAndHandle(profile, currentHandle)
+        }
+        var path = "public_profiles"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("public_profiles").document(uid)
+            path = docRef.path
+            val snap = docRef.get().await()
+            val existingHandle = if (snap.exists()) {
+                HandleValidator.normalize(
+                    snap.getString("handleLower").orEmpty()
+                        .ifBlank { snap.getString("handle").orEmpty() },
+                )
+            } else {
+                ""
+            }
+            if (existingHandle.isNotBlank() && HandleValidator.validateFormat(existingHandle) == null) {
+                return claimProfileAndHandle(
+                    profile.copy(handle = existingHandle, handleLower = existingHandle),
+                    existingHandle,
+                )
+            }
+            val fallbackBase = HandleValidator.generateFallbackBase(profile.username, uid)
+            val candidates = listOf(fallbackBase) + HandleValidator.buildCandidates(fallbackBase, uid)
+            for (cand in candidates) {
+                val res = claimProfileAndHandle(
+                    profile.copy(handle = cand, handleLower = cand),
+                    cand,
+                )
+                if (res.isSuccess) return res
+                if (res.exceptionOrNull() !is HandleAlreadyTakenException) return res
+            }
+            val fallbackUnique = HandleValidator.normalize("user_${uid.take(8)}_${System.currentTimeMillis() % 1000}")
+            claimProfileAndHandle(profile.copy(handle = fallbackUnique, handleLower = fallbackUnique), fallbackUnique)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -257,6 +543,92 @@ class CommunityProfileRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.GET, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun purchaseStoreItemTransaction(
+        item: StoreCosmeticItem,
+        claimsState: PointClaimsState,
+        economyConfig: EconomyConfig,
+        adminGrant: UserAdminGrant?,
+    ): Result<StoreWalletState> {
+        var path = "users/store_wallet/$WALLET_DOC_ID"
+        return try {
+            val uid = requireUserId()
+            val walletRef = db.collection("users")
+                .document(uid)
+                .collection("store_wallet")
+                .document(WALLET_DOC_ID)
+            val now = System.currentTimeMillis()
+            val receiptId = sanitizeFirestoreDocId("${item.itemId}_$now")
+            val receiptRef = db.collection("users")
+                .document(uid)
+                .collection("purchase_receipts")
+                .document(receiptId)
+            path = walletRef.path
+
+            val summaryBase = PointsEconomySummary.fromClaimsAndEconomy(
+                claims = claimsState,
+                economy = economyConfig,
+                bonusPoints = adminGrant?.bonusPoints ?: 0,
+                spentPoints = 0,
+            )
+            val totalEarned = summaryBase.totalEarned
+
+            val resultWallet = db.runTransaction { tx ->
+                val walletSnap = tx.get(walletRef)
+                val currentWallet = if (walletSnap.exists()) {
+                    walletSnap.toObject(
+                        StoreWalletDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    )?.toDomain() ?: StoreWalletState()
+                } else {
+                    StoreWalletState()
+                }
+                if (item.itemId in currentWallet.ownedItemIds) {
+                    return@runTransaction currentWallet
+                }
+                val available = (totalEarned - currentWallet.spentPoints).coerceAtLeast(0)
+                val price = item.pricePoints.coerceAtLeast(0)
+                if (available < price) {
+                    val missing = price - available
+                    throw IllegalStateException("Te faltan $missing pts para desbloquear \"${item.title}\".")
+                }
+
+                val nextOwned = (currentWallet.ownedItemIds + item.itemId).distinct().take(300)
+                val nextSpent = (currentWallet.spentPoints + price).coerceAtLeast(0)
+                val nextDoc = StoreWalletDoc(
+                    userId = uid,
+                    ownedItemIds = nextOwned,
+                    spentPoints = nextSpent.toLong(),
+                    updatedAtMs = now,
+                )
+                val receiptDoc = PurchaseReceiptDoc(
+                    receiptId = receiptId,
+                    userId = uid,
+                    itemId = item.itemId,
+                    itemTitle = item.title.take(60),
+                    pricePoints = price.toLong(),
+                    createdAtMs = now,
+                )
+
+                tx.set(receiptRef, receiptDoc.toCreateMap(uid))
+                if (walletSnap.exists()) {
+                    tx.update(walletRef, nextDoc.toUpdateMap())
+                } else {
+                    tx.set(walletRef, nextDoc.toCreateMap(uid))
+                }
+                nextDoc.toDomain()
+            }.await()
+
+            Result.success(resultWallet)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalStateException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }
@@ -298,20 +670,21 @@ class CommunityProfileRepository(
         val docId = sanitizeFirestoreDocId(rawId)
         val path = "store_cosmetics/$docId"
         return try {
-            val adminEmail = requireDeveloperAdminEmail()
+            val actorEmail = requireCatalogAdminActor()
             val cleanTitle = item.title.trim()
             require(cleanTitle.length >= 2) { "El título debe tener al menos 2 caracteres." }
             val docRef = db.collection("store_cosmetics").document(docId)
             val exists = docRef.get().await().exists()
             val doc = StoreCosmeticDoc.fromDomain(
                 item = item.copy(itemId = docId, title = cleanTitle),
-                creator = adminEmail,
+                creator = actorEmail,
             )
             if (exists) {
                 docRef.update(doc.toUpdateMap()).await()
             } else {
-                docRef.set(doc.toCreateMap(adminEmail)).await()
+                docRef.set(doc.toCreateMap(actorEmail)).await()
             }
+            writeAdminAuditLog(db, auth, "CATALOG_UPSERT", docId, "Artículo \"${cleanTitle}\" guardado (${item.pricePoints} pts).")
             Result.success(doc.toDomain())
         } catch (e: CancellationException) {
             throw e
@@ -325,8 +698,9 @@ class CommunityProfileRepository(
         val docId = sanitizeFirestoreDocId(itemId)
         val path = "store_cosmetics/$docId"
         return try {
-            requireDeveloperAdminEmail()
+            requireCatalogAdminActor()
             db.collection("store_cosmetics").document(docId).delete().await()
+            writeAdminAuditLog(db, auth, "CATALOG_DELETE", docId, "Artículo eliminado del catálogo global.")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -438,6 +812,22 @@ class CommunityProfileRepository(
             handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
+    }
+
+    private fun unwrapFirestoreError(
+        error: Throwable,
+        op: OperationType,
+        path: String,
+    ): Throwable {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        val target = firestoreError ?: (error as? Exception) ?: error
+        if (target is Exception) {
+            handleFirestoreError(target, op, path)
+        }
+        return target
     }
 
     companion object {

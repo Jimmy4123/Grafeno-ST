@@ -8,12 +8,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -26,7 +28,9 @@ import com.example.domain.model.AppSettings
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.BannedAccountScreen
 import com.example.ui.auth.CloudSessionViewModel
+import com.example.ui.auth.HandleCollisionDialog
 import com.example.ui.auth.authStateFlow
+import com.example.ui.components.NotificationPillOverlay
 import com.example.ui.navigation.AdminConsoleRoute
 import com.example.ui.navigation.AnimeDetailRoute
 import com.example.ui.navigation.CollectionRoute
@@ -117,6 +121,9 @@ private fun AppAuthGate(app: KoriAnimeApp) {
 
         authSkippedState == true -> {
             key("guest") {
+                LaunchedEffect(Unit) {
+                    preferences.setLastActiveScope("guest")
+                }
                 KoriAnimeRoot(app = app, currentUserId = "guest")
             }
         }
@@ -172,18 +179,30 @@ private fun KoriAnimeRoot(
             preferences = app.container.preferencesRepository,
             communityRepo = app.container.communityProfileRepository,
             adminRepo = app.container.adminControlRepository,
+            notificationHub = app.container.notificationHub,
             currentUserId = currentUserId,
         ),
     )
     val ownProfile by profileViewModel.ownProfile.collectAsStateWithLifecycle()
     val ownBanRecord by profileViewModel.ownBanRecord.collectAsStateWithLifecycle()
+    val adminAccess by profileViewModel.adminAccess.collectAsStateWithLifecycle()
     val activeGlobalEvents by profileViewModel.activeGlobalEvents.collectAsStateWithLifecycle()
+    val pendingCollision by app.container.firestoreSyncCoordinator.pendingHandleCollision.collectAsStateWithLifecycle()
+    val rootScope = rememberCoroutineScope()
     val dockReservedPadding = 92.dp
 
-    if (ownBanRecord?.banned == true && !profileViewModel.isDeveloperAdmin) {
+    val activeBan = ownBanRecord?.takeIf { it.isActiveAt() }
+    if (activeBan != null && !adminAccess.isSuperAdmin) {
         BannedAccountScreen(
-            banRecord = ownBanRecord!!,
-            onSignOut = { Firebase.auth.signOut() },
+            banRecord = activeBan,
+            onSignOut = {
+                rootScope.launch {
+                    app.container.preferencesRepository.setAuthSkipped(false)
+                    repository.prepareForSignOut()
+                    app.container.notificationHub.clearAll()
+                    Firebase.auth.signOut()
+                }
+            },
         )
         return
     }
@@ -295,6 +314,8 @@ private fun KoriAnimeRoot(
                         factory = AdminConsoleViewModel.factory(
                             communityRepo = app.container.communityProfileRepository,
                             adminRepo = app.container.adminControlRepository,
+                            notificationHub = app.container.notificationHub,
+                            currentUserId = currentUserId,
                         ),
                     )
                     AdminConsoleScreen(
@@ -317,7 +338,10 @@ private fun KoriAnimeRoot(
                 composable<SettingsRoute> {
                     val settingsViewModel: SettingsViewModel = viewModel(
                         key = "settings_$currentUserId",
-                        factory = SettingsViewModel.factory(repository),
+                        factory = SettingsViewModel.factory(
+                            repository = repository,
+                            notificationHub = app.container.notificationHub,
+                        ),
                     )
                     SettingsScreen(
                         viewModel = settingsViewModel,
@@ -382,6 +406,21 @@ private fun KoriAnimeRoot(
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
+
+            NotificationPillOverlay(
+                hub = app.container.notificationHub,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(50f),
+            )
+        }
+
+        pendingCollision?.let { collision ->
+            HandleCollisionDialog(
+                pending = collision,
+                syncCoordinator = app.container.firestoreSyncCoordinator,
+                notificationHub = app.container.notificationHub,
+            )
         }
     }
 }

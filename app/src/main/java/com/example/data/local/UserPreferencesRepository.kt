@@ -33,12 +33,23 @@ class UserPreferencesRepository(private val context: Context) {
         val COMPACT_GRID = booleanPreferencesKey("compact_grid")
         val DAILY_GOAL_MINUTES = intPreferencesKey("daily_goal_minutes")
         val LAST_SYNCED_UID = stringPreferencesKey("last_synced_uid")
+        val LAST_ACTIVE_SCOPE = stringPreferencesKey("last_active_scope")
         val SETTINGS_UPDATED_AT_MS = longPreferencesKey("settings_updated_at_ms")
         val AUTH_SKIPPED = booleanPreferencesKey("auth_skipped")
-        val LOCAL_PROFILE_JSON = stringPreferencesKey("local_profile_json")
-        val LOCAL_PRESETS_JSON = stringPreferencesKey("local_presets_json")
-        val LOCAL_WALLET_JSON = stringPreferencesKey("local_wallet_json")
+        val LEGACY_LOCAL_PROFILE_JSON = stringPreferencesKey("local_profile_json")
+        val LEGACY_LOCAL_PRESETS_JSON = stringPreferencesKey("local_presets_json")
+        val LEGACY_LOCAL_WALLET_JSON = stringPreferencesKey("local_wallet_json")
         val SAVED_GENRES_MAP_JSON = stringPreferencesKey("saved_genres_map_json")
+
+        fun profileKey(scopeKey: String) = stringPreferencesKey("local_profile_json_$scopeKey")
+        fun presetsKey(scopeKey: String) = stringPreferencesKey("local_presets_json_$scopeKey")
+        fun walletKey(scopeKey: String) = stringPreferencesKey("local_wallet_json_$scopeKey")
+        fun pointClaimsKey(scopeKey: String) = stringPreferencesKey("point_claims_json_$scopeKey")
+    }
+
+    fun scopeKeyFor(userIdOrGuest: String?): String {
+        val clean = userIdOrGuest?.trim().orEmpty()
+        return if (clean.isEmpty() || clean == "guest") "guest" else "uid_$clean"
     }
 
     val authSkippedFlow: Flow<Boolean> = context.settingsDataStore.data.map { prefs ->
@@ -51,30 +62,64 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    val localProfileFlow: Flow<com.example.domain.model.PublicUserProfile> = context.settingsDataStore.data.map { prefs ->
-        val raw = prefs[Keys.LOCAL_PROFILE_JSON]
-        if (raw.isNullOrBlank()) {
-            com.example.domain.model.PublicUserProfile()
-        } else {
-            decodePublicProfileJson(raw)
+    suspend fun getLastActiveScope(): String? =
+        context.settingsDataStore.data.first()[Keys.LAST_ACTIVE_SCOPE]?.takeIf { it.isNotBlank() }
+
+    suspend fun setLastActiveScope(scopeKey: String?) {
+        context.settingsDataStore.edit { prefs ->
+            if (scopeKey.isNullOrBlank()) {
+                prefs.remove(Keys.LAST_ACTIVE_SCOPE)
+            } else {
+                prefs[Keys.LAST_ACTIVE_SCOPE] = scopeKey
+            }
         }
-    }.flowOn(AppDispatchers.compute)
+    }
 
-    val localCustomPresetsFlow: Flow<List<com.example.domain.model.CommunityCosmeticPreset>> =
-        context.settingsDataStore.data.map { prefs ->
-            val raw = prefs[Keys.LOCAL_PRESETS_JSON]
-            if (raw.isNullOrBlank()) emptyList() else decodeLocalPresetsJson(raw)
+    fun localProfileFlowFor(userIdOrGuest: String?): Flow<com.example.domain.model.PublicUserProfile> {
+        val scope = scopeKeyFor(userIdOrGuest)
+        return context.settingsDataStore.data.map { prefs ->
+            val raw = prefs[Keys.profileKey(scope)]
+            if (raw.isNullOrBlank()) {
+                com.example.domain.model.PublicUserProfile(
+                    userId = if (scope == "guest") "guest" else userIdOrGuest.orEmpty(),
+                )
+            } else {
+                decodePublicProfileJson(raw)
+            }
         }.flowOn(AppDispatchers.compute)
+    }
 
-    val localStoreWalletFlow: Flow<com.example.domain.model.StoreWalletState> =
-        context.settingsDataStore.data.map { prefs ->
-            val raw = prefs[Keys.LOCAL_WALLET_JSON]
+    fun localStoreWalletFlowFor(userIdOrGuest: String?): Flow<com.example.domain.model.StoreWalletState> {
+        val scope = scopeKeyFor(userIdOrGuest)
+        return context.settingsDataStore.data.map { prefs ->
+            val raw = prefs[Keys.walletKey(scope)]
             if (raw.isNullOrBlank()) {
                 com.example.domain.model.StoreWalletState()
             } else {
                 decodeStoreWalletJson(raw)
             }
         }.flowOn(AppDispatchers.compute)
+    }
+
+    fun pointClaimsFlowFor(userIdOrGuest: String?): Flow<com.example.domain.model.PointClaimsState> {
+        val scope = scopeKeyFor(userIdOrGuest)
+        return context.settingsDataStore.data.map { prefs ->
+            val raw = prefs[Keys.pointClaimsKey(scope)]
+            if (raw.isNullOrBlank()) {
+                com.example.domain.model.PointClaimsState()
+            } else {
+                decodePointClaimsJson(raw)
+            }
+        }.flowOn(AppDispatchers.compute)
+    }
+
+    fun localCustomPresetsFlowFor(userIdOrGuest: String?): Flow<List<com.example.domain.model.CommunityCosmeticPreset>> {
+        val scope = scopeKeyFor(userIdOrGuest)
+        return context.settingsDataStore.data.map { prefs ->
+            val raw = prefs[Keys.presetsKey(scope)]
+            if (raw.isNullOrBlank()) emptyList() else decodeLocalPresetsJson(raw)
+        }.flowOn(AppDispatchers.compute)
+    }
 
     val savedGenresMapFlow: Flow<Map<String, List<String>>> =
         context.settingsDataStore.data.map { prefs ->
@@ -82,17 +127,105 @@ class UserPreferencesRepository(private val context: Context) {
             if (raw.isNullOrBlank()) emptyMap() else decodeSavedGenresMapJson(raw)
         }.flowOn(AppDispatchers.compute)
 
-    suspend fun saveLocalProfile(profile: com.example.domain.model.PublicUserProfile) {
+    suspend fun saveLocalProfileFor(
+        userIdOrGuest: String?,
+        profile: com.example.domain.model.PublicUserProfile,
+    ) {
+        val scope = scopeKeyFor(userIdOrGuest)
         val encoded = encodePublicProfileJson(profile)
         context.settingsDataStore.edit { prefs ->
-            prefs[Keys.LOCAL_PROFILE_JSON] = encoded
+            prefs.remove(Keys.LEGACY_LOCAL_PROFILE_JSON)
+            prefs[Keys.profileKey(scope)] = encoded
         }
     }
 
-    suspend fun saveLocalStoreWallet(wallet: com.example.domain.model.StoreWalletState) {
+    suspend fun saveLocalStoreWalletFor(
+        userIdOrGuest: String?,
+        wallet: com.example.domain.model.StoreWalletState,
+    ) {
+        val scope = scopeKeyFor(userIdOrGuest)
         val encoded = encodeStoreWalletJson(wallet)
         context.settingsDataStore.edit { prefs ->
-            prefs[Keys.LOCAL_WALLET_JSON] = encoded
+            prefs.remove(Keys.LEGACY_LOCAL_WALLET_JSON)
+            prefs[Keys.walletKey(scope)] = encoded
+        }
+    }
+
+    suspend fun savePointClaimsFor(
+        userIdOrGuest: String?,
+        claims: com.example.domain.model.PointClaimsState,
+    ) {
+        val scope = scopeKeyFor(userIdOrGuest)
+        val encoded = encodePointClaimsJson(claims)
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.pointClaimsKey(scope)] = encoded
+        }
+    }
+
+    suspend fun updatePointClaimsFor(
+        userIdOrGuest: String?,
+        transform: (com.example.domain.model.PointClaimsState) -> com.example.domain.model.PointClaimsState,
+    ): com.example.domain.model.PointClaimsState {
+        val scope = scopeKeyFor(userIdOrGuest)
+        var result = com.example.domain.model.PointClaimsState()
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.pointClaimsKey(scope)]
+                ?.takeIf { it.isNotBlank() }
+                ?.let(::decodePointClaimsJson)
+                ?: com.example.domain.model.PointClaimsState()
+            val updated = transform(current)
+            result = updated
+            prefs[Keys.pointClaimsKey(scope)] = encodePointClaimsJson(updated)
+        }
+        return result
+    }
+
+    suspend fun clearUserScope(userIdOrGuest: String?) {
+        val scope = scopeKeyFor(userIdOrGuest)
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(Keys.profileKey(scope))
+            prefs.remove(Keys.presetsKey(scope))
+            prefs.remove(Keys.walletKey(scope))
+            prefs.remove(Keys.pointClaimsKey(scope))
+            prefs.remove(Keys.LEGACY_LOCAL_PROFILE_JSON)
+            prefs.remove(Keys.LEGACY_LOCAL_PRESETS_JSON)
+            prefs.remove(Keys.LEGACY_LOCAL_WALLET_JSON)
+        }
+    }
+
+    suspend fun getGuestDraftProfileIfPresent(): com.example.domain.model.PublicUserProfile? {
+        val raw = context.settingsDataStore.data.first()[Keys.profileKey("guest")] ?: return null
+        return decodePublicProfileJson(raw)
+    }
+
+    suspend fun consumeGuestOnboardingState(): Triple<
+        com.example.domain.model.PublicUserProfile?,
+        com.example.domain.model.StoreWalletState?,
+        com.example.domain.model.PointClaimsState?,
+        > {
+        var profile: com.example.domain.model.PublicUserProfile? = null
+        var wallet: com.example.domain.model.StoreWalletState? = null
+        var claims: com.example.domain.model.PointClaimsState? = null
+        context.settingsDataStore.edit { prefs ->
+            profile = prefs[Keys.profileKey("guest")]?.takeIf { it.isNotBlank() }?.let(::decodePublicProfileJson)
+            wallet = prefs[Keys.walletKey("guest")]?.takeIf { it.isNotBlank() }?.let(::decodeStoreWalletJson)
+            claims = prefs[Keys.pointClaimsKey("guest")]?.takeIf { it.isNotBlank() }?.let(::decodePointClaimsJson)
+            prefs.remove(Keys.profileKey("guest"))
+            prefs.remove(Keys.walletKey("guest"))
+            prefs.remove(Keys.presetsKey("guest"))
+            prefs.remove(Keys.pointClaimsKey("guest"))
+            prefs.remove(Keys.LEGACY_LOCAL_PROFILE_JSON)
+            prefs.remove(Keys.LEGACY_LOCAL_PRESETS_JSON)
+            prefs.remove(Keys.LEGACY_LOCAL_WALLET_JSON)
+        }
+        return Triple(profile, wallet, claims)
+    }
+
+    suspend fun clearLegacyUnscopedUserKeys() {
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(Keys.LEGACY_LOCAL_PROFILE_JSON)
+            prefs.remove(Keys.LEGACY_LOCAL_PRESETS_JSON)
+            prefs.remove(Keys.LEGACY_LOCAL_WALLET_JSON)
         }
     }
 
@@ -111,12 +244,18 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun saveLocalPreset(preset: com.example.domain.model.CommunityCosmeticPreset) {
-        val encoded = context.settingsDataStore.data.first()[Keys.LOCAL_PRESETS_JSON]
+    suspend fun saveLocalPresetFor(
+        userIdOrGuest: String?,
+        preset: com.example.domain.model.CommunityCosmeticPreset,
+    ) {
+        val scope = scopeKeyFor(userIdOrGuest)
+        val key = Keys.presetsKey(scope)
+        val encoded = context.settingsDataStore.data.first()[key]
         val existing = if (encoded.isNullOrBlank()) emptyList() else decodeLocalPresetsJson(encoded)
         val merged = (listOf(preset) + existing.filterNot { it.cosmeticId == preset.cosmeticId }).take(24)
         context.settingsDataStore.edit { prefs ->
-            prefs[Keys.LOCAL_PRESETS_JSON] = encodeLocalPresetsJson(merged)
+            prefs.remove(Keys.LEGACY_LOCAL_PRESETS_JSON)
+            prefs[key] = encodeLocalPresetsJson(merged)
         }
     }
 
@@ -125,8 +264,13 @@ class UserPreferencesRepository(private val context: Context) {
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.equals("Otaku", ignoreCase = true) }
             .take(4)
+        val cleanHandle = com.example.domain.model.HandleValidator.normalize(p.handleLower.ifBlank { p.handle })
         return org.json.JSONObject().apply {
+            put("userId", p.userId)
             put("username", p.username)
+            put("handle", cleanHandle)
+            put("handleLower", cleanHandle)
+            put("usernameLower", p.username.trim().lowercase())
             put("bio", p.bio)
             put("currentStatus", p.currentStatus)
             put("avatarType", p.avatarType.name)
@@ -147,6 +291,11 @@ class UserPreferencesRepository(private val context: Context) {
             put("activeFrame", encodeFrameJson(p.activeFrame))
             put("activeEffect", encodeEffectJson(p.activeEffect))
             put("bannerGradient", encodeBannerGradientJson(p.bannerGradient))
+            put("equippedAvatarId", p.equippedAvatarId)
+            put("equippedBannerId", p.equippedBannerId)
+            put("equippedFrameId", p.equippedFrameId)
+            put("equippedEffectId", p.equippedEffectId)
+            put("updatedAtMs", p.updatedAtMs)
         }.toString()
     }
 
@@ -172,8 +321,16 @@ class UserPreferencesRepository(private val context: Context) {
                     }
                 }
             }.take(4)
+            val usernameVal = obj.optString("username", "Explorador").ifBlank { "Explorador" }
+            val handleVal = com.example.domain.model.HandleValidator.normalize(
+                obj.optString("handleLower", "").ifBlank { obj.optString("handle", "") },
+            )
             com.example.domain.model.PublicUserProfile(
-                username = obj.optString("username", "Explorador").ifBlank { "Explorador" },
+                userId = obj.optString("userId", ""),
+                username = usernameVal,
+                handle = handleVal,
+                handleLower = handleVal,
+                usernameLower = obj.optString("usernameLower", usernameVal.lowercase()),
                 bio = obj.optString("bio", ""),
                 currentStatus = obj.optString("currentStatus", ""),
                 avatarType = com.example.domain.model.MediaSourceType.fromName(obj.optString("avatarType")),
@@ -196,6 +353,11 @@ class UserPreferencesRepository(private val context: Context) {
                 activeFrame = decodeFrameJson(obj.optJSONObject("activeFrame")),
                 activeEffect = decodeEffectJson(obj.optJSONObject("activeEffect")),
                 bannerGradient = decodeBannerGradientJson(obj.optJSONObject("bannerGradient")),
+                equippedAvatarId = obj.optString("equippedAvatarId", ""),
+                equippedBannerId = obj.optString("equippedBannerId", ""),
+                equippedFrameId = obj.optString("equippedFrameId", ""),
+                equippedEffectId = obj.optString("equippedEffectId", ""),
+                updatedAtMs = obj.optLong("updatedAtMs", 0L),
             )
         }.getOrElse { com.example.domain.model.PublicUserProfile() }
 
@@ -295,6 +457,41 @@ class UserPreferencesRepository(private val context: Context) {
                 updatedAtMs = obj.optLong("updatedAtMs", 0L),
             )
         }.getOrElse { com.example.domain.model.StoreWalletState() }
+
+    private fun encodePointClaimsJson(c: com.example.domain.model.PointClaimsState): String {
+        return org.json.JSONObject().apply {
+            put("claimedEpisodeKeys", org.json.JSONArray(c.claimedEpisodeKeys.distinct().take(5000)))
+            put("claimedCompletedSlugs", org.json.JSONArray(c.claimedCompletedSlugs.distinct().take(2000)))
+            put("claimedSavedSlugs", org.json.JSONArray(c.claimedSavedSlugs.distinct().take(2000)))
+            put("dailyDateKey", c.dailyDateKey)
+            put("dailyEarnedPoints", c.dailyEarnedPoints.coerceAtLeast(0))
+            put("lifetimeEarnedPoints", c.lifetimeEarnedPoints.coerceAtLeast(0))
+            put("updatedAtMs", c.updatedAtMs)
+        }.toString()
+    }
+
+    private fun decodePointClaimsJson(raw: String): com.example.domain.model.PointClaimsState =
+        runCatching {
+            val obj = org.json.JSONObject(raw)
+            fun readSet(key: String): Set<String> {
+                val arr = obj.optJSONArray(key) ?: return emptySet()
+                return buildSet {
+                    for (i in 0 until arr.length()) {
+                        val v = arr.optString(i).trim()
+                        if (v.isNotEmpty()) add(v)
+                    }
+                }
+            }
+            com.example.domain.model.PointClaimsState(
+                claimedEpisodeKeys = readSet("claimedEpisodeKeys"),
+                claimedCompletedSlugs = readSet("claimedCompletedSlugs"),
+                claimedSavedSlugs = readSet("claimedSavedSlugs"),
+                dailyDateKey = obj.optString("dailyDateKey", ""),
+                dailyEarnedPoints = obj.optInt("dailyEarnedPoints", 0).coerceAtLeast(0),
+                lifetimeEarnedPoints = obj.optInt("lifetimeEarnedPoints", 0).coerceAtLeast(0),
+                updatedAtMs = obj.optLong("updatedAtMs", 0L),
+            )
+        }.getOrElse { com.example.domain.model.PointClaimsState() }
 
     private fun encodeSavedGenresMapJson(map: Map<String, List<String>>): String {
         val root = org.json.JSONObject()

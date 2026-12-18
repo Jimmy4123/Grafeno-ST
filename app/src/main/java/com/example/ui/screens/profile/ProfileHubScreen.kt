@@ -12,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -37,6 +38,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -62,17 +64,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -96,6 +92,7 @@ import com.example.data.local.SavedAnimeEntity
 import com.example.data.remote.firebase.CommunityLoadState
 import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.StoreCategory
+import com.example.domain.model.StoreCosmeticItem
 import com.example.domain.model.WatchStatus
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.components.GlobalEventsBannerStrip
@@ -106,6 +103,7 @@ import com.example.ui.components.ProfileHeroShowcaseCard
 import com.example.ui.components.ProfilePinnedShowcaseSection
 import com.example.ui.components.ProfileRecentActivityCard
 import com.example.ui.components.ProfileStatsSection
+import com.example.ui.theme.FrostedBackdropOverlay
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalArcticTheme
@@ -114,6 +112,7 @@ import kotlinx.coroutines.launch
 private enum class ProfileHubTab(val labelRes: Int) {
     MY_PROFILE(R.string.profile_tab_me),
     STORE(R.string.profile_tab_store),
+    INVENTORY(R.string.profile_tab_inventory),
     COMMUNITY(R.string.profile_tab_community),
 }
 
@@ -137,19 +136,20 @@ fun ProfileHubScreen(
     val storeCatalog by viewModel.storeCatalog.collectAsStateWithLifecycle()
     val walletState by viewModel.walletState.collectAsStateWithLifecycle()
     val economySummary by viewModel.economySummary.collectAsStateWithLifecycle()
+    val economyConfig by viewModel.economyConfig.collectAsStateWithLifecycle()
+    val adminAccess by viewModel.adminAccess.collectAsStateWithLifecycle()
     val activeGlobalEvents by viewModel.activeGlobalEvents.collectAsStateWithLifecycle()
     val ownAdminGrant by viewModel.ownAdminGrant.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val isSavingProfile by viewModel.isSavingProfile.collectAsStateWithLifecycle()
     val isStoreBusy by viewModel.isStoreBusy.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    var storeSubTab by remember { mutableStateOf(StoreSubTab.CATALOG) }
     var selectedStoreCategory by remember { mutableStateOf(StoreCategory.ALL) }
     var selectedLibraryStatus by remember { mutableStateOf<WatchStatus?>(null) }
 
     var showEditSheet by remember { mutableStateOf(false) }
+    var pendingPurchaseItem by remember { mutableStateOf<StoreCosmeticItem?>(null) }
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
 
@@ -173,6 +173,7 @@ fun ProfileHubScreen(
 
     val profileListState = rememberLazyListState()
     val storeListState = rememberLazyListState()
+    val inventoryListState = rememberLazyListState()
     val communityListState = rememberLazyListState()
 
     Box(
@@ -208,6 +209,7 @@ fun ProfileHubScreen(
                 val listState = when (activeTab) {
                     ProfileHubTab.MY_PROFILE -> profileListState
                     ProfileHubTab.STORE -> storeListState
+                    ProfileHubTab.INVENTORY -> inventoryListState
                     ProfileHubTab.COMMUNITY -> communityListState
                 }
                 LazyColumn(
@@ -240,8 +242,7 @@ fun ProfileHubScreen(
                                     isGuest = viewModel.isGuest,
                                     onEditClick = { showEditSheet = true },
                                     onOpenStoreClick = {
-                                        selectedTab = ProfileHubTab.STORE.ordinal
-                                        storeSubTab = StoreSubTab.INVENTORY
+                                        selectedTab = ProfileHubTab.INVENTORY.ordinal
                                     },
                                     onConnectGoogleClick = {
                                         authError = null
@@ -483,18 +484,36 @@ fun ProfileHubScreen(
                             }
                         }
                     }
-                    storeHubItems(
+                    storeCatalogHubItems(
                         ownProfile = ownProfile,
                         catalog = storeCatalog,
-                        wallet = walletState,
                         economy = economySummary,
-                        selectedSubTab = storeSubTab,
-                        onSelectSubTab = { storeSubTab = it },
+                        economyConfig = economyConfig,
                         selectedCategory = selectedStoreCategory,
                         onSelectCategory = { selectedStoreCategory = it },
                         isStoreBusy = isStoreBusy,
-                        onPurchaseOrEquip = viewModel::purchaseStoreItem,
+                        onPurchaseOrEquip = { item ->
+                            val owned = viewModel.isItemOwned(item, walletState)
+                            val canAfford = economySummary.availablePoints >= item.pricePoints
+                            if (!owned && item.pricePoints > 0 && canAfford) {
+                                pendingPurchaseItem = item
+                            } else {
+                                viewModel.purchaseStoreItem(item)
+                            }
+                        },
+                        onUnequipCategory = viewModel::unequipStoreCategory,
+                        isItemOwned = { item -> viewModel.isItemOwned(item, walletState) },
+                        isItemEquipped = { item -> viewModel.isItemEquipped(item, ownProfile) },
+                    )
+                }
+
+                ProfileHubTab.INVENTORY -> {
+                    inventoryHubItems(
+                        ownProfile = ownProfile,
+                        catalog = storeCatalog,
+                        isStoreBusy = isStoreBusy,
                         onEquipOwned = viewModel::equipStoreItem,
+                        onUnequipCategory = viewModel::unequipStoreCategory,
                         onApplyAdjustments = viewModel::saveCustomizationAdjustments,
                         isItemOwned = { item -> viewModel.isItemOwned(item, walletState) },
                         isItemEquipped = { item -> viewModel.isItemEquipped(item, ownProfile) },
@@ -506,7 +525,7 @@ fun ProfileHubScreen(
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = viewModel::updateSearchQuery,
-                            placeholder = { Text("Buscar usuarios, estado o insignias…") },
+                            placeholder = { Text("Buscar por nombre, @usuario, estado o insignias…") },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Rounded.Search,
@@ -628,8 +647,8 @@ fun ProfileHubScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -649,6 +668,7 @@ fun ProfileHubScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
+                            .horizontalScroll(rememberScrollState())
                             .padding(2.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -671,18 +691,17 @@ fun ProfileHubScreen(
                             )
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
                                     .fillMaxHeight()
                                     .clip(CircleShape)
                                     .background(pillBg)
                                     .clickable { selectedTab = idx }
-                                    .padding(horizontal = 6.dp)
+                                    .padding(horizontal = 11.dp)
                                     .testTag("profile_hub_tab_${tab.name.lowercase()}"),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     text = stringResource(tab.labelRes),
-                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                     color = labelColor,
                                     maxLines = 1,
@@ -694,10 +713,10 @@ fun ProfileHubScreen(
                     }
                 }
 
-                if (viewModel.isDeveloperAdmin) {
+                if (adminAccess.hasAnyAccess) {
                     Box(
                         modifier = Modifier
-                            .size(52.dp)
+                            .size(48.dp)
                             .onGloballyPositioned { adminOriginInWindow = it.positionInWindow() }
                             .clip(CircleShape),
                         contentAlignment = Alignment.Center,
@@ -743,12 +762,11 @@ fun ProfileHubScreen(
                 }
                 Box(
                     modifier = Modifier
-                        .size(52.dp)
+                        .size(48.dp)
                         .onGloballyPositioned { pointsOriginInWindow = it.positionInWindow() }
                         .clip(CircleShape)
                         .clickable {
                             selectedTab = ProfileHubTab.STORE.ordinal
-                            storeSubTab = StoreSubTab.CATALOG
                         }
                         .testTag("header_points_pill"),
                     contentAlignment = Alignment.Center,
@@ -800,27 +818,20 @@ fun ProfileHubScreen(
                         )
                     }
                 }
-            }
-
-            statusBanner?.let { banner ->
-                GlassCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    containerColor = presetTheme.infoBannerBg.copy(alpha = 0.90f),
-                    borderColor = presetTheme.primaryAccent.copy(alpha = 0.45f),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    onClick = viewModel::dismissBanner,
-                ) {
-                    Text(
-                        text = banner,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = KoriPalette.TextPrimary,
-                    )
-                }
-            }
         }
+    }
+
+    pendingPurchaseItem?.let { itemToConfirm ->
+        StorePurchaseConfirmationDialog(
+            item = itemToConfirm,
+            availablePoints = economySummary.availablePoints,
+            busy = isStoreBusy,
+            onConfirm = {
+                pendingPurchaseItem = null
+                viewModel.purchaseStoreItem(itemToConfirm)
+            },
+            onDismiss = { pendingPurchaseItem = null },
+        )
     }
 
     if (showEditSheet) {
@@ -832,6 +843,7 @@ fun ProfileHubScreen(
             onDismiss = { showEditSheet = false },
         )
     }
+}
 }
 
 @Composable
@@ -1019,6 +1031,15 @@ private fun CommunityUserCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (user.formattedHandle.isNotBlank()) {
+                        Text(
+                            text = user.formattedHandle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = presetTheme.primaryAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     if (user.bio.isNotBlank()) {
                         Text(
                             text = user.bio,
@@ -1062,43 +1083,5 @@ private fun CommunityUserCard(
             }
         }
     }
-}
-
-@Composable
-private fun BoxScope.FrostedBackdropOverlay(
-    backdropLayer: GraphicsLayer?,
-    rootOriginInWindow: Offset,
-    targetOriginInWindow: Offset,
-    tintColor: Color,
-    borderBrush: Brush,
-    borderWidth: Dp = 1.dp,
-    extraOverlay: Brush? = null,
-) {
-    if (
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-        backdropLayer != null &&
-        rootOriginInWindow.isSpecified &&
-        targetOriginInWindow.isSpecified
-    ) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .blur(radius = 20.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
-                .drawBehind {
-                    val dx = targetOriginInWindow.x - rootOriginInWindow.x
-                    val dy = targetOriginInWindow.y - rootOriginInWindow.y
-                    translate(left = -dx, top = -dy) {
-                        drawLayer(backdropLayer)
-                    }
-                },
-        )
-    }
-    Box(
-        modifier = Modifier
-            .matchParentSize()
-            .background(tintColor)
-            .then(if (extraOverlay != null) Modifier.background(extraOverlay) else Modifier)
-            .border(width = borderWidth, brush = borderBrush, shape = CircleShape),
-    )
 }
 

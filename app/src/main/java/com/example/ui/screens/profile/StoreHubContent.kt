@@ -30,10 +30,12 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Stars
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -60,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.BannerGradientConfig
 import com.example.domain.model.BannerGradientStyle
+import com.example.domain.model.EconomyConfig
 import com.example.domain.model.PointsEconomySummary
 import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.StarterCosmeticsCatalog
@@ -76,28 +79,134 @@ import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalArcticTheme
 import kotlin.math.roundToInt
 
-enum class StoreSubTab(val label: String) {
-    CATALOG("Catálogo"),
-    INVENTORY("Mi Inventario"),
-}
-
 private enum class InventoryPreviewMode(val label: String) {
     PROFILE("Vista Perfil"),
     COMMENT("Vista Comentario"),
 }
 
-fun LazyListScope.storeHubItems(
+fun LazyListScope.storeCatalogHubItems(
     ownProfile: PublicUserProfile,
     catalog: List<StoreCosmeticItem>,
-    wallet: StoreWalletState,
     economy: PointsEconomySummary,
-    selectedSubTab: StoreSubTab,
-    onSelectSubTab: (StoreSubTab) -> Unit,
+    economyConfig: EconomyConfig = EconomyConfig(),
     selectedCategory: StoreCategory,
     onSelectCategory: (StoreCategory) -> Unit,
     isStoreBusy: Boolean,
     onPurchaseOrEquip: (StoreCosmeticItem) -> Unit,
+    onUnequipCategory: (StoreCategory) -> Unit = {},
+    isItemOwned: (StoreCosmeticItem) -> Boolean,
+    isItemEquipped: (StoreCosmeticItem) -> Boolean,
+) {
+    // 1. Points Wallet Summary
+    item(key = "store_wallet_banner") {
+        StoreWalletHeaderCard(
+            economy = economy,
+            economyConfig = economyConfig,
+            ownedCount = catalog.count { isItemOwned(it) },
+            totalCount = catalog.size,
+        )
+    }
+
+    item(key = "store_category_chips") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StoreCategory.entries.forEach { category ->
+                val active = selectedCategory == category
+                val presetTheme = LocalArcticTheme.current
+                Surface(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onSelectCategory(category) }
+                        .testTag("store_cat_${category.name.lowercase()}"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (active) presetTheme.primaryAccent else presetTheme.glassSurface,
+                    border = BorderStroke(1.dp, presetTheme.glassBorder),
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = category.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (active) presetTheme.onPrimaryAccent else KoriPalette.TextPrimary,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val visibleItems = catalog
+        .filter { it.active }
+        .filter { selectedCategory == StoreCategory.ALL || it.category == selectedCategory }
+        .sortedWith(
+            compareByDescending<StoreCosmeticItem> { it.featured }
+                .thenBy { it.pricePoints },
+        )
+
+    if (visibleItems.isEmpty()) {
+        item(key = "store_empty") {
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(20.dp),
+            ) {
+                Text(
+                    text = "No hay artículos activos en esta categoría todavía.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = KoriPalette.TextSecondary,
+                )
+            }
+        }
+    } else {
+        val itemRows = visibleItems.chunked(2)
+        items(
+            items = itemRows,
+            key = { pair -> "catalog_row_${pair.joinToString("_") { it.itemId }}" },
+        ) { pair ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                pair.forEach { item ->
+                    val owned = isItemOwned(item)
+                    val equipped = isItemEquipped(item)
+                    StoreCatalogGridCard(
+                        item = item,
+                        ownProfile = ownProfile,
+                        owned = owned,
+                        equipped = equipped,
+                        availablePoints = economy.availablePoints,
+                        busy = isStoreBusy,
+                        onAction = {
+                            if (equipped && !item.isFreeStarter) {
+                                onUnequipCategory(item.category)
+                            } else {
+                                onPurchaseOrEquip(item)
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (pair.size == 1) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+fun LazyListScope.inventoryHubItems(
+    ownProfile: PublicUserProfile,
+    catalog: List<StoreCosmeticItem>,
+    isStoreBusy: Boolean,
     onEquipOwned: (StoreCosmeticItem) -> Unit,
+    onUnequipCategory: (StoreCategory) -> Unit = {},
     onApplyAdjustments: (
         framePrimaryHex: String,
         frameSecondaryHex: String,
@@ -112,130 +221,26 @@ fun LazyListScope.storeHubItems(
     isItemOwned: (StoreCosmeticItem) -> Boolean,
     isItemEquipped: (StoreCosmeticItem) -> Boolean,
 ) {
-    // 1. Points Wallet Summary + Sub-Tab Switcher
-    item(key = "store_wallet_banner") {
-        StoreWalletHeaderCard(
-            economy = economy,
-            ownedCount = catalog.count { isItemOwned(it) },
-            totalCount = catalog.size,
-            selectedSubTab = selectedSubTab,
-            onSelectSubTab = onSelectSubTab,
+    item(key = "store_inventory_customizer") {
+        val ownedItems = catalog.filter { it.active && isItemOwned(it) }
+        InventoryLiveCustomizerSection(
+            ownProfile = ownProfile,
+            ownedItems = ownedItems,
+            isItemEquipped = isItemEquipped,
+            busy = isStoreBusy,
+            onEquipOwned = onEquipOwned,
+            onUnequipCategory = onUnequipCategory,
+            onApplyAdjustments = onApplyAdjustments,
         )
-    }
-
-    when (selectedSubTab) {
-        StoreSubTab.CATALOG -> {
-            item(key = "store_category_chips") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    StoreCategory.entries.forEach { category ->
-                        val active = selectedCategory == category
-                        val presetTheme = LocalArcticTheme.current
-                        Surface(
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onSelectCategory(category) }
-                                .testTag("store_cat_${category.name.lowercase()}"),
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (active) presetTheme.primaryAccent else presetTheme.glassSurface,
-                            border = BorderStroke(1.dp, presetTheme.glassBorder),
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = category.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (active) presetTheme.onPrimaryAccent else KoriPalette.TextPrimary,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            val visibleItems = catalog
-                .filter { it.active }
-                .filter { selectedCategory == StoreCategory.ALL || it.category == selectedCategory }
-                .sortedWith(
-                    compareByDescending<StoreCosmeticItem> { it.featured }
-                        .thenBy { it.pricePoints },
-                )
-
-            if (visibleItems.isEmpty()) {
-                item(key = "store_empty") {
-                    GlassCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(20.dp),
-                    ) {
-                        Text(
-                            text = "No hay artículos activos en esta categoría todavía.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = KoriPalette.TextSecondary,
-                        )
-                    }
-                }
-            } else {
-                val itemRows = visibleItems.chunked(2)
-                items(
-                    items = itemRows,
-                    key = { pair -> "catalog_row_${pair.joinToString("_") { it.itemId }}" },
-                ) { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        pair.forEach { item ->
-                            val owned = isItemOwned(item)
-                            val equipped = isItemEquipped(item)
-                            StoreCatalogGridCard(
-                                item = item,
-                                ownProfile = ownProfile,
-                                owned = owned,
-                                equipped = equipped,
-                                availablePoints = economy.availablePoints,
-                                busy = isStoreBusy,
-                                onAction = { onPurchaseOrEquip(item) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        if (pair.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-        }
-
-        StoreSubTab.INVENTORY -> {
-            item(key = "store_inventory_customizer") {
-                val ownedItems = catalog.filter { it.active && isItemOwned(it) }
-                InventoryLiveCustomizerSection(
-                    ownProfile = ownProfile,
-                    ownedItems = ownedItems,
-                    isItemEquipped = isItemEquipped,
-                    busy = isStoreBusy,
-                    onEquipOwned = onEquipOwned,
-                    onApplyAdjustments = onApplyAdjustments,
-                )
-            }
-        }
     }
 }
 
 @Composable
 private fun StoreWalletHeaderCard(
     economy: PointsEconomySummary,
+    economyConfig: EconomyConfig,
     ownedCount: Int,
     totalCount: Int,
-    selectedSubTab: StoreSubTab,
-    onSelectSubTab: (StoreSubTab) -> Unit,
 ) {
     val presetTheme = LocalArcticTheme.current
     GlassCard(
@@ -273,15 +278,33 @@ private fun StoreWalletHeaderCard(
                             color = KoriPalette.TextPrimary,
                         )
                     }
+                    val perEp = if (economy.dailyEarnedCap > 0) {
+                        (economy.dailyEarnedPoints.toFloat() / economy.dailyEarnedCap.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
                     Text(
                         text = if (economy.bonusPoints > 0) {
-                            "+${PointsEconomySummary.POINTS_PER_EPISODE}/ep • +${PointsEconomySummary.POINTS_PER_COMPLETED_TITLE}/serie • Bonus +${economy.bonusPoints} pts"
+                            "Hoy: ${economy.dailyEarnedPoints}/${economy.dailyEarnedCap} pts • Bonus +${economy.bonusPoints} pts"
                         } else {
-                            "+${PointsEconomySummary.POINTS_PER_EPISODE} por episodio • +${PointsEconomySummary.POINTS_PER_COMPLETED_TITLE} por serie completada"
+                            "Hoy: ${economy.dailyEarnedPoints}/${economy.dailyEarnedCap} pts • +${economyConfig.pointsPerEpisode}/ep • +${economyConfig.pointsPerCompletedTitle}/serie"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = KoriPalette.TextSecondary,
+                        modifier = Modifier.testTag("store_daily_cap_label"),
                     )
+                    if (economy.dailyEarnedCap > 0) {
+                        Spacer(Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            progress = { perEp },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape),
+                            color = if (perEp >= 1f) KoriPalette.BadgeAmber else presetTheme.primaryAccent,
+                            trackColor = presetTheme.glassSurfaceElevated,
+                        )
+                    }
                 }
 
                 Surface(
@@ -295,36 +318,6 @@ private fun StoreWalletHeaderCard(
                         color = presetTheme.primaryAccent,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     )
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(presetTheme.glassSurfaceElevated)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                StoreSubTab.entries.forEach { tab ->
-                    val active = selectedSubTab == tab
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (active) presetTheme.primaryAccent else presetTheme.glassSurface.copy(alpha = 0f))
-                            .clickable { onSelectSubTab(tab) }
-                            .testTag("store_subtab_${tab.name.lowercase()}"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) presetTheme.onPrimaryAccent else KoriPalette.TextSecondary,
-                        )
-                    }
                 }
             }
         }
@@ -473,12 +466,14 @@ private fun StoreCatalogGridCard(
             // Action CTA (48.dp touch target)
             when {
                 equipped -> {
+                    val canUnequip = !item.isFreeStarter
                     OutlinedButton(
                         onClick = onAction,
-                        enabled = false,
+                        enabled = canUnequip && !busy,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 48.dp),
+                            .heightIn(min = 48.dp)
+                            .testTag("unequip_store_item_${item.itemId}"),
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         border = BorderStroke(1.dp, KoriPalette.BadgeEmerald.copy(alpha = 0.7f)),
@@ -491,7 +486,7 @@ private fun StoreCatalogGridCard(
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            text = "Equipado",
+                            text = if (canUnequip) "Equipado • Quitar" else "Equipado",
                             color = KoriPalette.BadgeEmerald,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -588,6 +583,7 @@ private fun InventoryLiveCustomizerSection(
     isItemEquipped: (StoreCosmeticItem) -> Boolean,
     busy: Boolean,
     onEquipOwned: (StoreCosmeticItem) -> Unit,
+    onUnequipCategory: (StoreCategory) -> Unit,
     onApplyAdjustments: (
         framePrimaryHex: String,
         frameSecondaryHex: String,
@@ -861,11 +857,18 @@ private fun InventoryLiveCustomizerSection(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(filteredOwned, key = { "inv_${it.itemId}" }) { item ->
                             val equipped = isItemEquipped(item)
+                            val canUnequip = equipped && !item.isFreeStarter
                             Surface(
                                 modifier = Modifier
                                     .width(126.dp)
                                     .clip(RoundedCornerShape(16.dp))
-                                    .clickable { onEquipOwned(item) }
+                                    .clickable(enabled = !busy) {
+                                        if (canUnequip) {
+                                            onUnequipCategory(item.category)
+                                        } else if (!equipped) {
+                                            onEquipOwned(item)
+                                        }
+                                    }
                                     .testTag("inventory_equip_${item.itemId}"),
                                 shape = RoundedCornerShape(16.dp),
                                 color = if (equipped) presetTheme.activePillBg else presetTheme.glassSurfaceElevated,
@@ -911,10 +914,16 @@ private fun InventoryLiveCustomizerSection(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = if (equipped) "Equipado" else "Equipar",
+                                        text = when {
+                                            canUnequip -> "Equipado • Quitar"
+                                            equipped -> "Equipado"
+                                            else -> "Equipar"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = if (equipped) KoriPalette.BadgeEmerald else presetTheme.primaryAccent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -1491,4 +1500,97 @@ private fun LabeledSlider(
             ),
         )
     }
+}
+
+@Composable
+fun StorePurchaseConfirmationDialog(
+    item: StoreCosmeticItem,
+    availablePoints: Int,
+    busy: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val presetTheme = LocalArcticTheme.current
+    val remaining = (availablePoints - item.pricePoints).coerceAtLeast(0)
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        containerColor = presetTheme.glassSurfaceElevated,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Text(
+                text = "Confirmar desbloqueo",
+                style = MaterialTheme.typography.titleLarge,
+                color = KoriPalette.TextPrimary,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.testTag("confirm_purchase_dialog"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "${item.category.singularLabel}: ${item.title}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = presetTheme.primaryAccent,
+                )
+                if (item.description.isNotBlank()) {
+                    Text(
+                        text = item.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = KoriPalette.TextSecondary,
+                    )
+                }
+                HorizontalDivider(color = KoriPalette.DividerSubtle)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Costo", style = MaterialTheme.typography.labelMedium, color = KoriPalette.TextSecondary)
+                    Text("${item.pricePoints} pts", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = KoriPalette.BadgeAmber)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Saldo actual", style = MaterialTheme.typography.labelMedium, color = KoriPalette.TextSecondary)
+                    Text("$availablePoints pts", style = MaterialTheme.typography.labelMedium, color = KoriPalette.TextPrimary)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Saldo restante", style = MaterialTheme.typography.labelMedium, color = KoriPalette.TextSecondary)
+                    Text("$remaining pts", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = KoriPalette.BadgeEmerald)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                enabled = !busy,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("confirm_purchase_button"),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = presetTheme.primaryAccent,
+                    contentColor = presetTheme.onPrimaryAccent,
+                ),
+            ) {
+                Text("Desbloquear", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                enabled = !busy,
+                modifier = Modifier.heightIn(min = 48.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, presetTheme.glassBorder),
+            ) {
+                Text("Cancelar", color = KoriPalette.TextSecondary)
+            }
+        },
+    )
 }

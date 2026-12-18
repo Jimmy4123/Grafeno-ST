@@ -10,14 +10,17 @@ import com.example.domain.model.FrameOrnament
 import com.example.domain.model.FrameShape
 import com.example.domain.model.FrameStrokeStyle
 import com.example.domain.model.GenreStatEntry
+import com.example.domain.model.HandleValidator
 import com.example.domain.model.MediaSourceType
 import com.example.domain.model.ModularEffectConfig
 import com.example.domain.model.ModularFrameConfig
 import com.example.domain.model.PinnedFavoriteAnime
+import com.example.domain.model.PointClaimsState
 import com.example.domain.model.ProfileArtworkCatalog
 import com.example.domain.model.ProfileEffectType
 import com.example.domain.model.PublicLibraryItem
 import com.example.domain.model.PublicUserProfile
+import com.example.domain.model.PurchaseReceiptRecord
 import com.example.domain.model.StoreCategory
 import com.example.domain.model.StoreCosmeticItem
 import com.example.domain.model.StoreItemRarity
@@ -159,6 +162,9 @@ private fun genreStatFromMap(raw: Map<String, Any?>): GenreStatEntry? {
 data class PublicUserProfileDoc(
     val userId: String = "",
     val username: String = "Explorador",
+    val handle: String = "",
+    val handleLower: String = "",
+    val usernameLower: String = "",
     val bio: String = "",
     val currentStatus: String = "",
     val avatarType: String = MediaSourceType.PRESET.name,
@@ -179,6 +185,10 @@ data class PublicUserProfileDoc(
     val activeFrame: Map<String, Any?> = ModularFrameConfig().toFirestoreMap(),
     val activeEffect: Map<String, Any?> = ModularEffectConfig().toFirestoreMap(),
     val bannerGradient: Map<String, Any?> = BannerGradientConfig().toFirestoreMap(),
+    val equippedAvatarId: String = "",
+    val equippedBannerId: String = "",
+    val equippedFrameId: String = "",
+    val equippedEffectId: String = "",
     val savedCount: Long = 0L,
     val watchingCount: Long = 0L,
     val completedCount: Long = 0L,
@@ -187,37 +197,48 @@ data class PublicUserProfileDoc(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
-    fun toDomain(): PublicUserProfile = PublicUserProfile(
-        userId = userId,
-        username = username.ifBlank { "Explorador" },
-        bio = bio,
-        currentStatus = currentStatus,
-        avatarType = MediaSourceType.fromName(avatarType),
-        avatarValue = avatarValue.ifBlank { ProfileArtworkCatalog.DEFAULT_AVATAR_ID },
-        bannerType = MediaSourceType.fromName(bannerType),
-        bannerValue = bannerValue.ifBlank { ProfileArtworkCatalog.DEFAULT_BANNER_ID },
-        bannerAlignX = bannerAlignX.toFloat().coerceIn(-1f, 1f),
-        bannerAlignY = bannerAlignY.toFloat().coerceIn(-1f, 1f),
-        frameScale = frameScale.toFloat().coerceIn(0.85f, 1.15f),
-        showPublicLibrary = showPublicLibrary,
-        visibleStatuses = visibleStatuses.mapNotNull { raw ->
-            WatchStatus.entries.firstOrNull { it.name == raw }
-        }.distinct().ifEmpty { WatchStatus.entries },
-        badges = badges.filter { it.isNotBlank() && !it.equals("Otaku", ignoreCase = true) }.take(4),
-        pinnedFavorites = pinnedFavorites.mapNotNull(::pinnedFavoriteFromMap).take(5),
-        genreStats = genreStats.mapNotNull(::genreStatFromMap).take(6),
-        recentActivityTitle = recentActivityTitle,
-        recentActivityDetail = recentActivityDetail,
-        totalWatchMinutes = totalWatchMinutes.toInt().coerceAtLeast(0),
-        activeFrame = modularFrameFromMap(activeFrame),
-        activeEffect = modularEffectFromMap(activeEffect),
-        bannerGradient = bannerGradientFromMap(bannerGradient),
-        savedCount = savedCount.toInt().coerceAtLeast(0),
-        watchingCount = watchingCount.toInt().coerceAtLeast(0),
-        completedCount = completedCount.toInt().coerceAtLeast(0),
-        watchedEpisodesCount = watchedEpisodesCount.toInt().coerceAtLeast(0),
-        updatedAtMs = updatedAtMs,
-    )
+    fun toDomain(): PublicUserProfile {
+        val cleanHandle = HandleValidator.normalize(handleLower.ifBlank { handle })
+        val cleanName = username.ifBlank { "Explorador" }
+        return PublicUserProfile(
+            userId = userId,
+            username = cleanName,
+            handle = cleanHandle,
+            handleLower = cleanHandle,
+            usernameLower = usernameLower.ifBlank { cleanName.lowercase() },
+            bio = bio,
+            currentStatus = currentStatus,
+            avatarType = MediaSourceType.fromName(avatarType),
+            avatarValue = avatarValue.ifBlank { ProfileArtworkCatalog.DEFAULT_AVATAR_ID },
+            bannerType = MediaSourceType.fromName(bannerType),
+            bannerValue = bannerValue.ifBlank { ProfileArtworkCatalog.DEFAULT_BANNER_ID },
+            bannerAlignX = bannerAlignX.toFloat().coerceIn(-1f, 1f),
+            bannerAlignY = bannerAlignY.toFloat().coerceIn(-1f, 1f),
+            frameScale = frameScale.toFloat().coerceIn(0.85f, 1.15f),
+            showPublicLibrary = showPublicLibrary,
+            visibleStatuses = visibleStatuses.mapNotNull { raw ->
+                WatchStatus.entries.firstOrNull { it.name == raw }
+            }.distinct().ifEmpty { WatchStatus.entries },
+            badges = badges.filter { it.isNotBlank() && !it.equals("Otaku", ignoreCase = true) }.take(4),
+            pinnedFavorites = pinnedFavorites.mapNotNull(::pinnedFavoriteFromMap).take(5),
+            genreStats = genreStats.mapNotNull(::genreStatFromMap).take(6),
+            recentActivityTitle = recentActivityTitle,
+            recentActivityDetail = recentActivityDetail,
+            totalWatchMinutes = totalWatchMinutes.toInt().coerceAtLeast(0),
+            activeFrame = modularFrameFromMap(activeFrame),
+            activeEffect = modularEffectFromMap(activeEffect),
+            bannerGradient = bannerGradientFromMap(bannerGradient),
+            equippedAvatarId = equippedAvatarId,
+            equippedBannerId = equippedBannerId,
+            equippedFrameId = equippedFrameId,
+            equippedEffectId = equippedEffectId,
+            savedCount = savedCount.toInt().coerceAtLeast(0),
+            watchingCount = watchingCount.toInt().coerceAtLeast(0),
+            completedCount = completedCount.toInt().coerceAtLeast(0),
+            watchedEpisodesCount = watchedEpisodesCount.toInt().coerceAtLeast(0),
+            updatedAtMs = updatedAtMs,
+        )
+    }
 
     companion object {
         fun fromDomain(profile: PublicUserProfile, ownerUid: String): PublicUserProfileDoc {
@@ -225,9 +246,14 @@ data class PublicUserProfileDoc(
                 .filter { it.isNotEmpty() && !it.equals("Otaku", ignoreCase = true) }
                 .take(4)
             val safeStatuses = profile.visibleStatuses.distinct().map { it.name }.take(3)
+            val cleanName = profile.username.trim().ifBlank { "Explorador" }.take(40)
+            val cleanHandle = HandleValidator.normalize(profile.handleLower.ifBlank { profile.handle })
             return PublicUserProfileDoc(
                 userId = ownerUid,
-                username = profile.username.trim().ifBlank { "Explorador" }.take(40),
+                username = cleanName,
+                handle = cleanHandle,
+                handleLower = cleanHandle,
+                usernameLower = cleanName.lowercase(),
                 bio = profile.bio.trim().take(240),
                 currentStatus = profile.currentStatus.trim().take(100),
                 avatarType = profile.avatarType.name,
@@ -248,6 +274,10 @@ data class PublicUserProfileDoc(
                 activeFrame = profile.activeFrame.toFirestoreMap(),
                 activeEffect = profile.activeEffect.toFirestoreMap(),
                 bannerGradient = profile.bannerGradient.toFirestoreMap(),
+                equippedAvatarId = profile.equippedAvatarId.trim().take(120),
+                equippedBannerId = profile.equippedBannerId.trim().take(120),
+                equippedFrameId = profile.equippedFrameId.trim().take(120),
+                equippedEffectId = profile.equippedEffectId.trim().take(120),
                 savedCount = profile.savedCount.toLong().coerceIn(0L, 10_000L),
                 watchingCount = profile.watchingCount.toLong().coerceIn(0L, 10_000L),
                 completedCount = profile.completedCount.toLong().coerceIn(0L, 10_000L),
@@ -257,67 +287,89 @@ data class PublicUserProfileDoc(
         }
     }
 
-    fun toCreateMap(ownerUid: String): Map<String, Any> = mapOf(
-        "userId" to ownerUid,
-        "username" to username.ifBlank { "Explorador" }.take(40),
-        "bio" to bio.take(240),
-        "currentStatus" to currentStatus.take(100),
-        "avatarType" to MediaSourceType.fromName(avatarType).name,
-        "avatarValue" to avatarValue.take(200_000),
-        "bannerType" to MediaSourceType.fromName(bannerType).name,
-        "bannerValue" to bannerValue.take(250_000),
-        "bannerAlignX" to bannerAlignX.coerceIn(-1.0, 1.0),
-        "bannerAlignY" to bannerAlignY.coerceIn(-1.0, 1.0),
-        "frameScale" to frameScale.coerceIn(0.85, 1.15),
-        "showPublicLibrary" to showPublicLibrary,
-        "visibleStatuses" to visibleStatuses.take(3),
-        "badges" to badges.take(4),
-        "pinnedFavorites" to pinnedFavorites.take(5),
-        "genreStats" to genreStats.take(6),
-        "recentActivityTitle" to recentActivityTitle.take(240),
-        "recentActivityDetail" to recentActivityDetail.take(160),
-        "totalWatchMinutes" to totalWatchMinutes.coerceIn(0L, 10_000_000L),
-        "activeFrame" to modularFrameFromMap(activeFrame).toFirestoreMap(),
-        "activeEffect" to modularEffectFromMap(activeEffect).toFirestoreMap(),
-        "bannerGradient" to bannerGradientFromMap(bannerGradient).toFirestoreMap(),
-        "savedCount" to savedCount.coerceIn(0L, 10_000L),
-        "watchingCount" to watchingCount.coerceIn(0L, 10_000L),
-        "completedCount" to completedCount.coerceIn(0L, 10_000L),
-        "watchedEpisodesCount" to watchedEpisodesCount.coerceIn(0L, 100_000L),
-        "updatedAtMs" to updatedAtMs.coerceAtLeast(0L),
-        "createdAt" to FieldValue.serverTimestamp(),
-        "updatedAt" to FieldValue.serverTimestamp(),
-    )
+    fun toCreateMap(ownerUid: String): Map<String, Any> {
+        val cleanName = username.ifBlank { "Explorador" }.take(40)
+        val cleanHandle = HandleValidator.normalize(handleLower.ifBlank { handle })
+        return mapOf(
+            "userId" to ownerUid,
+            "username" to cleanName,
+            "handle" to cleanHandle,
+            "handleLower" to cleanHandle,
+            "usernameLower" to cleanName.lowercase(),
+            "bio" to bio.take(240),
+            "currentStatus" to currentStatus.take(100),
+            "avatarType" to MediaSourceType.fromName(avatarType).name,
+            "avatarValue" to avatarValue.take(200_000),
+            "bannerType" to MediaSourceType.fromName(bannerType).name,
+            "bannerValue" to bannerValue.take(250_000),
+            "bannerAlignX" to bannerAlignX.coerceIn(-1.0, 1.0),
+            "bannerAlignY" to bannerAlignY.coerceIn(-1.0, 1.0),
+            "frameScale" to frameScale.coerceIn(0.85, 1.15),
+            "showPublicLibrary" to showPublicLibrary,
+            "visibleStatuses" to visibleStatuses.take(3),
+            "badges" to badges.take(4),
+            "pinnedFavorites" to pinnedFavorites.take(5),
+            "genreStats" to genreStats.take(6),
+            "recentActivityTitle" to recentActivityTitle.take(240),
+            "recentActivityDetail" to recentActivityDetail.take(160),
+            "totalWatchMinutes" to totalWatchMinutes.coerceIn(0L, 10_000_000L),
+            "activeFrame" to modularFrameFromMap(activeFrame).toFirestoreMap(),
+            "activeEffect" to modularEffectFromMap(activeEffect).toFirestoreMap(),
+            "bannerGradient" to bannerGradientFromMap(bannerGradient).toFirestoreMap(),
+            "equippedAvatarId" to equippedAvatarId.take(120),
+            "equippedBannerId" to equippedBannerId.take(120),
+            "equippedFrameId" to equippedFrameId.take(120),
+            "equippedEffectId" to equippedEffectId.take(120),
+            "savedCount" to savedCount.coerceIn(0L, 10_000L),
+            "watchingCount" to watchingCount.coerceIn(0L, 10_000L),
+            "completedCount" to completedCount.coerceIn(0L, 10_000L),
+            "watchedEpisodesCount" to watchedEpisodesCount.coerceIn(0L, 100_000L),
+            "updatedAtMs" to updatedAtMs.coerceAtLeast(0L),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+    }
 
-    fun toUpdateMap(): Map<String, Any> = mapOf(
-        "username" to username.ifBlank { "Explorador" }.take(40),
-        "bio" to bio.take(240),
-        "currentStatus" to currentStatus.take(100),
-        "avatarType" to MediaSourceType.fromName(avatarType).name,
-        "avatarValue" to avatarValue.take(200_000),
-        "bannerType" to MediaSourceType.fromName(bannerType).name,
-        "bannerValue" to bannerValue.take(250_000),
-        "bannerAlignX" to bannerAlignX.coerceIn(-1.0, 1.0),
-        "bannerAlignY" to bannerAlignY.coerceIn(-1.0, 1.0),
-        "frameScale" to frameScale.coerceIn(0.85, 1.15),
-        "showPublicLibrary" to showPublicLibrary,
-        "visibleStatuses" to visibleStatuses.take(3),
-        "badges" to badges.take(4),
-        "pinnedFavorites" to pinnedFavorites.take(5),
-        "genreStats" to genreStats.take(6),
-        "recentActivityTitle" to recentActivityTitle.take(240),
-        "recentActivityDetail" to recentActivityDetail.take(160),
-        "totalWatchMinutes" to totalWatchMinutes.coerceIn(0L, 10_000_000L),
-        "activeFrame" to modularFrameFromMap(activeFrame).toFirestoreMap(),
-        "activeEffect" to modularEffectFromMap(activeEffect).toFirestoreMap(),
-        "bannerGradient" to bannerGradientFromMap(bannerGradient).toFirestoreMap(),
-        "savedCount" to savedCount.coerceIn(0L, 10_000L),
-        "watchingCount" to watchingCount.coerceIn(0L, 10_000L),
-        "completedCount" to completedCount.coerceIn(0L, 10_000L),
-        "watchedEpisodesCount" to watchedEpisodesCount.coerceIn(0L, 100_000L),
-        "updatedAtMs" to updatedAtMs.coerceAtLeast(0L),
-        "updatedAt" to FieldValue.serverTimestamp(),
-    )
+    fun toUpdateMap(): Map<String, Any> {
+        val cleanName = username.ifBlank { "Explorador" }.take(40)
+        val cleanHandle = HandleValidator.normalize(handleLower.ifBlank { handle })
+        return mapOf(
+            "username" to cleanName,
+            "handle" to cleanHandle,
+            "handleLower" to cleanHandle,
+            "usernameLower" to cleanName.lowercase(),
+            "bio" to bio.take(240),
+            "currentStatus" to currentStatus.take(100),
+            "avatarType" to MediaSourceType.fromName(avatarType).name,
+            "avatarValue" to avatarValue.take(200_000),
+            "bannerType" to MediaSourceType.fromName(bannerType).name,
+            "bannerValue" to bannerValue.take(250_000),
+            "bannerAlignX" to bannerAlignX.coerceIn(-1.0, 1.0),
+            "bannerAlignY" to bannerAlignY.coerceIn(-1.0, 1.0),
+            "frameScale" to frameScale.coerceIn(0.85, 1.15),
+            "showPublicLibrary" to showPublicLibrary,
+            "visibleStatuses" to visibleStatuses.take(3),
+            "badges" to badges.take(4),
+            "pinnedFavorites" to pinnedFavorites.take(5),
+            "genreStats" to genreStats.take(6),
+            "recentActivityTitle" to recentActivityTitle.take(240),
+            "recentActivityDetail" to recentActivityDetail.take(160),
+            "totalWatchMinutes" to totalWatchMinutes.coerceIn(0L, 10_000_000L),
+            "activeFrame" to modularFrameFromMap(activeFrame).toFirestoreMap(),
+            "activeEffect" to modularEffectFromMap(activeEffect).toFirestoreMap(),
+            "bannerGradient" to bannerGradientFromMap(bannerGradient).toFirestoreMap(),
+            "equippedAvatarId" to equippedAvatarId.take(120),
+            "equippedBannerId" to equippedBannerId.take(120),
+            "equippedFrameId" to equippedFrameId.take(120),
+            "equippedEffectId" to equippedEffectId.take(120),
+            "savedCount" to savedCount.coerceIn(0L, 10_000L),
+            "watchingCount" to watchingCount.coerceIn(0L, 10_000L),
+            "completedCount" to completedCount.coerceIn(0L, 10_000L),
+            "watchedEpisodesCount" to watchedEpisodesCount.coerceIn(0L, 100_000L),
+            "updatedAtMs" to updatedAtMs.coerceAtLeast(0L),
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+    }
 }
 
 @Keep
@@ -569,6 +621,129 @@ data class StoreWalletDoc(
         "ownedItemIds" to ownedItemIds.distinct().take(300),
         "spentPoints" to spentPoints.coerceIn(0L, 10_000_000L),
         "updatedAtMs" to updatedAtMs.coerceAtLeast(System.currentTimeMillis()),
+        "updatedAt" to FieldValue.serverTimestamp(),
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class UsernameReservationDoc(
+    val handle: String = "",
+    val handleLower: String = "",
+    val userId: String = "",
+    val updatedAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    fun toCreateMap(ownerUid: String, normalizedHandle: String): Map<String, Any> = mapOf(
+        "handle" to normalizedHandle,
+        "handleLower" to normalizedHandle,
+        "userId" to ownerUid,
+        "updatedAtMs" to System.currentTimeMillis(),
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp(),
+    )
+
+    fun toUpdateMap(ownerUid: String, normalizedHandle: String): Map<String, Any> = mapOf(
+        "handle" to normalizedHandle,
+        "handleLower" to normalizedHandle,
+        "userId" to ownerUid,
+        "updatedAtMs" to System.currentTimeMillis(),
+        "updatedAt" to FieldValue.serverTimestamp(),
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class PointClaimsDoc(
+    val userId: String = "",
+    val claimedEpisodeKeys: List<String> = emptyList(),
+    val claimedCompletedSlugs: List<String> = emptyList(),
+    val claimedSavedSlugs: List<String> = emptyList(),
+    val dailyDateKey: String = "",
+    val dailyEarnedPoints: Long = 0L,
+    val lifetimeEarnedPoints: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    fun toDomain(): PointClaimsState = PointClaimsState(
+        claimedEpisodeKeys = claimedEpisodeKeys.filter { it.isNotBlank() }.toSet(),
+        claimedCompletedSlugs = claimedCompletedSlugs.filter { it.isNotBlank() }.toSet(),
+        claimedSavedSlugs = claimedSavedSlugs.filter { it.isNotBlank() }.toSet(),
+        dailyDateKey = dailyDateKey,
+        dailyEarnedPoints = dailyEarnedPoints.toInt().coerceAtLeast(0),
+        lifetimeEarnedPoints = lifetimeEarnedPoints.toInt().coerceAtLeast(0),
+        updatedAtMs = updatedAtMs,
+    )
+
+    fun toCreateMap(ownerUid: String): Map<String, Any> = mapOf(
+        "userId" to ownerUid,
+        "claimedEpisodeKeys" to claimedEpisodeKeys.distinct().take(5000),
+        "claimedCompletedSlugs" to claimedCompletedSlugs.distinct().take(2000),
+        "claimedSavedSlugs" to claimedSavedSlugs.distinct().take(2000),
+        "dailyDateKey" to dailyDateKey.take(16),
+        "dailyEarnedPoints" to dailyEarnedPoints.coerceIn(0L, 100_000L),
+        "lifetimeEarnedPoints" to lifetimeEarnedPoints.coerceIn(0L, 10_000_000L),
+        "updatedAtMs" to updatedAtMs.coerceAtLeast(System.currentTimeMillis()),
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp(),
+    )
+
+    fun toUpdateMap(): Map<String, Any> = mapOf(
+        "claimedEpisodeKeys" to claimedEpisodeKeys.distinct().take(5000),
+        "claimedCompletedSlugs" to claimedCompletedSlugs.distinct().take(2000),
+        "claimedSavedSlugs" to claimedSavedSlugs.distinct().take(2000),
+        "dailyDateKey" to dailyDateKey.take(16),
+        "dailyEarnedPoints" to dailyEarnedPoints.coerceIn(0L, 100_000L),
+        "lifetimeEarnedPoints" to lifetimeEarnedPoints.coerceIn(0L, 10_000_000L),
+        "updatedAtMs" to updatedAtMs.coerceAtLeast(System.currentTimeMillis()),
+        "updatedAt" to FieldValue.serverTimestamp(),
+    )
+
+    companion object {
+        fun fromDomain(state: PointClaimsState, ownerUid: String): PointClaimsDoc = PointClaimsDoc(
+            userId = ownerUid,
+            claimedEpisodeKeys = state.claimedEpisodeKeys.distinct().take(5000),
+            claimedCompletedSlugs = state.claimedCompletedSlugs.distinct().take(2000),
+            claimedSavedSlugs = state.claimedSavedSlugs.distinct().take(2000),
+            dailyDateKey = state.dailyDateKey.take(16),
+            dailyEarnedPoints = state.dailyEarnedPoints.toLong().coerceAtLeast(0L),
+            lifetimeEarnedPoints = state.lifetimeEarnedPoints.toLong().coerceAtLeast(0L),
+            updatedAtMs = state.updatedAtMs.coerceAtLeast(System.currentTimeMillis()),
+        )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class PurchaseReceiptDoc(
+    val receiptId: String = "",
+    val userId: String = "",
+    val itemId: String = "",
+    val itemTitle: String = "",
+    val pricePoints: Long = 0L,
+    val createdAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    fun toDomain(): PurchaseReceiptRecord = PurchaseReceiptRecord(
+        receiptId = receiptId,
+        userId = userId,
+        itemId = itemId,
+        itemTitle = itemTitle,
+        pricePoints = pricePoints.toInt().coerceAtLeast(0),
+        createdAtMs = createdAtMs,
+    )
+
+    fun toCreateMap(ownerUid: String): Map<String, Any> = mapOf(
+        "receiptId" to sanitizeFirestoreDocId(receiptId),
+        "userId" to ownerUid,
+        "itemId" to itemId.take(120),
+        "itemTitle" to itemTitle.take(60),
+        "pricePoints" to pricePoints.coerceIn(0L, 100_000L),
+        "createdAtMs" to createdAtMs.coerceAtLeast(System.currentTimeMillis()),
+        "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp(),
     )
 }

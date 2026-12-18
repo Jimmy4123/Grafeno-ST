@@ -195,9 +195,72 @@ data class BannerGradientPreset(
     val config: BannerGradientConfig,
 )
 
+object HandleValidator {
+    val HANDLE_REGEX = Regex("^[a-z0-9_]{3,24}$")
+
+    val RESERVED_HANDLES: Set<String> = setOf(
+        "admin", "superadmin", "soporte", "support", "moderador", "mod",
+        "staff", "system", "sistema", "grafeno", "grafenost", "guest",
+        "invitado", "explorador", "official", "oficial", "root", "null", "undefined",
+    )
+
+    fun normalize(raw: String): String {
+        val cleaned = raw.trim()
+            .removePrefix("@")
+            .lowercase()
+            .replace(Regex("[\\s.-]+"), "_")
+            .replace(Regex("[^a-z0-9_]"), "")
+            .replace(Regex("_+"), "_")
+            .trim('_')
+        return cleaned.take(24)
+    }
+
+    fun validateFormat(raw: String): String? {
+        val normalized = normalize(raw)
+        return when {
+            normalized.length < 3 -> "El @usuario debe tener al menos 3 caracteres (letras, números o _)."
+            !HANDLE_REGEX.matches(normalized) -> "Solo se permiten minúsculas, números y guion bajo (_)."
+            normalized in RESERVED_HANDLES -> "Ese @usuario está reservado por el sistema."
+            else -> null
+        }
+    }
+
+    fun generateFallbackBase(displayName: String?, uid: String?): String {
+        val fromName = normalize(displayName.orEmpty())
+        if (fromName.length >= 3 && fromName !in RESERVED_HANDLES) {
+            return fromName
+        }
+        val uidPart = normalize(uid.orEmpty()).take(6).ifBlank { "101" }
+        val candidate = normalize("usuario_$uidPart")
+        return if (candidate.length >= 3 && candidate !in RESERVED_HANDLES) candidate else "usuario_01"
+    }
+
+    fun buildCandidates(baseHandle: String, seedSuffix: String): List<String> {
+        val base = normalize(baseHandle).let {
+            if (it.length >= 3 && it !in RESERVED_HANDLES) it else "usuario"
+        }
+        val uidToken = normalize(seedSuffix).take(4).ifBlank { "77" }
+        val rawPool = listOf(
+            "${base.take(19)}_$uidToken",
+            "${base.take(20)}_ok",
+            "${base.take(21)}_2",
+            "${base.take(20)}_st",
+            "${base.take(19)}_99",
+            "${base.take(19)}_${uidToken.reversed()}",
+        )
+        return rawPool
+            .map { normalize(it) }
+            .filter { validateFormat(it) == null && it != base }
+            .distinct()
+    }
+}
+
 data class PublicUserProfile(
     val userId: String = "",
     val username: String = "Explorador",
+    val handle: String = "",
+    val handleLower: String = "",
+    val usernameLower: String = "",
     val bio: String = "",
     val currentStatus: String = "",
     val avatarType: MediaSourceType = MediaSourceType.PRESET,
@@ -213,6 +276,10 @@ data class PublicUserProfile(
     val activeFrame: ModularFrameConfig = ModularFrameConfig(),
     val activeEffect: ModularEffectConfig = ModularEffectConfig(),
     val bannerGradient: BannerGradientConfig = BannerGradientConfig(),
+    val equippedAvatarId: String = "",
+    val equippedBannerId: String = "",
+    val equippedFrameId: String = "",
+    val equippedEffectId: String = "",
     val pinnedFavorites: List<PinnedFavoriteAnime> = emptyList(),
     val genreStats: List<GenreStatEntry> = emptyList(),
     val recentActivityTitle: String = "",
@@ -223,7 +290,13 @@ data class PublicUserProfile(
     val completedCount: Int = 0,
     val watchedEpisodesCount: Int = 0,
     val updatedAtMs: Long = 0L,
-)
+) {
+    val formattedHandle: String
+        get() {
+            val normalized = HandleValidator.normalize(handleLower.ifBlank { handle })
+            return if (normalized.isNotBlank()) "@$normalized" else ""
+        }
+}
 
 data class PublicLibraryItem(
     val userId: String = "",
@@ -277,16 +350,64 @@ data class StoreWalletState(
     val updatedAtMs: Long = 0L,
 )
 
+data class EconomyConfig(
+    val docId: String = DOC_ID,
+    val welcomeBonus: Int = PointsEconomySummary.WELCOME_BONUS,
+    val pointsPerEpisode: Int = PointsEconomySummary.POINTS_PER_EPISODE,
+    val pointsPerCompletedTitle: Int = PointsEconomySummary.POINTS_PER_COMPLETED_TITLE,
+    val pointsPerSavedTitle: Int = PointsEconomySummary.POINTS_PER_SAVED_TITLE,
+    val dailyEarnedCap: Int = DEFAULT_DAILY_CAP,
+    val updatedBy: String = "",
+    val updatedAtMs: Long = 0L,
+) {
+    companion object {
+        const val DOC_ID = "economy"
+        const val DEFAULT_DAILY_CAP = 180
+    }
+}
+
+data class PointClaimsState(
+    val claimedEpisodeKeys: Set<String> = emptySet(),
+    val claimedCompletedSlugs: Set<String> = emptySet(),
+    val claimedSavedSlugs: Set<String> = emptySet(),
+    val dailyDateKey: String = "",
+    val dailyEarnedPoints: Int = 0,
+    val lifetimeEarnedPoints: Int = 0,
+    val updatedAtMs: Long = 0L,
+) {
+    companion object {
+        const val DOC_ID = "state"
+    }
+}
+
+data class PurchaseReceiptRecord(
+    val receiptId: String = "",
+    val userId: String = "",
+    val itemId: String = "",
+    val itemTitle: String = "",
+    val pricePoints: Int = 0,
+    val createdAtMs: Long = 0L,
+)
+
 data class PointsEconomySummary(
     val welcomeBonus: Int = WELCOME_BONUS,
     val earnedFromEpisodes: Int = 0,
     val earnedFromCompleted: Int = 0,
     val earnedFromSaved: Int = 0,
+    val lifetimeActivityEarned: Int = 0,
+    val dailyEarnedPoints: Int = 0,
+    val dailyEarnedCap: Int = EconomyConfig.DEFAULT_DAILY_CAP,
     val bonusPoints: Int = 0,
     val spentPoints: Int = 0,
 ) {
-    val totalEarned: Int get() = welcomeBonus + earnedFromEpisodes + earnedFromCompleted + earnedFromSaved + bonusPoints
+    val totalEarned: Int
+        get() = welcomeBonus + maxOf(
+            lifetimeActivityEarned,
+            earnedFromEpisodes + earnedFromCompleted + earnedFromSaved,
+        ) + bonusPoints
+
     val availablePoints: Int get() = (totalEarned - spentPoints).coerceAtLeast(0)
+    val dailyRemainingPoints: Int get() = (dailyEarnedCap - dailyEarnedPoints).coerceAtLeast(0)
 
     companion object {
         const val WELCOME_BONUS = 150
@@ -294,20 +415,59 @@ data class PointsEconomySummary(
         const val POINTS_PER_COMPLETED_TITLE = 60
         const val POINTS_PER_SAVED_TITLE = 10
 
+        fun fromClaimsAndEconomy(
+            claims: PointClaimsState,
+            economy: EconomyConfig,
+            bonusPoints: Int = 0,
+            spentPoints: Int = 0,
+            todayDateKey: String = "",
+        ): PointsEconomySummary {
+            val epPts = claims.claimedEpisodeKeys.size * economy.pointsPerEpisode.coerceAtLeast(0)
+            val compPts = claims.claimedCompletedSlugs.size * economy.pointsPerCompletedTitle.coerceAtLeast(0)
+            val savedPts = claims.claimedSavedSlugs.size * economy.pointsPerSavedTitle.coerceAtLeast(0)
+            val rawActivity = if (claims.lifetimeEarnedPoints > 0 || claims.updatedAtMs > 0L) {
+                claims.lifetimeEarnedPoints
+            } else {
+                epPts + compPts + savedPts
+            }
+            val effectiveDaily = if (todayDateKey.isBlank() || claims.dailyDateKey == todayDateKey) {
+                claims.dailyEarnedPoints.coerceAtLeast(0)
+            } else {
+                0
+            }
+            return PointsEconomySummary(
+                welcomeBonus = economy.welcomeBonus.coerceAtLeast(0),
+                earnedFromEpisodes = epPts,
+                earnedFromCompleted = compPts,
+                earnedFromSaved = savedPts,
+                lifetimeActivityEarned = rawActivity.coerceAtLeast(0),
+                dailyEarnedPoints = effectiveDaily,
+                dailyEarnedCap = economy.dailyEarnedCap.coerceAtLeast(0),
+                bonusPoints = bonusPoints.coerceAtLeast(0),
+                spentPoints = spentPoints.coerceAtLeast(0),
+            )
+        }
+
         fun fromProfileStats(
             watchedEpisodesCount: Int,
             completedCount: Int,
             savedCount: Int,
             bonusPoints: Int = 0,
             spentPoints: Int,
-        ): PointsEconomySummary = PointsEconomySummary(
-            welcomeBonus = WELCOME_BONUS,
-            earnedFromEpisodes = watchedEpisodesCount.coerceAtLeast(0) * POINTS_PER_EPISODE,
-            earnedFromCompleted = completedCount.coerceAtLeast(0) * POINTS_PER_COMPLETED_TITLE,
-            earnedFromSaved = savedCount.coerceAtLeast(0) * POINTS_PER_SAVED_TITLE,
-            bonusPoints = bonusPoints.coerceAtLeast(0),
-            spentPoints = spentPoints.coerceAtLeast(0),
-        )
+        ): PointsEconomySummary {
+            val ep = watchedEpisodesCount.coerceAtLeast(0) * POINTS_PER_EPISODE
+            val comp = completedCount.coerceAtLeast(0) * POINTS_PER_COMPLETED_TITLE
+            val saved = savedCount.coerceAtLeast(0) * POINTS_PER_SAVED_TITLE
+            return PointsEconomySummary(
+                welcomeBonus = WELCOME_BONUS,
+                earnedFromEpisodes = ep,
+                earnedFromCompleted = comp,
+                earnedFromSaved = saved,
+                lifetimeActivityEarned = ep + comp + saved,
+                bonusPoints = bonusPoints.coerceAtLeast(0),
+                spentPoints = spentPoints.coerceAtLeast(0),
+            )
+        }
     }
 }
 

@@ -29,12 +29,22 @@ import com.example.domain.model.UserBanRecord
 import com.example.ui.theme.ArcticBackdrop
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.KoriPalette
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun BannedAccountScreen(
     banRecord: UserBanRecord,
     onSignOut: () -> Unit,
 ) {
+    val expiryLabel = if (banRecord.expiresAtMs > 0L) {
+        val formatter = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+        "Suspensión vigente hasta ${formatter.format(Date(banRecord.expiresAtMs))}"
+    } else {
+        "Suspensión permanente"
+    }
+
     ArcticBackdrop {
         Box(
             modifier = Modifier
@@ -75,6 +85,13 @@ fun BannedAccountScreen(
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = KoriPalette.TextSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = expiryLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = KoriPalette.ErrorRed,
                         textAlign = TextAlign.Center,
                     )
                     Button(

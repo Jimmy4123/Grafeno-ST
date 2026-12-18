@@ -49,6 +49,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,11 +65,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
 import com.example.core.network.UrlSecurity
 import com.example.data.local.SavedAnimeEntity
+import com.example.domain.model.HandleValidator
 import com.example.domain.model.PinnedFavoriteAnime
 import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.StarterCosmeticsCatalog
@@ -90,8 +93,12 @@ fun ProfileEditSheet(
 ) {
     val presetTheme = LocalArcticTheme.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val handleCheckState by viewModel.handleCheckState.collectAsStateWithLifecycle()
 
     var username by remember(profile.userId) { mutableStateOf(profile.username) }
+    var handle by remember(profile.userId) {
+        mutableStateOf(profile.handleLower.ifBlank { profile.handle })
+    }
     var bio by remember(profile.userId) { mutableStateOf(profile.bio) }
     var currentStatus by remember(profile.userId) { mutableStateOf(profile.currentStatus) }
     var showPublicLibrary by remember(profile.userId) { mutableStateOf(profile.showPublicLibrary) }
@@ -105,6 +112,10 @@ fun ProfileEditSheet(
     }
     val pinnedFavorites = remember(profile.userId) {
         mutableStateListOf<PinnedFavoriteAnime>().apply { addAll(profile.pinnedFavorites.take(5)) }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { viewModel.resetHandleCheckState() }
     }
 
     ModalBottomSheet(
@@ -194,6 +205,16 @@ fun ProfileEditSheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        val normalizedPreviewHandle = HandleValidator.normalize(handle)
+                        if (normalizedPreviewHandle.isNotBlank()) {
+                            Text(
+                                text = "@$normalizedPreviewHandle",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = presetTheme.primaryAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         if (currentStatus.isNotBlank()) {
                             Text(
                                 text = currentStatus,
@@ -216,7 +237,7 @@ fun ProfileEditSheet(
                 }
             }
 
-            // Identity & Bio
+            // Identity & Unique @handle
             OutlinedTextField(
                 value = username,
                 onValueChange = { if (it.length <= 32) username = it },
@@ -233,6 +254,98 @@ fun ProfileEditSheet(
                     unfocusedTextColor = KoriPalette.TextPrimary,
                 ),
             )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = handle,
+                    onValueChange = { raw ->
+                        val cleaned = raw.removePrefix("@").take(20)
+                        handle = cleaned
+                        viewModel.checkHandleAvailability(cleaned)
+                    },
+                    label = { Text(stringResource(R.string.profile_field_handle)) },
+                    prefix = {
+                        Text(
+                            text = "@",
+                            color = presetTheme.primaryAccent,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    },
+                    placeholder = { Text("ej. akira_07") },
+                    singleLine = true,
+                    supportingText = {
+                        when (val st = handleCheckState) {
+                            HandleCheckState.Idle -> Text(
+                                text = "Único para encontrarte en Comunidad (3-20 caracteres: a-z, 0-9, _).",
+                                color = KoriPalette.TextMuted,
+                            )
+                            HandleCheckState.Checking -> Text(
+                                text = "Comprobando disponibilidad…",
+                                color = presetTheme.primaryAccent,
+                            )
+                            is HandleCheckState.Available -> Text(
+                                text = "@${st.handle} está disponible.",
+                                color = KoriPalette.BadgeEmerald,
+                            )
+                            is HandleCheckState.Taken -> Text(
+                                text = "@${st.handle} ya está ocupado. Elige otro o usa una sugerencia.",
+                                color = KoriPalette.ErrorRed,
+                            )
+                            is HandleCheckState.Invalid -> Text(
+                                text = st.message,
+                                color = KoriPalette.ErrorRed,
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_profile_handle_input"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = presetTheme.primaryAccent,
+                        unfocusedBorderColor = presetTheme.glassBorder,
+                        focusedTextColor = KoriPalette.TextPrimary,
+                        unfocusedTextColor = KoriPalette.TextPrimary,
+                    ),
+                )
+
+                val takenState = handleCheckState as? HandleCheckState.Taken
+                if (takenState != null && takenState.suggestions.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        takenState.suggestions.forEach { sug ->
+                            Surface(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        handle = sug
+                                        viewModel.checkHandleAvailability(sug)
+                                    },
+                                shape = RoundedCornerShape(12.dp),
+                                color = presetTheme.activePillBg,
+                                border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.5f)),
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "@$sug",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = presetTheme.primaryAccent,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             OutlinedTextField(
                 value = bio,
@@ -557,16 +670,17 @@ fun ProfileEditSheet(
                 onClick = {
                     viewModel.saveProfileEdit(
                         username = username,
+                        handle = handle,
                         bio = bio,
                         currentStatus = currentStatus,
                         pinnedFavorites = pinnedFavorites.toList(),
                         showPublicLibrary = showPublicLibrary,
                         visibleStatuses = selectedStatuses.toList(),
                         badges = selectedBadges.toList(),
-                        onComplete = onDismiss,
+                        onSuccess = onDismiss,
                     )
                 },
-                enabled = !isSaving,
+                enabled = !isSaving && handleCheckState !is HandleCheckState.Checking,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 52.dp)

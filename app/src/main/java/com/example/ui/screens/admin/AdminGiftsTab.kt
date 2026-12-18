@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Stars
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -33,6 +34,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,8 +67,8 @@ fun LazyListScope.adminGiftsTabItems(
     catalogItems: List<StoreCosmeticItem>,
     grantsByUser: Map<String, UserAdminGrant>,
     busy: Boolean,
-    onGiftUser: (targetUid: String, addPoints: Int, resetPoints: Boolean, itemIds: Set<String>, note: String) -> Unit,
-    onGiftAllUsers: (addPoints: Int, itemIds: Set<String>, note: String) -> Unit,
+    onGiftUser: (targetUid: String, pointsDelta: Int, resetPoints: Boolean, itemIds: Set<String>, note: String) -> Unit,
+    onGiftAllUsers: (pointsDelta: Int, itemIds: Set<String>, note: String) -> Unit,
 ) {
     item(key = "admin_gift_composer") {
         AdminGiftComposerCard(
@@ -103,7 +105,36 @@ fun LazyListScope.adminGiftsTabItems(
         }
     } else {
         items(nonEmptyGrants, key = { "admin_grant_${it.userId}" }) { grant ->
-            val matchedName = users.firstOrNull { it.userId == grant.userId }?.username
+            val matchedProfile = users.firstOrNull { it.userId == grant.userId }
+            val matchedLabel = when {
+                matchedProfile == null -> "UID: ${grant.userId.take(14)}…"
+                matchedProfile.formattedHandle.isNotBlank() -> "${matchedProfile.username} (${matchedProfile.formattedHandle})"
+                else -> matchedProfile.username
+            }
+            var confirmReset by remember(grant.userId) { mutableStateOf(false) }
+
+            if (confirmReset) {
+                AlertDialog(
+                    onDismissRequest = { confirmReset = false },
+                    title = { Text("Reiniciar puntos bonus") },
+                    text = { Text("¿Dejar en 0 pts el saldo bonus de $matchedLabel?") },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                confirmReset = false
+                                onGiftUser(grant.userId, 0, true, emptySet(), "Bonus reiniciado")
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = KoriPalette.ErrorRed),
+                        ) {
+                            Text("Reiniciar", color = KoriPalette.TextPrimary)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { confirmReset = false }) { Text("Cancelar") }
+                    },
+                )
+            }
+
             GlassCard(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -116,10 +147,12 @@ fun LazyListScope.adminGiftsTabItems(
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = matchedName ?: "UID: ${grant.userId.take(14)}…",
+                            text = matchedLabel,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = KoriPalette.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = "${grant.bonusPoints} pts bonus • ${grant.giftedItemIds.size} cosméticos regalados",
@@ -137,7 +170,7 @@ fun LazyListScope.adminGiftsTabItems(
                         }
                     }
                     OutlinedButton(
-                        onClick = { onGiftUser(grant.userId, 0, true, emptySet(), "Bonus reiniciado") },
+                        onClick = { confirmReset = true },
                         enabled = !busy,
                         modifier = Modifier.heightIn(min = 48.dp),
                         shape = RoundedCornerShape(12.dp),
@@ -157,8 +190,8 @@ private fun AdminGiftComposerCard(
     catalogItems: List<StoreCosmeticItem>,
     grantsByUser: Map<String, UserAdminGrant>,
     busy: Boolean,
-    onGiftUser: (targetUid: String, addPoints: Int, resetPoints: Boolean, itemIds: Set<String>, note: String) -> Unit,
-    onGiftAllUsers: (addPoints: Int, itemIds: Set<String>, note: String) -> Unit,
+    onGiftUser: (targetUid: String, pointsDelta: Int, resetPoints: Boolean, itemIds: Set<String>, note: String) -> Unit,
+    onGiftAllUsers: (pointsDelta: Int, itemIds: Set<String>, note: String) -> Unit,
 ) {
     val presetTheme = LocalArcticTheme.current
     var scope by remember { mutableStateOf(GiftTargetScope.SINGLE_USER) }
@@ -167,14 +200,52 @@ private fun AdminGiftComposerCard(
     }
     var userSearch by remember { mutableStateOf("") }
     var pointsText by remember { mutableStateOf("500") }
+    var isDeductMode by remember { mutableStateOf(false) }
     var giftNote by remember { mutableStateOf("Regalo de administración") }
     var selectedItemIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var validationError by remember { mutableStateOf<String?>(null) }
+    var pendingMassConfirm by remember { mutableStateOf<Triple<Int, Set<String>, String>?>(null) }
+
+    pendingMassConfirm?.let { (delta, itemIds, note) ->
+        AlertDialog(
+            onDismissRequest = { pendingMassConfirm = null },
+            title = { Text("Confirmar envío masivo") },
+            text = {
+                val ptsLabel = when {
+                    delta > 0 -> "+$delta pts"
+                    delta < 0 -> "$delta pts"
+                    else -> "0 pts"
+                }
+                Text("Se aplicará ($ptsLabel y ${itemIds.size} cosméticos) a todas las cuentas públicas registradas (${users.size}+ cuentas).")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingMassConfirm = null
+                        onGiftAllUsers(delta, itemIds, note)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = KoriPalette.BadgeAmber,
+                        contentColor = presetTheme.onPrimaryAccent,
+                    ),
+                ) {
+                    Text("Confirmar envío", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingMassConfirm = null }) {
+                    Text("Cancelar")
+                }
+            },
+        )
+    }
 
     val filteredUsers = remember(users, userSearch) {
         val q = userSearch.trim()
         if (q.isEmpty()) users else users.filter {
-            it.username.contains(q, ignoreCase = true) || it.userId.contains(q, ignoreCase = true)
+            it.username.contains(q, ignoreCase = true) ||
+                it.handle.contains(q.removePrefix("@"), ignoreCase = true) ||
+                it.userId.contains(q, ignoreCase = true)
         }
     }
 
@@ -193,7 +264,7 @@ private fun AdminGiftComposerCard(
             ) {
                 Icon(Icons.Rounded.CardGiftcard, contentDescription = null, tint = KoriPalette.BadgeAmber)
                 Text(
-                    text = "Enviar Monedas y Cosméticos",
+                    text = "Ajustar Monedas y Cosméticos",
                     style = MaterialTheme.typography.titleMedium,
                     color = KoriPalette.TextPrimary,
                 )
@@ -211,7 +282,10 @@ private fun AdminGiftComposerCard(
                             .weight(1f)
                             .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { scope = option },
+                            .clickable {
+                                scope = option
+                                if (option == GiftTargetScope.ALL_COMMUNITY) isDeductMode = false
+                            },
                         shape = RoundedCornerShape(12.dp),
                         color = if (active) presetTheme.primaryAccent else presetTheme.glassSurfaceElevated,
                     ) {
@@ -232,7 +306,7 @@ private fun AdminGiftComposerCard(
                 OutlinedTextField(
                     value = userSearch,
                     onValueChange = { userSearch = it },
-                    label = { Text("Buscar usuario o pegar UID") },
+                    label = { Text("Buscar por @usuario, nombre o UID") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
@@ -273,11 +347,20 @@ private fun AdminGiftComposerCard(
                                         size = 30.dp,
                                         animate = false,
                                     )
-                                    Text(
-                                        text = user.username,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) presetTheme.primaryAccent else KoriPalette.TextPrimary,
-                                    )
+                                    Column {
+                                        Text(
+                                            text = user.username,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) presetTheme.primaryAccent else KoriPalette.TextPrimary,
+                                        )
+                                        if (user.formattedHandle.isNotBlank()) {
+                                            Text(
+                                                text = user.formattedHandle,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = KoriPalette.TextMuted,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -303,14 +386,43 @@ private fun AdminGiftComposerCard(
                 }
             } else {
                 Text(
-                    text = "Se enviará a las ${users.size} cuentas registradas visibles en Comunidad.",
+                    text = "Se consultarán todas las cuentas registradas en Firestore (paginado) y se aplicará este regalo.",
                     style = MaterialTheme.typography.bodySmall,
                     color = KoriPalette.BadgeAmber,
                 )
             }
 
-            // Coins section
+            // Sign mode (+ / -) + Coins section
             Text("Monedas (puntos)", style = MaterialTheme.typography.labelLarge, color = KoriPalette.TextPrimary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(false to "+ Sumar", true to "- Descontar").forEach { (deduct, label) ->
+                    val active = isDeductMode == deduct
+                    val accent = if (deduct) KoriPalette.ErrorRed else KoriPalette.BadgeEmerald
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { isDeductMode = deduct },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (active) accent.copy(alpha = 0.2f) else presetTheme.glassSurfaceElevated,
+                        border = BorderStroke(1.dp, if (active) accent else presetTheme.glassBorder),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (active) accent else KoriPalette.TextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -335,8 +447,9 @@ private fun AdminGiftComposerCard(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
+                            val prefix = if (isDeductMode) "-" else "+"
                             Text(
-                                text = "+$amount",
+                                text = "$prefix$amount",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = if (selected) KoriPalette.BadgeAmber else KoriPalette.TextPrimary,
@@ -434,7 +547,7 @@ private fun AdminGiftComposerCard(
             OutlinedTextField(
                 value = giftNote,
                 onValueChange = { if (it.length <= 160) giftNote = it },
-                label = { Text("Nota de regalo") },
+                label = { Text("Nota de registro") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
@@ -447,8 +560,9 @@ private fun AdminGiftComposerCard(
 
             Button(
                 onClick = {
-                    val pts = pointsText.toIntOrNull()?.coerceIn(0, 10_000_000) ?: 0
-                    if (pts <= 0 && selectedItemIds.isEmpty()) {
+                    val rawPts = pointsText.toIntOrNull()?.coerceIn(0, 10_000_000) ?: 0
+                    val signedDelta = if (isDeductMode) -rawPts else rawPts
+                    if (rawPts <= 0 && selectedItemIds.isEmpty()) {
                         validationError = "Indica monedas o selecciona al menos un cosmético."
                         return@Button
                     }
@@ -458,10 +572,10 @@ private fun AdminGiftComposerCard(
                             return@Button
                         }
                         validationError = null
-                        onGiftUser(selectedUid.trim(), pts, false, selectedItemIds, giftNote)
+                        onGiftUser(selectedUid.trim(), signedDelta, false, selectedItemIds, giftNote)
                     } else {
                         validationError = null
-                        onGiftAllUsers(pts, selectedItemIds, giftNote)
+                        pendingMassConfirm = Triple(signedDelta, selectedItemIds, giftNote)
                     }
                 },
                 enabled = !busy,
@@ -478,7 +592,11 @@ private fun AdminGiftComposerCard(
                 Icon(Icons.Rounded.Stars, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = if (scope == GiftTargetScope.SINGLE_USER) "Enviar regalo a usuario" else "Enviar regalo a Comunidad",
+                    text = if (scope == GiftTargetScope.SINGLE_USER) {
+                        if (isDeductMode) "Aplicar ajuste a usuario" else "Enviar regalo a usuario"
+                    } else {
+                        "Enviar regalo a Comunidad"
+                    },
                     fontWeight = FontWeight.Bold,
                 )
             }

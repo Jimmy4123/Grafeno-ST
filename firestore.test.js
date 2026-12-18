@@ -1151,4 +1151,473 @@ test("UserBans: admin can ban/unban, purge public profile, and banned users are 
   );
 });
 
+test("Usernames & Extended PublicProfiles: unique @handle reservation, reserved names rejection, collision denial, rename, and extended fields", async () => {
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true })
+    .firestore();
+  const bobDb = testEnv
+    .authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true })
+    .firestore();
+  const guestDb = testEnv.unauthenticatedContext().firestore();
+
+  const ts = pastDate();
+  const aliceHandlePayload = {
+    handle: "alice_artica",
+    handleLower: "alice_artica",
+    userId: ALICE_UID,
+    updatedAtMs: Date.now(),
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Reserved handles and invalid formats must fail
+  await assertFails(
+    aliceDb.collection("usernames").doc("admin").set({
+      ...aliceHandlePayload,
+      handle: "admin",
+      handleLower: "admin",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("usernames").doc("grafeno").set({
+      ...aliceHandlePayload,
+      handle: "grafeno",
+      handleLower: "grafeno",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("usernames").doc("ab").set({
+      ...aliceHandlePayload,
+      handle: "ab",
+      handleLower: "ab",
+    })
+  );
+
+  // Guest cannot claim a handle; spoofing another UID fails
+  await assertFails(guestDb.collection("usernames").doc("alice_artica").set(aliceHandlePayload));
+  await assertFails(
+    bobDb.collection("usernames").doc("alice_artica").set(aliceHandlePayload)
+  );
+
+  // Alice reserves @alice_artica and creates extended public profile
+  await assertSucceeds(aliceDb.collection("usernames").doc("alice_artica").set(aliceHandlePayload));
+  await assertSucceeds(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).set({
+      ...validPublicProfilePayload(ALICE_UID),
+      handle: "alice_artica",
+      handleLower: "alice_artica",
+      usernameLower: "aliceartica",
+      equippedAvatarId: "avatar_arctic_kitsune",
+      equippedBannerId: "banner_aurora_sky",
+      equippedFrameId: "store_frame_cyber_hex",
+      equippedEffectId: "none",
+    })
+  );
+
+  // Guest can check availability of a specific handle via get, but cannot list all handles
+  await assertSucceeds(guestDb.collection("usernames").doc("alice_artica").get());
+  await assertFails(guestDb.collection("usernames").get());
+
+  // Bob cannot hijack or delete Alice's handle
+  await assertFails(
+    bobDb.collection("usernames").doc("alice_artica").set({
+      ...aliceHandlePayload,
+      userId: BOB_UID,
+    })
+  );
+  await assertFails(bobDb.collection("usernames").doc("alice_artica").delete());
+
+  // Alice can release old handle and claim new handle
+  await assertSucceeds(aliceDb.collection("usernames").doc("alice_artica").delete());
+  await assertSucceeds(
+    aliceDb.collection("usernames").doc("alice_v2").set({
+      handle: "alice_v2",
+      handleLower: "alice_v2",
+      userId: ALICE_UID,
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+});
+
+test("PointClaims & PurchaseReceipts & Wallet: anti-farming monotonicity and immutable receipts", async () => {
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true })
+    .firestore();
+  const bobDb = testEnv
+    .authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true })
+    .firestore();
+
+  const ts = pastDate();
+  const claimsRef = aliceDb.collection("users").doc(ALICE_UID).collection("point_claims").doc("state");
+  const initialClaims = {
+    userId: ALICE_UID,
+    claimedEpisodeKeys: ["frieren_1"],
+    claimedCompletedSlugs: [],
+    claimedSavedSlugs: ["frieren"],
+    dailyDateKey: "2026-12-18",
+    dailyEarnedPoints: 20,
+    lifetimeEarnedPoints: 20,
+    updatedAtMs: Date.now(),
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Only docId == 'state' is allowed
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("point_claims").doc("other").set(initialClaims)
+  );
+  await assertSucceeds(claimsRef.set(initialClaims));
+
+  // Cross-user read/write rejected
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("point_claims").doc("state").get()
+  );
+
+  // Monotonic progression succeeds on same day
+  await assertSucceeds(
+    claimsRef.update({
+      claimedEpisodeKeys: ["frieren_1", "frieren_2"],
+      claimedCompletedSlugs: ["frieren"],
+      dailyDateKey: "2026-12-18",
+      dailyEarnedPoints: 70,
+      lifetimeEarnedPoints: 70,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Deleting an already-claimed episode key or decreasing lifetime/daily points on same day fails
+  await assertFails(
+    claimsRef.update({
+      claimedEpisodeKeys: ["frieren_2"],
+      lifetimeEarnedPoints: 70,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(150),
+    })
+  );
+  await assertFails(
+    claimsRef.update({
+      dailyDateKey: "2026-12-18",
+      dailyEarnedPoints: 10,
+      lifetimeEarnedPoints: 70,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(150),
+    })
+  );
+  await assertFails(
+    claimsRef.update({
+      dailyDateKey: "2026-12-18",
+      dailyEarnedPoints: 70,
+      lifetimeEarnedPoints: 50,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(150),
+    })
+  );
+
+  // Resetting dailyEarnedPoints on a new day succeeds as long as lifetimeEarnedPoints >= existing
+  await assertSucceeds(
+    claimsRef.update({
+      dailyDateKey: "2026-12-19",
+      dailyEarnedPoints: 15,
+      lifetimeEarnedPoints: 85,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(claimsRef.delete());
+
+  // Purchase receipts are append-only/immutable; store_wallet cannot drop owned items or delete
+  const receiptRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("purchase_receipts")
+    .doc("rcpt_001");
+  await assertSucceeds(
+    receiptRef.set({
+      receiptId: "rcpt_001",
+      userId: ALICE_UID,
+      itemId: "store_frame_cyber_hex",
+      itemTitle: "Marco Hex Cyber",
+      pricePoints: 120,
+      createdAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    receiptRef.update({ pricePoints: 0, updatedAt: pastDate(100) })
+  );
+  await assertFails(receiptRef.delete());
+
+  const walletRef = aliceDb.collection("users").doc(ALICE_UID).collection("store_wallet").doc("state");
+  await assertSucceeds(
+    walletRef.set({
+      userId: ALICE_UID,
+      ownedItemIds: ["store_frame_cyber_hex"],
+      spentPoints: 120,
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    walletRef.update({
+      ownedItemIds: [],
+      spentPoints: 120,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(
+    walletRef.update({
+      ownedItemIds: ["store_frame_cyber_hex"],
+      spentPoints: 0,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(walletRef.delete());
+});
+
+test("AdminRoles, Delegated Capabilities, EconomyConfig, AuditLogs & Duration-aware Bans", async () => {
+  const ADMIN_EMAIL = "saoblood77@gmail.com";
+  const CATALOG_MOD_UID = "mod_catalog_uid";
+  const USER_MOD_UID = "mod_users_uid";
+
+  const superAdminDb = testEnv
+    .authenticatedContext("admin_uid_001", { email: ADMIN_EMAIL, email_verified: true })
+    .firestore();
+  const catalogModDb = testEnv
+    .authenticatedContext(CATALOG_MOD_UID, { email: "catmod@example.com", email_verified: true })
+    .firestore();
+  const userModDb = testEnv
+    .authenticatedContext(USER_MOD_UID, { email: "usermod@example.com", email_verified: true })
+    .firestore();
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true })
+    .firestore();
+
+  const ts = pastDate();
+
+  // Only Super Admin can manage admin_roles
+  const catalogRole = {
+    userId: CATALOG_MOD_UID,
+    email: "catmod@example.com",
+    displayLabel: "Editor Tienda",
+    canManageCatalog: true,
+    canManageEvents: false,
+    canManageEconomy: false,
+    canGrantRewards: false,
+    canModerateUsers: false,
+    active: true,
+    grantedBy: ADMIN_EMAIL,
+    updatedAtMs: Date.now(),
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  await assertFails(aliceDb.collection("admin_roles").doc(CATALOG_MOD_UID).set(catalogRole));
+  await assertFails(catalogModDb.collection("admin_roles").get());
+  await assertSucceeds(superAdminDb.collection("admin_roles").doc(CATALOG_MOD_UID).set(catalogRole));
+  await assertSucceeds(
+    superAdminDb.collection("admin_roles").doc(USER_MOD_UID).set({
+      ...catalogRole,
+      userId: USER_MOD_UID,
+      email: "usermod@example.com",
+      displayLabel: "Moderador Comunidad",
+      canManageCatalog: false,
+      canModerateUsers: true,
+    })
+  );
+
+  // Delegated catalog editor can read own role and write store_cosmetics/store_config ONLY
+  await assertSucceeds(catalogModDb.collection("admin_roles").doc(CATALOG_MOD_UID).get());
+  await assertFails(catalogModDb.collection("admin_roles").doc(USER_MOD_UID).get());
+  await assertSucceeds(
+    catalogModDb.collection("store_cosmetics").doc("item_cat_01").set({
+      itemId: "item_cat_01",
+      category: "FRAME",
+      title: "Marco Neón",
+      description: "Edición de prueba",
+      rarity: "FEATURED",
+      pricePoints: 180,
+      mediaType: "PRESET",
+      mediaValue: "preset_neon",
+      frameConfig: validFrameConfig(),
+      effectConfig: validEffectConfig(),
+      active: true,
+      featured: false,
+      createdBy: "catmod@example.com",
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  // Catalog mod cannot touch economy, grants, bans, or roles
+  await assertFails(
+    catalogModDb.collection("app_config").doc("economy").set({
+      docId: "economy",
+      welcomeBonus: 200,
+      pointsPerEpisode: 15,
+      pointsPerCompletedTitle: 50,
+      pointsPerSavedTitle: 10,
+      dailyEarnedCap: 300,
+      updatedBy: "catmod@example.com",
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    catalogModDb.collection("user_bans").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      username: "Alice",
+      banned: true,
+      reason: "Test",
+      bannedBy: "catmod@example.com",
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Super Admin sets global economy config; public read allowed
+  await assertSucceeds(
+    superAdminDb.collection("app_config").doc("economy").set({
+      docId: "economy",
+      welcomeBonus: 150,
+      pointsPerEpisode: 15,
+      pointsPerCompletedTitle: 60,
+      pointsPerSavedTitle: 10,
+      dailyEarnedCap: 250,
+      updatedBy: ADMIN_EMAIL,
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("app_config").doc("economy").get());
+
+  // User moderator can temp-ban regular users, force-rename @handle, and purge public_profiles,
+  // but CANNOT ban self or another delegated admin
+  await assertSucceeds(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).set({
+      ...validPublicProfilePayload(ALICE_UID),
+      handle: "alice_old",
+      handleLower: "alice_old",
+    })
+  );
+  await assertSucceeds(
+    userModDb.collection("public_profiles").doc(ALICE_UID).update({
+      handle: "alice_clean",
+      handleLower: "alice_clean",
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(200),
+    })
+  );
+  // User moderator cannot alter bio or badges on Alice's public profile
+  await assertFails(
+    userModDb.collection("public_profiles").doc(ALICE_UID).update({
+      bio: "Hackeado",
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(200),
+    })
+  );
+  // Delegated moderator cannot ban another delegated admin or self
+  await assertFails(
+    userModDb.collection("user_bans").doc(CATALOG_MOD_UID).set({
+      userId: CATALOG_MOD_UID,
+      username: "Editor",
+      banned: true,
+      reason: "Conflicto",
+      bannedBy: "usermod@example.com",
+      expiresAtMs: Date.now() + 86400000,
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    userModDb.collection("user_bans").doc(USER_MOD_UID).set({
+      userId: USER_MOD_UID,
+      username: "Mod",
+      banned: true,
+      reason: "Self",
+      bannedBy: "usermod@example.com",
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Active timed ban blocks Alice, expired ban automatically allows Alice again
+  await assertSucceeds(
+    userModDb.collection("user_bans").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      username: "AliceArtica",
+      banned: true,
+      reason: "Suspensión temporal",
+      bannedBy: "usermod@example.com",
+      expiresAtMs: Date.now() + 3600000,
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).update({
+      bio: "Intentando editar bloqueada",
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+  // Once expiresAtMs is in the past, Alice is no longer blocked
+  await assertSucceeds(
+    userModDb.collection("user_bans").doc(ALICE_UID).update({
+      expiresAtMs: Date.now() - 10000,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).update({
+      bio: "Ya expiró la suspensión",
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(50),
+    })
+  );
+
+  // Audit logs: admins can create & read, never spoof actorUid, never update/delete
+  const logPayload = {
+    logId: "log_001",
+    actorUid: USER_MOD_UID,
+    actorEmail: "usermod@example.com",
+    action: "USER_BAN",
+    targetId: ALICE_UID,
+    summary: "Suspensión temporal aplicada",
+    createdAtMs: Date.now(),
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  await assertFails(aliceDb.collection("admin_audit_logs").doc("log_001").set(logPayload));
+  await assertFails(aliceDb.collection("admin_audit_logs").get());
+  await assertFails(
+    userModDb.collection("admin_audit_logs").doc("log_001").set({
+      ...logPayload,
+      actorUid: "admin_uid_001",
+    })
+  );
+  await assertSucceeds(userModDb.collection("admin_audit_logs").doc("log_001").set(logPayload));
+  await assertSucceeds(superAdminDb.collection("admin_audit_logs").get());
+  await assertFails(
+    superAdminDb.collection("admin_audit_logs").doc("log_001").update({
+      summary: "Editado",
+      updatedAt: pastDate(50),
+    })
+  );
+  await assertFails(superAdminDb.collection("admin_audit_logs").doc("log_001").delete());
+});
+
+
 

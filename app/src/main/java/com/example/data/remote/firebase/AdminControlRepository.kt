@@ -3,7 +3,13 @@ package com.example.data.remote.firebase
 import android.content.Context
 import com.example.R
 import com.example.domain.model.AdminAccessPolicy
+import com.example.domain.model.AdminAccessState
+import com.example.domain.model.AdminAuditLogEntry
+import com.example.domain.model.AdminRoleRecord
+import com.example.domain.model.BanDurationOption
+import com.example.domain.model.EconomyConfig
 import com.example.domain.model.GlobalEventAnnouncement
+import com.example.domain.model.HandleValidator
 import com.example.domain.model.StoreCatalogConfig
 import com.example.domain.model.StoreCosmeticItem
 import com.example.domain.model.UserAdminGrant
@@ -24,6 +30,62 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
+internal suspend fun resolveAdminAccessState(
+    db: FirebaseFirestore,
+    auth: FirebaseAuth,
+): AdminAccessState {
+    val user = auth.currentUser ?: return AdminAccessState()
+    val email = user.email.orEmpty()
+    val isSuper = AdminAccessPolicy.isDeveloperAdmin(email, user.isEmailVerified)
+    if (isSuper) {
+        return AdminAccessState(
+            isSuperAdmin = true,
+            delegatedRole = null,
+            actorEmail = email,
+        )
+    }
+    val roleSnap = runCatching {
+        db.collection("admin_roles").document(sanitizeFirestoreDocId(user.uid)).get().await()
+    }.getOrNull()
+    val role = if (roleSnap?.exists() == true) {
+        roleSnap.toObject(
+            AdminRoleDoc::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+        )?.toDomain()
+    } else {
+        null
+    }
+    return AdminAccessState(
+        isSuperAdmin = false,
+        delegatedRole = role,
+        actorEmail = email.ifBlank { user.uid },
+    )
+}
+
+internal suspend fun writeAdminAuditLog(
+    db: FirebaseFirestore,
+    auth: FirebaseAuth,
+    action: String,
+    targetId: String,
+    summary: String,
+) {
+    val user = auth.currentUser ?: return
+    val now = System.currentTimeMillis()
+    val docId = sanitizeFirestoreDocId("log_${now}_${action.lowercase()}")
+    val entry = AdminAuditLogDoc(
+        logId = docId,
+        actorUid = user.uid,
+        actorEmail = user.email.orEmpty().ifBlank { user.uid },
+        action = action.take(40),
+        targetId = targetId.take(128),
+        summary = summary.take(240),
+        createdAtMs = now,
+    )
+    runCatching {
+        db.collection("admin_audit_logs").document(docId).set(entry.toCreateMap(docId)).await()
+    }
+}
+
 class AdminControlRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
@@ -34,13 +96,53 @@ class AdminControlRepository(
         ),
     )
 
-    private fun requireDeveloperAdminEmail(): String {
-        val user = auth.currentUser
-            ?: throw IllegalStateException("Inicia sesión con la cuenta de administrador.")
-        if (!AdminAccessPolicy.isDeveloperAdmin(user.email, user.isEmailVerified)) {
-            throw SecurityException("Acceso restringido a la cuenta de administrador.")
+    private suspend fun requireCapability(
+        deniedMessage: String,
+        predicate: (AdminAccessState) -> Boolean,
+    ): AdminAccessState {
+        if (auth.currentUser == null) {
+            throw IllegalStateException("Inicia sesión con una cuenta autorizada.")
         }
-        return user.email ?: AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL
+        val state = resolveAdminAccessState(db, auth)
+        if (!predicate(state)) {
+            throw SecurityException(deniedMessage)
+        }
+        return state
+    }
+
+    fun observeOwnAdminAccessState(userId: String): Flow<AdminAccessState> = flow {
+        val currentUser = auth.currentUser
+        if (userId.isBlank() || userId == "guest" || currentUser == null) {
+            emit(AdminAccessState())
+            return@flow
+        }
+        val email = currentUser.email.orEmpty()
+        if (AdminAccessPolicy.isDeveloperAdmin(email, currentUser.isEmailVerified)) {
+            emit(AdminAccessState(isSuperAdmin = true, actorEmail = email))
+            return@flow
+        }
+        val docRef = db.collection("admin_roles").document(sanitizeFirestoreDocId(userId))
+        emitAll(
+            docRef.snapshots()
+                .map { snap ->
+                    val role = if (snap.exists()) {
+                        snap.toObject(
+                            AdminRoleDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                        )?.toDomain()
+                    } else {
+                        null
+                    }
+                    AdminAccessState(
+                        isSuperAdmin = false,
+                        delegatedRole = role,
+                        actorEmail = email.ifBlank { userId },
+                    )
+                }
+                .catch {
+                    emit(AdminAccessState(isSuperAdmin = false, delegatedRole = null, actorEmail = email))
+                },
+        )
     }
 
     fun observeStoreCatalogConfig(): Flow<CommunityLoadState<StoreCatalogConfig>> = flow {
@@ -63,6 +165,58 @@ class AdminControlRepository(
                     emit(CommunityLoadState.Error(fe.localizedMessage ?: "Error al cargar configuración de tienda."))
                 },
         )
+    }
+
+    fun observeEconomyConfig(): Flow<CommunityLoadState<EconomyConfig>> = flow {
+        val docRef = db.collection("app_config").document(EconomyConfig.DOC_ID)
+        emitAll(
+            docRef.snapshots()
+                .map<DocumentSnapshot, CommunityLoadState<EconomyConfig>> { snap ->
+                    val cfg = if (snap.exists()) {
+                        snap.toObject(
+                            EconomyConfigDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                        )?.toDomain() ?: EconomyConfig()
+                    } else {
+                        EconomyConfig()
+                    }
+                    CommunityLoadState.Success(cfg)
+                }
+                .catch { error ->
+                    val fe = unwrapFirestoreError(error, OperationType.GET, docRef.path)
+                    emit(CommunityLoadState.Error(fe.localizedMessage ?: "Error al cargar configuración de economía."))
+                },
+        )
+    }
+
+    suspend fun saveEconomyConfig(config: EconomyConfig): Result<EconomyConfig> {
+        val docRef = db.collection("app_config").document(EconomyConfig.DOC_ID)
+        return try {
+            val access = requireCapability("No tienes permiso para modificar parámetros de economía.") {
+                it.canManageEconomy
+            }
+            val actor = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
+            val snap = docRef.get().await()
+            val doc = EconomyConfigDoc.fromDomain(config, actor)
+            if (snap.exists()) {
+                docRef.update(doc.toUpdateMap(actor)).await()
+            } else {
+                docRef.set(doc.toCreateMap(actor)).await()
+            }
+            writeAdminAuditLog(
+                db = db,
+                auth = auth,
+                action = "ECONOMY_UPDATE",
+                targetId = EconomyConfig.DOC_ID,
+                summary = "Economía actualizada: ep=${doc.pointsPerEpisode}, comp=${doc.pointsPerCompletedTitle}, cap=${doc.dailyEarnedCap}/día.",
+            )
+            Result.success(doc.toDomain())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(e)
+        }
     }
 
     fun observeGlobalEvents(limitCount: Long = 50L): Flow<CommunityLoadState<List<GlobalEventAnnouncement>>> = flow {
@@ -179,11 +333,103 @@ class AdminControlRepository(
         )
     }
 
+    fun observeAllAdminRoles(limitCount: Long = 100L): Flow<CommunityLoadState<List<AdminRoleRecord>>> = flow {
+        val query = db.collection("admin_roles")
+            .orderBy("updatedAtMs", Query.Direction.DESCENDING)
+            .limit(limitCount)
+        emitAll(
+            query.snapshots()
+                .map<com.google.firebase.firestore.QuerySnapshot, CommunityLoadState<List<AdminRoleRecord>>> { snap ->
+                    val items = snap.toObjects(
+                        AdminRoleDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    ).map { it.toDomain() }
+                    CommunityLoadState.Success(items)
+                }
+                .catch { error ->
+                    val fe = unwrapFirestoreError(error, OperationType.LIST, "admin_roles")
+                    emit(CommunityLoadState.Error(fe.localizedMessage ?: "No se pudieron cargar los roles."))
+                },
+        )
+    }
+
+    fun observeAuditLogs(limitCount: Long = 80L): Flow<CommunityLoadState<List<AdminAuditLogEntry>>> = flow {
+        val query = db.collection("admin_audit_logs")
+            .orderBy("createdAtMs", Query.Direction.DESCENDING)
+            .limit(limitCount)
+        emitAll(
+            query.snapshots()
+                .map<com.google.firebase.firestore.QuerySnapshot, CommunityLoadState<List<AdminAuditLogEntry>>> { snap ->
+                    val items = snap.toObjects(
+                        AdminAuditLogDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    ).map { it.toDomain() }
+                    CommunityLoadState.Success(items)
+                }
+                .catch { error ->
+                    val fe = unwrapFirestoreError(error, OperationType.LIST, "admin_audit_logs")
+                    emit(CommunityLoadState.Error(fe.localizedMessage ?: "No se pudo cargar el registro de auditoría."))
+                },
+        )
+    }
+
+    suspend fun upsertAdminRole(role: AdminRoleRecord): Result<AdminRoleRecord> {
+        val uid = sanitizeFirestoreDocId(role.userId.trim())
+        if (role.userId.isBlank() || role.userId == "guest") {
+            return Result.failure(IllegalArgumentException("Ingresa un UID de usuario válido."))
+        }
+        val docRef = db.collection("admin_roles").document(uid)
+        return try {
+            val access = requireCapability("Solo el Super Admin puede gestionar roles.") { it.canManageRoles }
+            if (uid == auth.currentUser?.uid) {
+                return Result.failure(IllegalArgumentException("No puedes modificar los permisos del Super Admin."))
+            }
+            val snap = docRef.get().await()
+            val granter = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
+            val doc = AdminRoleDoc.fromDomain(role.copy(userId = uid), granter)
+            if (snap.exists()) {
+                docRef.update(doc.toUpdateMap(granter)).await()
+            } else {
+                docRef.set(doc.toCreateMap(uid, granter)).await()
+            }
+            writeAdminAuditLog(
+                db = db,
+                auth = auth,
+                action = "ROLE_UPSERT",
+                targetId = uid,
+                summary = "Rol ${doc.displayLabel} actualizado (activo=${doc.active}).",
+            )
+            Result.success(doc.toDomain())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun revokeAdminRole(targetUserId: String): Result<Unit> {
+        val uid = sanitizeFirestoreDocId(targetUserId.trim())
+        val docRef = db.collection("admin_roles").document(uid)
+        return try {
+            requireCapability("Solo el Super Admin puede revocar roles.") { it.canManageRoles }
+            docRef.delete().await()
+            writeAdminAuditLog(db, auth, "ROLE_REVOKE", uid, "Permisos de administrador delegados revocados.")
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteAnyStoreItem(itemId: String, isStarterItem: Boolean): Result<Unit> {
         val docId = sanitizeFirestoreDocId(itemId)
         var path = "store_cosmetics/$docId"
         return try {
-            val adminEmail = requireDeveloperAdminEmail()
+            val access = requireCapability("Sin permisos para editar el catálogo.") { it.canManageCatalog }
+            val adminEmail = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
             val itemRef = db.collection("store_cosmetics").document(docId)
             if (itemRef.get().await().exists()) {
                 itemRef.delete().await()
@@ -205,6 +451,7 @@ class AdminControlRepository(
                     cfgRef.set(cfgDoc.toCreateMap(adminEmail)).await()
                 }
             }
+            writeAdminAuditLog(db, auth, "CATALOG_DELETE", docId, "Artículo eliminado del catálogo.")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -217,7 +464,8 @@ class AdminControlRepository(
     suspend fun restoreStarterItems(itemIdsToRestore: Set<String>? = null): Result<Unit> {
         val cfgRef = db.collection("store_config").document(StoreCatalogConfig.CONFIG_DOC_ID)
         return try {
-            val adminEmail = requireDeveloperAdminEmail()
+            val access = requireCapability("Sin permisos para restaurar artículos.") { it.canManageCatalog }
+            val adminEmail = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
             val snap = cfgRef.get().await()
             if (!snap.exists()) return Result.success(Unit)
             val currentDeleted = snap.toObject(StoreCatalogConfigDoc::class.java)?.deletedItemIds.orEmpty()
@@ -228,6 +476,13 @@ class AdminControlRepository(
             }
             val cfgDoc = StoreCatalogConfigDoc(deletedItemIds = nextDeleted, updatedBy = adminEmail)
             cfgRef.update(cfgDoc.toUpdateMap(adminEmail)).await()
+            writeAdminAuditLog(
+                db = db,
+                auth = auth,
+                action = "CATALOG_RESTORE",
+                targetId = StoreCatalogConfig.CONFIG_DOC_ID,
+                summary = if (itemIdsToRestore == null) "Restaurados todos los artículos base." else "Restaurado artículo base.",
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -240,7 +495,8 @@ class AdminControlRepository(
     suspend fun publishBatchStoreCosmetics(items: List<StoreCosmeticItem>): Result<Int> {
         if (items.isEmpty()) return Result.success(0)
         return try {
-            val adminEmail = requireDeveloperAdminEmail()
+            val access = requireCapability("Sin permisos para publicar en lote.") { it.canManageCatalog }
+            val adminEmail = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
             val batch = db.batch()
             items.take(15).forEach { item ->
                 val rawId = item.itemId.ifBlank {
@@ -252,7 +508,9 @@ class AdminControlRepository(
                 batch.set(docRef, doc.toCreateMap(adminEmail))
             }
             batch.commit().await()
-            Result.success(items.take(15).size)
+            val count = items.take(15).size
+            writeAdminAuditLog(db, auth, "CATALOG_BATCH", "store_cosmetics", "Publicados $count artículos en lote.")
+            Result.success(count)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -266,7 +524,8 @@ class AdminControlRepository(
         val docId = sanitizeFirestoreDocId(rawId)
         val path = "global_events/$docId"
         return try {
-            val adminEmail = requireDeveloperAdminEmail()
+            val access = requireCapability("Sin permisos para gestionar eventos.") { it.canManageEvents }
+            val adminEmail = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
             require(event.title.trim().length >= 2) { "El título del evento debe tener al menos 2 caracteres." }
             require(event.message.trim().isNotEmpty()) { "Escribe un mensaje para el evento." }
             val docRef = db.collection("global_events").document(docId)
@@ -277,6 +536,7 @@ class AdminControlRepository(
             } else {
                 docRef.set(doc.toCreateMap(adminEmail)).await()
             }
+            writeAdminAuditLog(db, auth, "EVENT_UPSERT", docId, "Evento \"${doc.title}\" guardado.")
             Result.success(doc.toDomain())
         } catch (e: CancellationException) {
             throw e
@@ -289,7 +549,8 @@ class AdminControlRepository(
     suspend fun publishBatchGlobalEvents(events: List<GlobalEventAnnouncement>): Result<Int> {
         if (events.isEmpty()) return Result.success(0)
         return try {
-            val adminEmail = requireDeveloperAdminEmail()
+            val access = requireCapability("Sin permisos para publicar eventos en lote.") { it.canManageEvents }
+            val adminEmail = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
             val batch = db.batch()
             events.take(10).forEachIndexed { idx, event ->
                 val rawId = event.eventId.ifBlank { "evt_${System.currentTimeMillis()}_$idx" }
@@ -299,7 +560,9 @@ class AdminControlRepository(
                 batch.set(docRef, doc.toCreateMap(adminEmail))
             }
             batch.commit().await()
-            Result.success(events.take(10).size)
+            val count = events.take(10).size
+            writeAdminAuditLog(db, auth, "EVENT_BATCH", "global_events", "Publicados $count eventos globales.")
+            Result.success(count)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -312,8 +575,9 @@ class AdminControlRepository(
         val docId = sanitizeFirestoreDocId(eventId)
         val path = "global_events/$docId"
         return try {
-            requireDeveloperAdminEmail()
+            requireCapability("Sin permisos para eliminar eventos.") { it.canManageEvents }
             db.collection("global_events").document(docId).delete().await()
+            writeAdminAuditLog(db, auth, "EVENT_DELETE", docId, "Evento global eliminado.")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -325,7 +589,7 @@ class AdminControlRepository(
 
     suspend fun grantUserCoinsAndItems(
         targetUserId: String,
-        addPoints: Int,
+        pointsDelta: Int,
         resetBonusPoints: Boolean = false,
         addItemIds: Set<String> = emptySet(),
         removeItemIds: Set<String> = emptySet(),
@@ -337,7 +601,10 @@ class AdminControlRepository(
         }
         val docRef = db.collection("admin_grants").document(uid)
         return try {
-            val adminEmail = requireDeveloperAdminEmail()
+            val access = requireCapability("Sin permisos para gestionar recompensas o puntos.") {
+                it.canGrantRewards
+            }
+            val adminEmail = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
             val snap = docRef.get().await()
             val current = if (snap.exists()) {
                 snap.toObject(UserAdminGrantDoc::class.java)?.toDomain() ?: UserAdminGrant(userId = uid)
@@ -345,9 +612,9 @@ class AdminControlRepository(
                 UserAdminGrant(userId = uid)
             }
             val nextPoints = if (resetBonusPoints) {
-                addPoints.coerceIn(0, 10_000_000)
+                pointsDelta.coerceIn(0, 10_000_000)
             } else {
-                (current.bonusPoints + addPoints).coerceIn(0, 10_000_000)
+                (current.bonusPoints + pointsDelta).coerceIn(0, 10_000_000)
             }
             val nextItems = ((current.giftedItemIds + addItemIds) - removeItemIds)
                 .filter { it.isNotBlank() }
@@ -366,6 +633,13 @@ class AdminControlRepository(
             } else {
                 docRef.set(doc.toCreateMap(uid, adminEmail)).await()
             }
+            writeAdminAuditLog(
+                db = db,
+                auth = auth,
+                action = "GIFT_USER",
+                targetId = uid,
+                summary = "Bonus=$nextPoints pts (delta=$pointsDelta), +${addItemIds.size}/-${removeItemIds.size} ítems.",
+            )
             Result.success(doc.toDomain())
         } catch (e: CancellationException) {
             throw e
@@ -375,26 +649,51 @@ class AdminControlRepository(
         }
     }
 
-    suspend fun grantAllUsers(
-        targetUserIds: List<String>,
-        addPoints: Int,
+    suspend fun grantAllCommunityUsersPaginated(
+        pointsDelta: Int,
         addItemIds: Set<String>,
         note: String,
     ): Result<Int> {
-        val cleanIds = targetUserIds.map { it.trim() }.filter { it.isNotEmpty() && it != "guest" }.distinct()
-        if (cleanIds.isEmpty()) return Result.failure(IllegalArgumentException("No hay usuarios disponibles para recibir el regalo."))
         return try {
-            requireDeveloperAdminEmail()
+            requireCapability("Sin permisos para enviar recompensas globales.") { it.canGrantRewards }
+            val allUids = mutableSetOf<String>()
+            var lastDoc: DocumentSnapshot? = null
+            while (true) {
+                var query = db.collection("public_profiles")
+                    .orderBy("updatedAtMs", Query.Direction.DESCENDING)
+                    .limit(100L)
+                if (lastDoc != null) {
+                    query = query.startAfter(lastDoc)
+                }
+                val snap = query.get().await()
+                if (snap.isEmpty) break
+                snap.documents.forEach { doc ->
+                    val uid = doc.id.trim()
+                    if (uid.isNotEmpty() && uid != "guest") allUids.add(uid)
+                }
+                if (snap.size() < 100) break
+                lastDoc = snap.documents.lastOrNull()
+            }
+            if (allUids.isEmpty()) {
+                return Result.failure(IllegalArgumentException("No hay cuentas públicas registradas."))
+            }
             var succeeded = 0
-            cleanIds.forEach { uid ->
+            allUids.forEach { uid ->
                 val res = grantUserCoinsAndItems(
                     targetUserId = uid,
-                    addPoints = addPoints,
+                    pointsDelta = pointsDelta,
                     addItemIds = addItemIds,
                     note = note,
                 )
                 if (res.isSuccess) succeeded++
             }
+            writeAdminAuditLog(
+                db = db,
+                auth = auth,
+                action = "GIFT_ALL",
+                targetId = "all_users",
+                summary = "Recompensa enviada a $succeeded cuentas (delta=$pointsDelta pts, +${addItemIds.size} ítems).",
+            )
             Result.success(succeeded)
         } catch (e: CancellationException) {
             throw e
@@ -404,33 +703,132 @@ class AdminControlRepository(
         }
     }
 
+    suspend fun forceRenameUserHandle(
+        targetUserId: String,
+        newRawHandle: String,
+        reason: String,
+    ): Result<String> {
+        val uid = sanitizeFirestoreDocId(targetUserId.trim())
+        if (targetUserId.isBlank() || targetUserId == "guest") {
+            return Result.failure(IllegalArgumentException("UID de usuario inválido."))
+        }
+        val normalizedNew = HandleValidator.normalize(newRawHandle)
+        val validationError = HandleValidator.validateFormat(normalizedNew)
+        if (validationError != null) {
+            return Result.failure(IllegalArgumentException(validationError))
+        }
+        val profileRef = db.collection("public_profiles").document(uid)
+        val newHandleRef = db.collection("usernames").document(normalizedNew)
+        return try {
+            requireCapability("Sin permisos para renombrar usuarios.") { it.canModerateUsers }
+            db.runTransaction { tx ->
+                val profileSnap = tx.get(profileRef)
+                val targetHandleSnap = tx.get(newHandleRef)
+                val oldHandle = if (profileSnap.exists()) {
+                    HandleValidator.normalize(
+                        profileSnap.getString("handleLower").orEmpty()
+                            .ifBlank { profileSnap.getString("handle").orEmpty() },
+                    )
+                } else {
+                    ""
+                }
+                val oldHandleRef = if (oldHandle.isNotBlank() && oldHandle != normalizedNew) {
+                    db.collection("usernames").document(oldHandle)
+                } else {
+                    null
+                }
+                val oldHandleSnap = oldHandleRef?.let { tx.get(it) }
+
+                if (targetHandleSnap.exists() && targetHandleSnap.getString("userId") != uid) {
+                    throw HandleAlreadyTakenException(normalizedNew)
+                }
+                if (oldHandleRef != null && oldHandleSnap?.exists() == true &&
+                    oldHandleSnap.getString("userId") == uid
+                ) {
+                    tx.delete(oldHandleRef)
+                }
+                val handleDoc = UsernameReservationDoc(
+                    handle = normalizedNew,
+                    handleLower = normalizedNew,
+                    userId = uid,
+                )
+                if (targetHandleSnap.exists()) {
+                    tx.update(newHandleRef, handleDoc.toUpdateMap(uid, normalizedNew))
+                } else {
+                    tx.set(newHandleRef, handleDoc.toCreateMap(uid, normalizedNew))
+                }
+                if (profileSnap.exists()) {
+                    tx.update(
+                        profileRef,
+                        mapOf(
+                            "handle" to normalizedNew,
+                            "handleLower" to normalizedNew,
+                            "updatedAtMs" to System.currentTimeMillis(),
+                            "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }
+            }.await()
+            writeAdminAuditLog(
+                db = db,
+                auth = auth,
+                action = "RENAME_HANDLE",
+                targetId = uid,
+                summary = "Alias cambiado a @$normalizedNew. Motivo: ${reason.trim().take(120)}",
+            )
+            Result.success(normalizedNew)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HandleAlreadyTakenException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, profileRef.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun setUserBanStatus(
         targetUserId: String,
         username: String,
         banned: Boolean,
         reason: String,
+        duration: BanDurationOption = BanDurationOption.PERMANENT,
         purgePublicProfile: Boolean = true,
     ): Result<UserBanRecord> {
         val uid = sanitizeFirestoreDocId(targetUserId.trim())
         if (targetUserId.isBlank() || targetUserId == "guest") {
             return Result.failure(IllegalArgumentException("Ingresa un UID de usuario válido."))
         }
+        if (uid == auth.currentUser?.uid) {
+            return Result.failure(IllegalArgumentException("No puedes suspender tu propia cuenta."))
+        }
         val docRef = db.collection("user_bans").document(uid)
         return try {
-            val adminEmail = requireDeveloperAdminEmail()
+            val access = requireCapability("Sin permisos para moderar cuentas.") { it.canModerateUsers }
+            val adminEmail = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
+
+            // Guard against banning another privileged admin unless performed by Super Admin
+            val targetRoleSnap = runCatching { db.collection("admin_roles").document(uid).get().await() }.getOrNull()
+            if (targetRoleSnap?.exists() == true && !access.isSuperAdmin) {
+                return Result.failure(IllegalArgumentException("Solo el Super Admin puede suspender cuentas con rol delegado."))
+            }
+
             val snap = docRef.get().await()
             val cleanReason = if (banned) {
                 reason.trim().ifBlank { "Cuenta suspendida por administración." }.take(240)
             } else {
                 reason.trim().take(240)
             }
+            val now = System.currentTimeMillis()
+            val expiresAtMs = if (banned && duration.durationMs > 0L) now + duration.durationMs else 0L
             val doc = UserBanRecordDoc(
                 userId = uid,
                 username = username.trim().take(40),
                 banned = banned,
                 reason = cleanReason,
                 bannedBy = adminEmail,
-                updatedAtMs = System.currentTimeMillis(),
+                expiresAtMs = expiresAtMs,
+                updatedAtMs = now,
             )
             if (snap.exists()) {
                 docRef.update(doc.toUpdateMap(adminEmail)).await()
@@ -439,10 +837,40 @@ class AdminControlRepository(
             }
             if (banned && purgePublicProfile) {
                 val publicRef = db.collection("public_profiles").document(uid)
-                if (publicRef.get().await().exists()) {
+                val publicSnap = publicRef.get().await()
+                if (publicSnap.exists()) {
+                    val oldHandle = HandleValidator.normalize(
+                        publicSnap.getString("handleLower").orEmpty()
+                            .ifBlank { publicSnap.getString("handle").orEmpty() },
+                    )
+                    // Delete public_library subcollection first
+                    val libDocs = publicRef.collection("public_library").get().await().documents
+                    libDocs.chunked(400).forEach { chunk ->
+                        val batch = db.batch()
+                        chunk.forEach { batch.delete(it.reference) }
+                        batch.commit().await()
+                    }
                     publicRef.delete().await()
+                    if (oldHandle.isNotBlank()) {
+                        val handleRef = db.collection("usernames").document(oldHandle)
+                        val handleSnap = runCatching { handleRef.get().await() }.getOrNull()
+                        if (handleSnap?.exists() == true && handleSnap.getString("userId") == uid) {
+                            handleRef.delete().await()
+                        }
+                    }
                 }
             }
+            writeAdminAuditLog(
+                db = db,
+                auth = auth,
+                action = if (banned) "BAN_USER" else "UNBAN_USER",
+                targetId = uid,
+                summary = if (banned) {
+                    "Suspendido (${duration.label}): $cleanReason"
+                } else {
+                    "Suspensión levantada."
+                },
+            )
             Result.success(doc.toDomain())
         } catch (e: CancellationException) {
             throw e

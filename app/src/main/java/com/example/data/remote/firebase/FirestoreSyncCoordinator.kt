@@ -6,9 +6,12 @@ import com.example.data.local.PlaybackSessionEntity
 import com.example.data.local.SavedAnimeEntity
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.local.WatchHistoryEntity
+import com.example.domain.model.HandleValidator
 import com.example.domain.model.MediaSourceType
+import com.example.domain.model.PointClaimsState
 import com.example.domain.model.ProfileArtworkCatalog
 import com.example.domain.model.PublicUserProfile
+import com.example.domain.model.StoreWalletState
 import com.example.domain.model.WatchStatus
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -36,6 +39,13 @@ sealed interface CloudSyncState {
     data class Error(val message: String) : CloudSyncState
 }
 
+data class PendingHandleCollision(
+    val uid: String,
+    val attemptedHandle: String,
+    val draftProfile: PublicUserProfile,
+    val suggestions: List<String>,
+)
+
 class FirestoreSyncCoordinator(
     private val firestoreRepo: FirestoreSyncRepository,
     private val dao: KoriDao,
@@ -48,6 +58,9 @@ class FirestoreSyncCoordinator(
 
     private val _syncState = MutableStateFlow<CloudSyncState>(CloudSyncState.Idle)
     val syncState: StateFlow<CloudSyncState> = _syncState.asStateFlow()
+
+    private val _pendingHandleCollision = MutableStateFlow<PendingHandleCollision?>(null)
+    val pendingHandleCollision: StateFlow<PendingHandleCollision?> = _pendingHandleCollision.asStateFlow()
 
     private var activeUid: String? = null
     private var listenerJobs: List<Job> = emptyList()
@@ -67,16 +80,36 @@ class FirestoreSyncCoordinator(
             _syncState.value = CloudSyncState.Syncing
 
             try {
+                preferences.clearLegacyUnscopedUserKeys()
                 val previousUid = preferences.getLastSyncedUid()
-                val sameOrFirstAccount = previousUid == null || previousUid == uid
-                if (!sameOrFirstAccount) {
+                val lastScope = preferences.getLastActiveScope()
+
+                // Probe cloud before deciding whether local Room/guest draft belongs to this account
+                val remoteProfileProbe = firestoreRepo.getUserProfile(uid).getOrNull()
+                val remotePublicProbe = communityRepo?.getOwnPublicProfileOnce()?.getOrNull()
+                val isGuestOnboardingNewAccount = lastScope == "guest" &&
+                    remoteProfileProbe == null &&
+                    remotePublicProbe == null
+                val sameAccount = previousUid == uid
+
+                if (!sameAccount && !isGuestOnboardingNewAccount) {
                     dao.clearSavedAnime()
                     dao.clearWatchHistory()
                     dao.clearPlaybackSessions()
                 }
-                preferences.setLastSyncedUid(uid)
+                if (lastScope == "guest" && !isGuestOnboardingNewAccount) {
+                    preferences.clearUserScope("guest")
+                }
 
-                performInitialMerge(user = user, pushLocalData = sameOrFirstAccount)
+                preferences.setLastSyncedUid(uid)
+                preferences.setLastActiveScope(preferences.scopeKeyFor(uid))
+
+                performInitialMerge(
+                    user = user,
+                    pushLocalData = sameAccount || isGuestOnboardingNewAccount,
+                    isGuestOnboardingNewAccount = isGuestOnboardingNewAccount,
+                    prefetchedProfile = remoteProfileProbe,
+                )
                 attachRealtimeListenersLocked(uid)
 
                 val savedCount = dao.observeSavedAnime().first().size
@@ -99,7 +132,11 @@ class FirestoreSyncCoordinator(
         sessionMutex.withLock {
             _syncState.value = CloudSyncState.Syncing
             try {
-                performInitialMerge(user = user, pushLocalData = true)
+                performInitialMerge(
+                    user = user,
+                    pushLocalData = true,
+                    isGuestOnboardingNewAccount = false,
+                )
                 val savedCount = dao.observeSavedAnime().first().size
                 _syncState.value = CloudSyncState.Synced(
                     lastSyncedAtMs = System.currentTimeMillis(),
@@ -117,11 +154,15 @@ class FirestoreSyncCoordinator(
 
     suspend fun prepareForSignOut() {
         sessionMutex.withLock {
+            val uidBefore = activeUid ?: preferences.getLastSyncedUid()
             stopListenersLocked()
             activeUid = null
             knownRemoteSavedSlugs = emptySet()
             knownRemoteHistoryKeys = emptySet()
+            _pendingHandleCollision.value = null
             preferences.setLastSyncedUid(null)
+            preferences.setLastActiveScope(null)
+            preferences.clearUserScope(uidBefore)
             dao.clearSavedAnime()
             dao.clearWatchHistory()
             dao.clearPlaybackSessions()
@@ -136,6 +177,70 @@ class FirestoreSyncCoordinator(
         }
     }
 
+    suspend fun checkHandleAvailability(rawHandle: String, excludeUid: String? = null): Result<Boolean> {
+        val repo = communityRepo ?: return Result.failure(IllegalStateException("Repositorio no disponible."))
+        return repo.checkHandleAvailability(rawHandle, excludeUid)
+    }
+
+    suspend fun resolveHandleCollision(chosenHandle: String): Result<PublicUserProfile> {
+        val pending = _pendingHandleCollision.value
+            ?: return Result.failure(IllegalStateException("No hay conflicto de @usuario pendiente."))
+        val repo = communityRepo
+            ?: return Result.failure(IllegalStateException("Repositorio no disponible."))
+        val normalized = HandleValidator.normalize(chosenHandle)
+        val validationError = HandleValidator.validateFormat(normalized)
+        if (validationError != null) {
+            return Result.failure(IllegalArgumentException(validationError))
+        }
+        val res = repo.claimProfileAndHandle(
+            profile = pending.draftProfile.copy(
+                userId = pending.uid,
+                handle = normalized,
+                handleLower = normalized,
+                updatedAtMs = System.currentTimeMillis(),
+            ),
+            requestedHandle = normalized,
+        )
+        return res.fold(
+            onSuccess = { saved ->
+                preferences.saveLocalProfileFor(pending.uid, saved)
+                _pendingHandleCollision.value = null
+                Result.success(saved)
+            },
+            onFailure = { error ->
+                if (error is HandleAlreadyTakenException) {
+                    val refreshed = repo.suggestAvailableHandles(normalized, pending.uid)
+                        .getOrDefault(HandleValidator.buildCandidates(normalized, pending.uid))
+                    _pendingHandleCollision.value = pending.copy(
+                        attemptedHandle = normalized,
+                        suggestions = refreshed,
+                    )
+                }
+                Result.failure(error)
+            },
+        )
+    }
+
+    suspend fun dismissHandleCollisionWithAutoAssign(): Result<PublicUserProfile> {
+        val pending = _pendingHandleCollision.value
+            ?: return Result.failure(IllegalStateException("No hay conflicto de @usuario pendiente."))
+        val repo = communityRepo
+            ?: return Result.failure(IllegalStateException("Repositorio no disponible."))
+        val res = repo.upsertPublicProfile(
+            pending.draftProfile.copy(
+                userId = pending.uid,
+                handle = "",
+                handleLower = "",
+                updatedAtMs = System.currentTimeMillis(),
+            ),
+        )
+        res.onSuccess { saved ->
+            preferences.saveLocalProfileFor(pending.uid, saved)
+            _pendingHandleCollision.value = null
+        }
+        return res
+    }
+
     private suspend fun stopListenersLocked() {
         listenerJobs.forEach { job ->
             runCatching { job.cancelAndJoin() }
@@ -143,11 +248,16 @@ class FirestoreSyncCoordinator(
         listenerJobs = emptyList()
     }
 
-    private suspend fun performInitialMerge(user: FirebaseUser, pushLocalData: Boolean) {
+    private suspend fun performInitialMerge(
+        user: FirebaseUser,
+        pushLocalData: Boolean,
+        isGuestOnboardingNewAccount: Boolean,
+        prefetchedProfile: UserProfileDoc? = null,
+    ) {
         val uid = user.uid
 
         // 1. User profile & preferences
-        val remoteProfile = firestoreRepo.getUserProfile(uid).getOrThrow()
+        val remoteProfile = prefetchedProfile ?: firestoreRepo.getUserProfile(uid).getOrThrow()
         val localSettings = preferences.settingsFlow.first()
         val localSettingsUpdatedAt = preferences.getSettingsUpdatedAtMs()
         if (remoteProfile == null) {
@@ -156,12 +266,12 @@ class FirestoreSyncCoordinator(
                 settings = localSettings,
                 updatedAtMs = localSettingsUpdatedAt.coerceAtLeast(System.currentTimeMillis()),
             ).getOrThrow()
-        } else if (remoteProfile.updatedAtMs > localSettingsUpdatedAt) {
+        } else if (!pushLocalData || remoteProfile.updatedAtMs >= localSettingsUpdatedAt) {
             preferences.applyRemoteSettings(
                 remote = remoteProfile.applyToSettings(localSettings),
                 remoteUpdatedAtMs = remoteProfile.updatedAtMs,
             )
-        } else if (pushLocalData && localSettingsUpdatedAt > remoteProfile.updatedAtMs) {
+        } else if (localSettingsUpdatedAt > remoteProfile.updatedAtMs) {
             firestoreRepo.upsertUserProfile(
                 user = user,
                 settings = localSettings,
@@ -253,58 +363,185 @@ class FirestoreSyncCoordinator(
             }
         }
 
-        // 5. Public community profile & public library mirror
-        syncPublicProfileAndLibraryInternal(user)
+        // 5. Public community profile, wallet, point claims & public library mirror
+        syncPublicProfileAndLibraryInternal(
+            user = user,
+            isGuestOnboardingNewAccount = isGuestOnboardingNewAccount,
+        )
     }
 
-    private suspend fun syncPublicProfileAndLibraryInternal(user: FirebaseUser) {
+    private suspend fun syncPublicProfileAndLibraryInternal(
+        user: FirebaseUser,
+        isGuestOnboardingNewAccount: Boolean,
+    ) {
         val repo = communityRepo ?: return
+        val uid = user.uid
         runCatching {
             val saved = dao.observeSavedAnime().first()
             val historyCount = dao.observeHistory().first().size
             val watchingCount = saved.count { it.watchStatus == WatchStatus.WATCHING.name }
             val completedCount = saved.count { it.watchStatus == WatchStatus.COMPLETED.name }
 
-            val existing = repo.getOwnPublicProfileOnce().getOrNull()
-            val baseProfile = existing ?: run {
-                val localDraft = preferences.localProfileFlow.first()
+            val guestOnboarding = if (isGuestOnboardingNewAccount) {
+                preferences.consumeGuestOnboardingState()
+            } else {
+                null
+            }
+
+            // Merge PointClaimsState strictly inside this UID's scope
+            val remoteClaims = repo.getPointClaimsOnce(uid).getOrNull()
+            val localClaims = preferences.pointClaimsFlowFor(uid).first()
+            val guestClaims = guestOnboarding?.third
+            val mergedClaims = mergePointClaims(
+                remoteClaims = remoteClaims,
+                localClaims = localClaims,
+                guestClaims = guestClaims,
+            )
+            preferences.savePointClaimsFor(uid, mergedClaims)
+            val hasClaimData = mergedClaims.lifetimeEarnedPoints > 0 ||
+                mergedClaims.claimedEpisodeKeys.isNotEmpty() ||
+                mergedClaims.claimedCompletedSlugs.isNotEmpty() ||
+                mergedClaims.claimedSavedSlugs.isNotEmpty()
+            if (hasClaimData && mergedClaims != remoteClaims) {
+                repo.savePointClaims(uid, mergedClaims)
+            }
+
+            // Hydrate StoreWallet strictly for this UID (never copy another account's wallet)
+            val remoteWallet = (repo.observeStoreWallet(uid).first() as? CommunityLoadState.Success)?.data
+            val guestWallet = guestOnboarding?.second
+            if (remoteWallet != null) {
+                preferences.saveLocalStoreWalletFor(uid, remoteWallet)
+            } else if (isGuestOnboardingNewAccount && guestWallet != null &&
+                (guestWallet.ownedItemIds.isNotEmpty() || guestWallet.spentPoints > 0)
+            ) {
+                val migrated = guestWallet.copy(updatedAtMs = System.currentTimeMillis())
+                preferences.saveLocalStoreWalletFor(uid, migrated)
+                repo.saveStoreWallet(migrated)
+            }
+
+            // Authoritative public profile hydration
+            val existingRemote = repo.getOwnPublicProfileOnce().getOrNull()
+            val savedProfile = if (existingRemote != null) {
+                val updated = existingRemote.copy(
+                    userId = uid,
+                    savedCount = saved.size,
+                    watchingCount = watchingCount,
+                    completedCount = completedCount,
+                    watchedEpisodesCount = historyCount,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+                val synced = repo.upsertPublicProfile(updated).getOrNull() ?: updated
+                preferences.saveLocalProfileFor(uid, synced)
+                synced
+            } else {
+                val seedDraft = if (isGuestOnboardingNewAccount) {
+                    guestOnboarding?.first ?: PublicUserProfile(userId = uid)
+                } else {
+                    preferences.localProfileFlowFor(uid).first()
+                }
                 val googlePhoto = user.photoUrl?.toString()?.takeIf { it.startsWith("https://") }
-                localDraft.copy(
-                    userId = user.uid,
-                    username = localDraft.username.takeIf { it != "Explorador" }
+                val baseNew = seedDraft.copy(
+                    userId = uid,
+                    username = seedDraft.username.takeIf { it != "Explorador" && it.isNotBlank() }
                         ?: user.displayName?.takeIf { it.isNotBlank() }?.take(40)
                         ?: "Explorador",
-                    avatarType = if (localDraft.avatarValue != ProfileArtworkCatalog.DEFAULT_AVATAR_ID) {
-                        localDraft.avatarType
+                    avatarType = if (seedDraft.avatarValue != ProfileArtworkCatalog.DEFAULT_AVATAR_ID) {
+                        seedDraft.avatarType
                     } else if (googlePhoto != null) {
                         MediaSourceType.HTTPS_URL
                     } else {
                         MediaSourceType.PRESET
                     },
-                    avatarValue = if (localDraft.avatarValue != ProfileArtworkCatalog.DEFAULT_AVATAR_ID) {
-                        localDraft.avatarValue
+                    avatarValue = if (seedDraft.avatarValue != ProfileArtworkCatalog.DEFAULT_AVATAR_ID) {
+                        seedDraft.avatarValue
                     } else {
                         googlePhoto ?: ProfileArtworkCatalog.DEFAULT_AVATAR_ID
                     },
+                    savedCount = saved.size,
+                    watchingCount = watchingCount,
+                    completedCount = completedCount,
+                    watchedEpisodesCount = historyCount,
+                    updatedAtMs = System.currentTimeMillis(),
                 )
+
+                val requestedHandle = HandleValidator.normalize(
+                    seedDraft.handleLower.ifBlank { seedDraft.handle },
+                )
+                if (isGuestOnboardingNewAccount && requestedHandle.isNotBlank() &&
+                    HandleValidator.validateFormat(requestedHandle) == null
+                ) {
+                    val claimResult = repo.claimProfileAndHandle(
+                        profile = baseNew.copy(handle = requestedHandle, handleLower = requestedHandle),
+                        requestedHandle = requestedHandle,
+                    )
+                    if (claimResult.isSuccess) {
+                        val claimed = claimResult.getOrThrow()
+                        preferences.saveLocalProfileFor(uid, claimed)
+                        claimed
+                    } else if (claimResult.exceptionOrNull() is HandleAlreadyTakenException) {
+                        val suggestions = repo.suggestAvailableHandles(requestedHandle, uid)
+                            .getOrDefault(HandleValidator.buildCandidates(requestedHandle, uid))
+                        // Provision a temporary unique handle immediately while letting the user pick their preferred handle
+                        val fallbackSaved = repo.upsertPublicProfile(
+                            baseNew.copy(handle = "", handleLower = ""),
+                        ).getOrNull() ?: baseNew
+                        preferences.saveLocalProfileFor(uid, fallbackSaved)
+                        _pendingHandleCollision.value = PendingHandleCollision(
+                            uid = uid,
+                            attemptedHandle = requestedHandle,
+                            draftProfile = fallbackSaved,
+                            suggestions = suggestions,
+                        )
+                        fallbackSaved
+                    } else {
+                        val autoSaved = repo.upsertPublicProfile(
+                            baseNew.copy(handle = "", handleLower = ""),
+                        ).getOrNull() ?: baseNew
+                        preferences.saveLocalProfileFor(uid, autoSaved)
+                        autoSaved
+                    }
+                } else {
+                    val autoSaved = repo.upsertPublicProfile(baseNew).getOrNull() ?: baseNew
+                    preferences.saveLocalProfileFor(uid, autoSaved)
+                    autoSaved
+                }
             }
 
-            val updatedProfile = baseProfile.copy(
-                userId = user.uid,
-                savedCount = saved.size,
-                watchingCount = watchingCount,
-                completedCount = completedCount,
-                watchedEpisodesCount = historyCount,
-                updatedAtMs = System.currentTimeMillis(),
-            )
-            val savedProfile = repo.upsertPublicProfile(updatedProfile).getOrNull() ?: updatedProfile
-            preferences.saveLocalProfile(savedProfile)
             repo.syncFullPublicLibrary(
                 savedAnime = saved,
                 showPublicLibrary = savedProfile.showPublicLibrary,
                 visibleStatuses = savedProfile.visibleStatuses,
             )
         }
+    }
+
+    private fun mergePointClaims(
+        remoteClaims: PointClaimsState?,
+        localClaims: PointClaimsState,
+        guestClaims: PointClaimsState?,
+    ): PointClaimsState {
+        val parts = listOfNotNull(remoteClaims, localClaims, guestClaims)
+        val mergedEpisodes = parts.flatMap { it.claimedEpisodeKeys }.toSet()
+        val mergedCompleted = parts.flatMap { it.claimedCompletedSlugs }.toSet()
+        val mergedSaved = parts.flatMap { it.claimedSavedSlugs }.toSet()
+        val latestDailyPart = parts
+            .filter { it.dailyDateKey.isNotBlank() }
+            .maxByOrNull { it.dailyDateKey }
+        val activeDateKey = latestDailyPart?.dailyDateKey.orEmpty()
+        val maxDailyEarned = if (activeDateKey.isNotEmpty()) {
+            parts.filter { it.dailyDateKey == activeDateKey }.maxOfOrNull { it.dailyEarnedPoints } ?: 0
+        } else {
+            0
+        }
+        return PointClaimsState(
+            claimedEpisodeKeys = mergedEpisodes,
+            claimedCompletedSlugs = mergedCompleted,
+            claimedSavedSlugs = mergedSaved,
+            dailyDateKey = activeDateKey,
+            dailyEarnedPoints = maxDailyEarned,
+            lifetimeEarnedPoints = parts.maxOfOrNull { it.lifetimeEarnedPoints } ?: 0,
+            updatedAtMs = parts.maxOfOrNull { it.updatedAtMs } ?: System.currentTimeMillis(),
+        )
     }
 
     private fun attachRealtimeListenersLocked(uid: String) {
@@ -407,7 +644,26 @@ class FirestoreSyncCoordinator(
                 }
         }
 
-        listenerJobs = listOf(profileJob, savedJob, historyJob, sessionsJob)
+        val claimsJob = communityRepo?.let { repo ->
+            scope.launch {
+                repo.observePointClaims(uid)
+                    .catch { error ->
+                        unwrapFirestoreStreamError(error, "point_claims")
+                    }
+                    .collect { state ->
+                        val remoteClaims = (state as? CommunityLoadState.Success)?.data ?: return@collect
+                        preferences.updatePointClaimsFor(uid) { localClaims ->
+                            mergePointClaims(
+                                remoteClaims = remoteClaims,
+                                localClaims = localClaims,
+                                guestClaims = null,
+                            )
+                        }
+                    }
+            }
+        }
+
+        listenerJobs = listOfNotNull(profileJob, savedJob, historyJob, sessionsJob, claimsJob)
     }
 
     private fun unwrapFirestoreStreamError(error: Throwable, streamName: String) {
@@ -518,6 +774,14 @@ class FirestoreSyncCoordinator(
         }
     }
 
+    fun pushPointClaimsAsync(claims: PointClaimsState) {
+        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
+        val repo = communityRepo ?: return
+        scope.launch {
+            repo.savePointClaims(uid, claims)
+        }
+    }
+
     fun pushSettingsAsync() {
         val user = auth.currentUser ?: return
         scope.launch {
@@ -527,3 +791,4 @@ class FirestoreSyncCoordinator(
         }
     }
 }
+

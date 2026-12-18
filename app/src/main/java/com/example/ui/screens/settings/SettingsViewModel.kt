@@ -12,6 +12,8 @@ import com.example.domain.model.AppSettings
 import com.example.domain.model.AudioTrackType
 import com.example.domain.model.UserAgentProfile
 import com.example.domain.model.WatchStats
+import com.example.ui.components.AppNotificationHub
+import com.example.ui.components.NotificationSeverity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +29,7 @@ data class ConnectionDiagnosticState(
 
 class SettingsViewModel(
     private val repository: AnimeRepository,
+    private val notificationHub: AppNotificationHub? = null,
 ) : ViewModel() {
 
     val settings: StateFlow<AppSettings> = repository.settingsFlow
@@ -55,6 +58,20 @@ class SettingsViewModel(
     val cloudSyncState: StateFlow<CloudSyncState> = repository.cloudSyncState
         ?: MutableStateFlow<CloudSyncState>(CloudSyncState.Idle).asStateFlow()
 
+    private fun postNotice(
+        message: String,
+        severity: NotificationSeverity = NotificationSeverity.SUCCESS,
+        dedupKey: String? = null,
+    ) {
+        viewModelScope.launch {
+            notificationHub?.post(
+                message = message,
+                severity = severity,
+                dedupKey = dedupKey,
+            )
+        }
+    }
+
     fun refreshCacheSize() {
         viewModelScope.launch {
             _cacheSizeMb.value = repository.getCacheSizeMb()
@@ -63,13 +80,24 @@ class SettingsViewModel(
 
     fun syncCloudNow() {
         viewModelScope.launch {
+            postNotice("Sincronizando con la nube…", NotificationSeverity.INFO, dedupKey = "cloud_sync")
             repository.syncCloudNow()
+            when (val st = cloudSyncState.value) {
+                is CloudSyncState.Error -> postNotice(st.message, NotificationSeverity.ERROR, dedupKey = "cloud_sync")
+                is CloudSyncState.Synced -> postNotice(
+                    "Sincronización completada (${st.syncedItemsCount} títulos).",
+                    NotificationSeverity.SUCCESS,
+                    dedupKey = "cloud_sync",
+                )
+                else -> Unit
+            }
         }
     }
 
     suspend fun prepareForSignOut() {
         repository.preferences.setAuthSkipped(false)
         repository.prepareForSignOut()
+        notificationHub?.clearAll()
     }
 
     suspend fun clearSkippedAuthOnSignIn() {
@@ -80,6 +108,7 @@ class SettingsViewModel(
         viewModelScope.launch {
             repository.preferences.updateThemePreset(id)
             repository.notifySettingsChanged()
+            postNotice("Tema visual actualizado.", NotificationSeverity.SUCCESS, dedupKey = "settings_theme")
         }
     }
 
@@ -87,6 +116,11 @@ class SettingsViewModel(
         viewModelScope.launch {
             repository.preferences.updateCompactGrid(compact)
             repository.notifySettingsChanged()
+            postNotice(
+                if (compact) "Cuadrícula compacta activada." else "Cuadrícula equilibrada activada.",
+                NotificationSeverity.SUCCESS,
+                dedupKey = "settings_grid",
+            )
         }
     }
 
@@ -94,6 +128,7 @@ class SettingsViewModel(
         viewModelScope.launch {
             repository.preferences.updatePreferredAudio(audio)
             repository.notifySettingsChanged()
+            postNotice("Audio preferido: ${audio.label}.", NotificationSeverity.SUCCESS, dedupKey = "settings_audio")
         }
     }
 
@@ -101,6 +136,7 @@ class SettingsViewModel(
         viewModelScope.launch {
             repository.preferences.updatePreferredServer(server)
             repository.notifySettingsChanged()
+            postNotice("Servidor prioritario: $server.", NotificationSeverity.SUCCESS, dedupKey = "settings_server")
         }
     }
 
@@ -108,6 +144,7 @@ class SettingsViewModel(
         viewModelScope.launch {
             repository.preferences.updateSeekSeconds(seconds)
             repository.notifySettingsChanged()
+            postNotice("Salto rápido: ${seconds}s.", NotificationSeverity.SUCCESS, dedupKey = "settings_seek")
         }
     }
 
@@ -115,23 +152,35 @@ class SettingsViewModel(
         viewModelScope.launch {
             repository.preferences.updateAutoPlayNext(enabled)
             repository.notifySettingsChanged()
+            postNotice(
+                if (enabled) "Reproducción automática activada." else "Reproducción automática desactivada.",
+                NotificationSeverity.INFO,
+                dedupKey = "settings_autoplay",
+            )
         }
     }
 
     fun setUserAgentProfile(profile: UserAgentProfile) {
-        viewModelScope.launch { repository.preferences.updateUserAgentProfile(profile) }
+        viewModelScope.launch {
+            repository.preferences.updateUserAgentProfile(profile)
+            postNotice("Perfil User-Agent: ${profile.label}.", NotificationSeverity.SUCCESS, dedupKey = "settings_ua")
+        }
     }
 
     fun setBaseUrl(url: String) {
         viewModelScope.launch {
             val saved = repository.preferences.updateBaseUrl(url)
-            _diagnostic.update {
-                if (saved) {
-                    it.copy(message = "Dominio base HTTPS guardado.")
-                } else {
-                    it.copy(message = "URL rechazada: exige esquema https:// y host público.")
-                }
+            val msg = if (saved) {
+                "Dominio base HTTPS guardado."
+            } else {
+                "URL rechazada: exige esquema https:// y host público."
             }
+            _diagnostic.update { it.copy(message = msg) }
+            postNotice(
+                msg,
+                if (saved) NotificationSeverity.SUCCESS else NotificationSeverity.ERROR,
+                dedupKey = "settings_url",
+            )
         }
     }
 
@@ -139,21 +188,29 @@ class SettingsViewModel(
         viewModelScope.launch {
             repository.clearAllCache()
             _cacheSizeMb.value = repository.getCacheSizeMb()
+            postNotice("Caché en disco limpiado.", NotificationSeverity.SUCCESS, dedupKey = "settings_cache")
         }
     }
 
     fun clearHistory() {
-        viewModelScope.launch { repository.clearWatchHistory() }
+        viewModelScope.launch {
+            repository.clearWatchHistory()
+            postNotice("Historial de episodios borrado.", NotificationSeverity.WARNING, dedupKey = "settings_history")
+        }
     }
 
     fun clearLibrary() {
-        viewModelScope.launch { repository.clearSavedLibrary() }
+        viewModelScope.launch {
+            repository.clearSavedLibrary()
+            postNotice("Mi Lista guardada vaciada.", NotificationSeverity.WARNING, dedupKey = "settings_library")
+        }
     }
 
     fun clearServerHealth() {
         viewModelScope.launch {
             repository.clearServerHealth()
             refreshCacheSize()
+            postNotice("Salud de servidores reiniciada.", NotificationSeverity.INFO, dedupKey = "settings_health")
         }
     }
 
@@ -161,33 +218,33 @@ class SettingsViewModel(
         viewModelScope.launch {
             _diagnostic.update { ConnectionDiagnosticState(isTesting = true, message = null) }
             val result = repository.testConnection()
+            val msg = result.fold(
+                onSuccess = { count -> "Conexión OK: $count títulos extraídos en catálogo." },
+                onFailure = { err -> err.message ?: "Error de conexión" },
+            )
             _diagnostic.update {
-                result.fold(
-                    onSuccess = { count ->
-                        ConnectionDiagnosticState(
-                            isTesting = false,
-                            message = "Conexión OK: $count títulos extraídos en catálogo.",
-                        )
-                    },
-                    onFailure = { err ->
-                        ConnectionDiagnosticState(
-                            isTesting = false,
-                            message = err.message ?: "Error de conexión",
-                        )
-                    },
-                )
+                ConnectionDiagnosticState(isTesting = false, message = msg)
             }
+            postNotice(
+                msg,
+                if (result.isSuccess) NotificationSeverity.SUCCESS else NotificationSeverity.ERROR,
+                dedupKey = "settings_test",
+            )
             refreshCacheSize()
         }
     }
 
     companion object {
-        fun factory(repository: AnimeRepository): ViewModelProvider.Factory =
+        fun factory(
+            repository: AnimeRepository,
+            notificationHub: AppNotificationHub? = null,
+        ): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    return SettingsViewModel(repository) as T
+                    return SettingsViewModel(repository, notificationHub) as T
                 }
             }
     }
 }
+

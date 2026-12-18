@@ -12,13 +12,20 @@ import com.example.data.local.KoriDatabase
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.player.ServerPrewarmEngine
 import com.example.data.remote.firebase.AdminControlRepository
+import com.example.data.remote.firebase.CommunityLoadState
 import com.example.data.remote.firebase.CommunityProfileRepository
 import com.example.data.remote.firebase.FirestoreSyncCoordinator
 import com.example.data.remote.firebase.FirestoreSyncRepository
 import com.example.data.repository.AnimeRepository
 import com.example.data.scraper.AnimeAv1RemoteDataSource
+import com.example.ui.components.AppNotificationHub
+import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class AppContainer(application: Application) {
     init {
@@ -27,6 +34,8 @@ class AppContainer(application: Application) {
         }
     }
 
+    private val appScope = CoroutineScope(SupervisorJob() + AppDispatchers.io)
+    val notificationHub = AppNotificationHub()
     val httpClient = AnimeAv1HttpClient(application)
     private val remoteDataSource = AnimeAv1RemoteDataSource(httpClient)
     private val database = Room.databaseBuilder(
@@ -62,7 +71,19 @@ class AppContainer(application: Application) {
         preferences = preferencesRepository,
         prewarmEngine = prewarmEngine,
         cloudSync = firestoreSyncCoordinator,
+        notificationHub = notificationHub,
+        activeScopeProvider = { Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: "guest" },
     )
+
+    init {
+        appScope.launch {
+            adminControlRepository.observeEconomyConfig().collect { state ->
+                if (state is CommunityLoadState.Success) {
+                    animeRepository.activeEconomyConfig = state.data
+                }
+            }
+        }
+    }
 }
 
 class KoriAnimeApp : Application(), ImageLoaderFactory {

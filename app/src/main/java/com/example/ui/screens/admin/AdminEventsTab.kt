@@ -66,7 +66,7 @@ fun LazyListScope.adminEventsTabItems(
     editingEvent: GlobalEventAnnouncement?,
     onEditEvent: (GlobalEventAnnouncement?) -> Unit,
     onSaveEvent: (GlobalEventAnnouncement) -> Unit,
-    onPublishBurst: (String) -> Unit,
+    onPublishCollection: (String) -> Unit,
     onToggleActive: (GlobalEventAnnouncement) -> Unit,
     onTogglePinned: (GlobalEventAnnouncement) -> Unit,
     onDeleteEvent: (String) -> Unit,
@@ -77,7 +77,7 @@ fun LazyListScope.adminEventsTabItems(
             busy = busy,
             onSaveEvent = onSaveEvent,
             onCancelEdit = { onEditEvent(null) },
-            onPublishBurst = onPublishBurst,
+            onPublishCollection = onPublishCollection,
         )
     }
 
@@ -112,13 +112,37 @@ fun LazyListScope.adminEventsTabItems(
         }
     } else {
         items(events, key = { "admin_evt_${it.eventId}" }) { event ->
+            var confirmDelete by remember(event.eventId) { mutableStateOf(false) }
+            if (confirmDelete) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { confirmDelete = false },
+                    title = { Text("Eliminar evento") },
+                    text = { Text("¿Eliminar el evento \"${event.title}\"?") },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                confirmDelete = false
+                                onDeleteEvent(event.eventId)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = KoriPalette.ErrorRed),
+                        ) {
+                            Text("Eliminar", color = KoriPalette.TextPrimary)
+                        }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = { confirmDelete = false }) {
+                            Text("Cancelar")
+                        }
+                    },
+                )
+            }
             AdminEventRowCard(
                 event = event,
                 busy = busy,
                 onEdit = { onEditEvent(event) },
                 onToggleActive = { onToggleActive(event) },
                 onTogglePinned = { onTogglePinned(event) },
-                onDelete = { onDeleteEvent(event.eventId) },
+                onDelete = { confirmDelete = true },
             )
         }
     }
@@ -130,7 +154,7 @@ private fun AdminEventComposerCard(
     busy: Boolean,
     onSaveEvent: (GlobalEventAnnouncement) -> Unit,
     onCancelEdit: () -> Unit,
-    onPublishBurst: (String) -> Unit,
+    onPublishCollection: (String) -> Unit,
 ) {
     val presetTheme = LocalArcticTheme.current
     var title by remember(editingEvent) { mutableStateOf(editingEvent?.title ?: "") }
@@ -359,7 +383,7 @@ private fun AdminEventComposerCard(
                 }
             }
 
-            // Quick multi-announcement spammer
+            // Quick multi-announcement pack
             if (editingEvent == null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -369,24 +393,24 @@ private fun AdminEventComposerCard(
                     OutlinedTextField(
                         value = burstTag,
                         onValueChange = { if (it.length <= 20) burstTag = it },
-                        label = { Text("Etiqueta lote") },
+                        label = { Text("Etiqueta de colección") },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
                         colors = adminInputColors(),
                     )
                     OutlinedButton(
-                        onClick = { onPublishBurst(burstTag) },
+                        onClick = { onPublishCollection(burstTag) },
                         enabled = !busy,
                         modifier = Modifier
                             .heightIn(min = 48.dp)
-                            .testTag("admin_spam_events_button"),
+                            .testTag("admin_publish_events_collection_button"),
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, KoriPalette.BadgeAmber.copy(alpha = 0.65f)),
                     ) {
                         Icon(Icons.Rounded.Bolt, contentDescription = null, tint = KoriPalette.BadgeAmber, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Spamear x3", color = KoriPalette.BadgeAmber, fontWeight = FontWeight.Bold)
+                        Text("Publicar x3", color = KoriPalette.BadgeAmber, fontWeight = FontWeight.Bold)
                     }
                 }
             }

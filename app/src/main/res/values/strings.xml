@@ -31,9 +31,11 @@
     <string name="common_close">Cerrar</string>
     <string name="profile_tab_me">Mi Perfil</string>
     <string name="profile_tab_store">Tienda</string>
+    <string name="profile_tab_inventory">Inventario</string>
     <string name="profile_tab_community">Comunidad</string>
     <string name="profile_edit_title">Editar perfil</string>
     <string name="profile_field_username">Nombre público</string>
+    <string name="profile_field_handle">Usuario único (@)</string>
     <string name="profile_field_bio">Biografía</string>
     <string name="profile_field_status">Estado actual</string>
     <string name="profile_save_changes">Guardar cambios</string>
