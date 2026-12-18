@@ -13,11 +13,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Info
@@ -44,7 +47,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -80,13 +82,13 @@ fun EpisodeCommentsSection(
         viewModel.bindEpisode(slug = slug, episodeNumber = episodeNumber)
     }
 
-    Box(
+    Column(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
+            .imePadding()
             .testTag("player_comments_slot"),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
             // Section header: Title + count + sort chips + rules button
             CommentsHeaderBar(
                 totalCount = state.totalVisibleCount,
@@ -150,7 +152,7 @@ fun EpisodeCommentsSection(
                             start = 12.dp,
                             end = 12.dp,
                             top = 10.dp,
-                            bottom = 112.dp,
+                            bottom = 16.dp,
                         ),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -198,24 +200,7 @@ fun EpisodeCommentsSection(
                     }
                 }
             }
-        }
-
-        // Subtle fade gradient under the floating pill composer so scrolling text eases out cleanly
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(92.dp)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.86f),
-                            Color.Black,
-                        ),
-                    ),
-                ),
-        )
+        HorizontalDivider(color = KoriPalette.DividerSubtle)
 
         CommentComposerBar(
             draftText = state.draftText,
@@ -236,7 +221,6 @@ fun EpisodeCommentsSection(
             onCancelContext = viewModel::cancelComposerContext,
             onSubmit = viewModel::submitComment,
             onGuestTap = viewModel::requestComposerFocusAsGuest,
-            modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
 
@@ -410,8 +394,8 @@ private fun CommentsEmptyState(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp)
-            .padding(bottom = 84.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -449,8 +433,8 @@ private fun CommentsErrorState(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp)
-            .padding(bottom = 84.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

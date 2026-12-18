@@ -98,8 +98,11 @@ import com.example.domain.model.PinnedFavoriteAnime
 import com.example.domain.model.ProfileArtworkCatalog
 import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.StarterCosmeticsCatalog
+import com.example.domain.model.StoreCategory
 import com.example.domain.model.WatchStatus
 import com.example.ui.components.GlobalCommentIdentityHeader
+import com.example.ui.components.ImportedMediaDraft
+import com.example.ui.components.MediaImportStudioDialog
 import com.example.ui.components.ModularFramedAvatar
 import com.example.ui.components.ProfileAvatarImage
 import com.example.ui.components.ProfileBannerAudioPlayer
@@ -154,31 +157,20 @@ fun ProfileEditSheet(
     var isPreviewAudioPlaying by remember { mutableStateOf(false) }
     var isImportingMedia by remember { mutableStateOf(false) }
     var mediaImportFeedback by remember { mutableStateOf<String?>(null) }
+    var pendingImportDraft by remember { mutableStateOf<ImportedMediaDraft?>(null) }
 
     fun importImageUri(uri: android.net.Uri?, kind: ProfileImageKind) {
         if (uri == null || isImportingMedia) return
         scope.launch {
             isImportingMedia = true
             mediaImportFeedback = null
-            ProfileImageProcessor.encodePickerUriToDataUri(context, uri, kind).fold(
-                onSuccess = { dataUri ->
-                    when (kind) {
-                        ProfileImageKind.AVATAR -> viewModel.selectOrImportAvatar(
-                            mediaType = MediaSourceType.DATA_URI,
-                            mediaValue = dataUri,
-                            feedbackLabel = "Avatar importado",
-                        )
-                        ProfileImageKind.BANNER -> viewModel.selectOrImportBanner(
-                            mediaType = MediaSourceType.DATA_URI,
-                            mediaValue = dataUri,
-                            feedbackLabel = "Banner importado",
-                        )
-                        ProfileImageKind.FRAME -> viewModel.importCustomFrameMedia(
-                            mediaType = MediaSourceType.DATA_URI,
-                            mediaValue = dataUri,
-                            feedbackLabel = "Marco PNG/WebP importado",
-                        )
-                    }
+            ProfileImageProcessor.loadPreviewBitmap(context, uri, kind).fold(
+                onSuccess = { previewBitmap ->
+                    pendingImportDraft = ImportedMediaDraft.ImageDraft(
+                        kind = kind,
+                        sourceBitmap = previewBitmap,
+                        initialPlacement = profile.effectiveProfilePlacement,
+                    )
                     mediaImportFeedback = null
                 },
                 onFailure = { err ->
@@ -223,7 +215,7 @@ fun ProfileEditSheet(
                 loop = profile.bannerAudio.loop,
             ).fold(
                 onSuccess = { audioCfg ->
-                    viewModel.updateBannerAudio(audioCfg, "Sonido \"${audioCfg.title}\" sincronizado con tu perfil.")
+                    pendingImportDraft = ImportedMediaDraft.AudioDraft(audioConfig = audioCfg)
                 },
                 onFailure = { err ->
                     mediaImportFeedback = err.localizedMessage ?: "No se pudo importar el audio."
@@ -242,6 +234,44 @@ fun ProfileEditSheet(
 
     DisposableEffect(Unit) {
         onDispose { viewModel.resetHandleCheckState() }
+    }
+
+    pendingImportDraft?.let { activeDraft ->
+        MediaImportStudioDialog(
+            draft = activeDraft,
+            profileContext = profile,
+            onDismiss = { pendingImportDraft = null },
+            onCommitImage = { kind, dataUri, updatedPlacement ->
+                when (kind) {
+                    ProfileImageKind.AVATAR -> viewModel.selectOrImportAvatar(
+                        mediaType = MediaSourceType.DATA_URI,
+                        mediaValue = dataUri,
+                        feedbackLabel = "Avatar importado",
+                        placementConfig = updatedPlacement,
+                    )
+                    ProfileImageKind.BANNER -> viewModel.selectOrImportBanner(
+                        mediaType = MediaSourceType.DATA_URI,
+                        mediaValue = dataUri,
+                        feedbackLabel = "Banner importado",
+                        placementConfig = updatedPlacement,
+                    )
+                    ProfileImageKind.FRAME -> viewModel.importCustomFrameMedia(
+                        mediaType = MediaSourceType.DATA_URI,
+                        mediaValue = dataUri,
+                        feedbackLabel = "Marco PNG/WebP importado",
+                        placementConfig = updatedPlacement,
+                    )
+                }
+                pendingImportDraft = null
+            },
+            onCommitAudio = { updatedAudio ->
+                viewModel.updateBannerAudio(
+                    updatedAudio,
+                    "Sonido \"${updatedAudio.title}\" sincronizado con tu perfil.",
+                )
+                pendingImportDraft = null
+            },
+        )
     }
 
     ModalBottomSheet(
@@ -795,23 +825,28 @@ fun ProfileEditSheet(
                                 Spacer(Modifier.width(6.dp))
                                 Text("Importar marco", color = presetTheme.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            if (profile.frameMediaType != MediaSourceType.PRESET) {
+                            if (profile.hasVisibleFrame) {
                                 OutlinedButton(
                                     onClick = {
-                                        viewModel.importCustomFrameMedia(
-                                            mediaType = MediaSourceType.PRESET,
-                                            mediaValue = "",
-                                            feedbackLabel = "Marco importado quitado",
-                                        )
+                                        viewModel.unequipStoreCategory(StoreCategory.FRAME)
                                     },
                                     enabled = !isImportingMedia && !isStoreBusy,
-                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("remove_frame_button"),
                                     shape = RoundedCornerShape(12.dp),
                                     border = BorderStroke(1.dp, KoriPalette.ErrorRed.copy(alpha = 0.5f)),
                                 ) {
-                                    Text("Quitar", color = KoriPalette.ErrorRed)
+                                    Text("Quitar marco", color = KoriPalette.ErrorRed, maxLines = 1, softWrap = false)
                                 }
                             }
+                        }
+                        if (!profile.hasVisibleFrame) {
+                            Text(
+                                text = "Actualmente no tienes ningún marco equipado.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = KoriPalette.TextSecondary,
+                            )
                         }
                     }
                 }

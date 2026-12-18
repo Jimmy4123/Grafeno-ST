@@ -122,6 +122,19 @@ data class ModularFrameConfig(
         glowRadiusDp = glowRadiusDp.coerceIn(0f, 24f),
         speedMultiplier = speedMultiplier.coerceIn(0.25f, 3.0f),
     )
+
+    companion object {
+        /**
+         * Sentinel stored in [PublicUserProfile.frameMediaValue] when [frameMediaType] is
+         * [MediaSourceType.PRESET] to indicate that the user explicitly unequipped every frame
+         * (no image overlay and no geometric ring). Preserves full compatibility with existing
+         * Firestore rules and older app versions.
+         */
+        const val NO_FRAME_VALUE = "NONE"
+
+        fun isNoFrame(mediaType: MediaSourceType, mediaValue: String): Boolean =
+            mediaType == MediaSourceType.PRESET && mediaValue.equals(NO_FRAME_VALUE, ignoreCase = true)
+    }
 }
 
 data class ModularEffectConfig(
@@ -195,6 +208,14 @@ data class BannerGradientPreset(
     val config: BannerGradientConfig,
 )
 
+object CosmeticPlacementBounds {
+    const val MIN_FRAME_SCALE = 0.60f
+    const val MAX_FRAME_SCALE = 1.85f
+    const val MAX_FRAME_OFFSET = 0.45f
+    const val MIN_BANNER_ZOOM = 1.0f
+    const val MAX_BANNER_ZOOM = 2.2f
+}
+
 data class CosmeticPlacementConfig(
     val profileScale: Float = 1.0f,
     val profileOffsetX: Float = 0f,
@@ -210,18 +231,42 @@ data class CosmeticPlacementConfig(
     val commentBannerZoom: Float = 1.0f,
 ) {
     fun clamped(): CosmeticPlacementConfig = copy(
-        profileScale = profileScale.coerceIn(0.75f, 1.45f),
-        profileOffsetX = profileOffsetX.coerceIn(-0.35f, 0.35f),
-        profileOffsetY = profileOffsetY.coerceIn(-0.35f, 0.35f),
+        profileScale = profileScale.coerceIn(
+            CosmeticPlacementBounds.MIN_FRAME_SCALE,
+            CosmeticPlacementBounds.MAX_FRAME_SCALE,
+        ),
+        profileOffsetX = profileOffsetX.coerceIn(
+            -CosmeticPlacementBounds.MAX_FRAME_OFFSET,
+            CosmeticPlacementBounds.MAX_FRAME_OFFSET,
+        ),
+        profileOffsetY = profileOffsetY.coerceIn(
+            -CosmeticPlacementBounds.MAX_FRAME_OFFSET,
+            CosmeticPlacementBounds.MAX_FRAME_OFFSET,
+        ),
         bannerAlignX = bannerAlignX.coerceIn(-1f, 1f),
         bannerAlignY = bannerAlignY.coerceIn(-1f, 1f),
-        bannerZoom = bannerZoom.coerceIn(1.0f, 1.85f),
-        commentScale = commentScale.coerceIn(0.75f, 1.45f),
-        commentOffsetX = commentOffsetX.coerceIn(-0.35f, 0.35f),
-        commentOffsetY = commentOffsetY.coerceIn(-0.35f, 0.35f),
+        bannerZoom = bannerZoom.coerceIn(
+            CosmeticPlacementBounds.MIN_BANNER_ZOOM,
+            CosmeticPlacementBounds.MAX_BANNER_ZOOM,
+        ),
+        commentScale = commentScale.coerceIn(
+            CosmeticPlacementBounds.MIN_FRAME_SCALE,
+            CosmeticPlacementBounds.MAX_FRAME_SCALE,
+        ),
+        commentOffsetX = commentOffsetX.coerceIn(
+            -CosmeticPlacementBounds.MAX_FRAME_OFFSET,
+            CosmeticPlacementBounds.MAX_FRAME_OFFSET,
+        ),
+        commentOffsetY = commentOffsetY.coerceIn(
+            -CosmeticPlacementBounds.MAX_FRAME_OFFSET,
+            CosmeticPlacementBounds.MAX_FRAME_OFFSET,
+        ),
         commentBannerAlignX = commentBannerAlignX.coerceIn(-1f, 1f),
         commentBannerAlignY = commentBannerAlignY.coerceIn(-1f, 1f),
-        commentBannerZoom = commentBannerZoom.coerceIn(1.0f, 1.85f),
+        commentBannerZoom = commentBannerZoom.coerceIn(
+            CosmeticPlacementBounds.MIN_BANNER_ZOOM,
+            CosmeticPlacementBounds.MAX_BANNER_ZOOM,
+        ),
     )
 }
 
@@ -365,7 +410,10 @@ data class PublicUserProfile(
             val base = placementConfig.clamped()
             return if (placementConfig == CosmeticPlacementConfig()) {
                 base.copy(
-                    profileScale = frameScale.coerceIn(0.75f, 1.45f),
+                    profileScale = frameScale.coerceIn(
+                        CosmeticPlacementBounds.MIN_FRAME_SCALE,
+                        CosmeticPlacementBounds.MAX_FRAME_SCALE,
+                    ),
                     bannerAlignX = bannerAlignX.coerceIn(-1f, 1f),
                     bannerAlignY = bannerAlignY.coerceIn(-1f, 1f),
                 ).clamped()
@@ -373,6 +421,9 @@ data class PublicUserProfile(
                 base
             }
         }
+
+    val hasVisibleFrame: Boolean
+        get() = !ModularFrameConfig.isNoFrame(frameMediaType, frameMediaValue)
 
     val formattedHandle: String
         get() {

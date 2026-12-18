@@ -8,6 +8,7 @@ import com.example.domain.model.BannerGradientConfig
 import com.example.domain.model.BannerGradientStyle
 import com.example.domain.model.CommunityCosmeticPreset
 import com.example.domain.model.CosmeticKind
+import com.example.domain.model.CosmeticPlacementBounds
 import com.example.domain.model.CosmeticPlacementConfig
 import com.example.domain.model.FrameOrnament
 import com.example.domain.model.FrameShape
@@ -267,7 +268,10 @@ data class PublicUserProfileDoc(
     fun toDomain(): PublicUserProfile {
         val cleanHandle = HandleValidator.normalize(handleLower.ifBlank { handle })
         val cleanName = username.ifBlank { "Explorador" }
-        val legacyScale = frameScale.toFloat().coerceIn(0.75f, 1.45f)
+        val legacyScale = frameScale.toFloat().coerceIn(
+            CosmeticPlacementBounds.MIN_FRAME_SCALE,
+            CosmeticPlacementBounds.MAX_FRAME_SCALE,
+        )
         val parsedPlacement = if (placementConfig.isEmpty()) {
             CosmeticPlacementConfig(
                 profileScale = legacyScale,
@@ -343,7 +347,10 @@ data class PublicUserProfileDoc(
                 bannerValue = profile.bannerValue.take(250_000),
                 bannerAlignX = profile.bannerAlignX.toDouble().coerceIn(-1.0, 1.0),
                 bannerAlignY = profile.bannerAlignY.toDouble().coerceIn(-1.0, 1.0),
-                frameScale = profile.frameScale.toDouble().coerceIn(0.85, 1.15),
+                frameScale = profile.frameScale.toDouble().coerceIn(
+                    CosmeticPlacementBounds.MIN_FRAME_SCALE.toDouble(),
+                    CosmeticPlacementBounds.MAX_FRAME_SCALE.toDouble(),
+                ),
                 showPublicLibrary = profile.showPublicLibrary,
                 visibleStatuses = safeStatuses,
                 badges = safeBadges,
@@ -389,7 +396,10 @@ data class PublicUserProfileDoc(
             "bannerValue" to bannerValue.take(250_000),
             "bannerAlignX" to bannerAlignX.coerceIn(-1.0, 1.0),
             "bannerAlignY" to bannerAlignY.coerceIn(-1.0, 1.0),
-            "frameScale" to frameScale.coerceIn(0.85, 1.15),
+            "frameScale" to frameScale.coerceIn(
+                CosmeticPlacementBounds.MIN_FRAME_SCALE.toDouble(),
+                CosmeticPlacementBounds.MAX_FRAME_SCALE.toDouble(),
+            ),
             "showPublicLibrary" to showPublicLibrary,
             "visibleStatuses" to visibleStatuses.take(3),
             "badges" to badges.take(4),
@@ -435,7 +445,10 @@ data class PublicUserProfileDoc(
             "bannerValue" to bannerValue.take(250_000),
             "bannerAlignX" to bannerAlignX.coerceIn(-1.0, 1.0),
             "bannerAlignY" to bannerAlignY.coerceIn(-1.0, 1.0),
-            "frameScale" to frameScale.coerceIn(0.85, 1.15),
+            "frameScale" to frameScale.coerceIn(
+                CosmeticPlacementBounds.MIN_FRAME_SCALE.toDouble(),
+                CosmeticPlacementBounds.MAX_FRAME_SCALE.toDouble(),
+            ),
             "showPublicLibrary" to showPublicLibrary,
             "visibleStatuses" to visibleStatuses.take(3),
             "badges" to badges.take(4),

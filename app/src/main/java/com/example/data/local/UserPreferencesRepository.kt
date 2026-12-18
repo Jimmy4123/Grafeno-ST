@@ -279,7 +279,13 @@ class UserPreferencesRepository(private val context: Context) {
             put("bannerValue", p.bannerValue)
             put("bannerAlignX", p.bannerAlignX.toDouble().coerceIn(-1.0, 1.0))
             put("bannerAlignY", p.bannerAlignY.toDouble().coerceIn(-1.0, 1.0))
-            put("frameScale", p.frameScale.toDouble().coerceIn(0.85, 1.15))
+            put(
+                "frameScale",
+                p.frameScale.toDouble().coerceIn(
+                    com.example.domain.model.CosmeticPlacementBounds.MIN_FRAME_SCALE.toDouble(),
+                    com.example.domain.model.CosmeticPlacementBounds.MAX_FRAME_SCALE.toDouble(),
+                ),
+            )
             put("showPublicLibrary", p.showPublicLibrary)
             put("visibleStatuses", org.json.JSONArray(p.visibleStatuses.map { it.name }))
             put("badges", org.json.JSONArray(cleanBadges))
@@ -329,7 +335,10 @@ class UserPreferencesRepository(private val context: Context) {
             val handleVal = com.example.domain.model.HandleValidator.normalize(
                 obj.optString("handleLower", "").ifBlank { obj.optString("handle", "") },
             )
-            val legacyScale = obj.optDouble("frameScale", 1.0).toFloat().coerceIn(0.75f, 1.45f)
+            val legacyScale = obj.optDouble("frameScale", 1.0).toFloat().coerceIn(
+                com.example.domain.model.CosmeticPlacementBounds.MIN_FRAME_SCALE,
+                com.example.domain.model.CosmeticPlacementBounds.MAX_FRAME_SCALE,
+            )
             val legacyAlignX = obj.optDouble("bannerAlignX", 0.0).toFloat().coerceIn(-1f, 1f)
             val legacyAlignY = obj.optDouble("bannerAlignY", 0.0).toFloat().coerceIn(-1f, 1f)
             val placementObj = obj.optJSONObject("placementConfig")

@@ -581,10 +581,10 @@ class ProfileViewModel(
             } else {
                 profile.bannerType == item.mediaType && profile.bannerValue == item.mediaValue
             }
-            StoreCategory.FRAME -> if (profile.equippedFrameId.isNotBlank()) {
-                profile.equippedFrameId == item.itemId
-            } else {
-                profile.frameMediaType == MediaSourceType.PRESET &&
+            StoreCategory.FRAME -> when {
+                ModularFrameConfig.isNoFrame(profile.frameMediaType, profile.frameMediaValue) -> false
+                profile.equippedFrameId.isNotBlank() -> profile.equippedFrameId == item.itemId
+                else -> profile.frameMediaType == MediaSourceType.PRESET &&
                     item.mediaType == MediaSourceType.PRESET &&
                     profile.activeFrame.shape == item.frameConfig.shape &&
                     profile.activeFrame.strokeStyle == item.frameConfig.strokeStyle &&
@@ -687,7 +687,7 @@ class ProfileViewModel(
                     StoreCategory.FRAME -> current.copy(
                         activeFrame = ModularFrameConfig(),
                         frameMediaType = MediaSourceType.PRESET,
-                        frameMediaValue = "",
+                        frameMediaValue = ModularFrameConfig.NO_FRAME_VALUE,
                         equippedFrameId = "",
                     )
                     StoreCategory.EFFECT -> current.copy(
@@ -700,10 +700,15 @@ class ProfileViewModel(
                     updatedAtMs = System.currentTimeMillis(),
                 )
                 preferences.saveLocalProfileFor(currentUserId, updated)
+                val actionMessage = if (category == StoreCategory.FRAME) {
+                    "Marco quitado."
+                } else {
+                    "${category.singularLabel} restablecido."
+                }
                 if (!isGuest) {
                     val res = communityRepo.upsertPublicProfile(updated)
                     if (res.isSuccess) {
-                        postNotice("${category.singularLabel} restablecido.", NotificationSeverity.INFO, dedupKey = "store_unequip")
+                        postNotice(actionMessage, NotificationSeverity.INFO, dedupKey = "store_unequip")
                     } else {
                         postNotice(
                             res.exceptionOrNull()?.localizedMessage ?: "No se pudo actualizar el perfil.",
@@ -711,7 +716,7 @@ class ProfileViewModel(
                         )
                     }
                 } else {
-                    postNotice("${category.singularLabel} restablecido (local).", NotificationSeverity.INFO, dedupKey = "store_unequip")
+                    postNotice("$actionMessage (local)", NotificationSeverity.INFO, dedupKey = "store_unequip")
                 }
             } finally {
                 _isStoreBusy.value = false
@@ -792,6 +797,7 @@ class ProfileViewModel(
         mediaType: MediaSourceType,
         mediaValue: String,
         feedbackLabel: String = "Avatar actualizado",
+        placementConfig: CosmeticPlacementConfig? = null,
     ) {
         val cleanVal = mediaValue.trim().ifBlank { ProfileArtworkCatalog.DEFAULT_AVATAR_ID }
         val matchingStarterId = if (mediaType == MediaSourceType.PRESET) {
@@ -805,10 +811,15 @@ class ProfileViewModel(
             successMessage = "$feedbackLabel y sincronizado.",
             dedupKey = "profile_media_avatar",
         ) { current ->
+            val nextPlacement = placementConfig?.clamped()
             current.copy(
                 avatarType = mediaType,
                 avatarValue = cleanVal,
                 equippedAvatarId = matchingStarterId,
+                placementConfig = nextPlacement ?: current.placementConfig,
+                frameScale = nextPlacement?.profileScale ?: current.frameScale,
+                bannerAlignX = nextPlacement?.bannerAlignX ?: current.bannerAlignX,
+                bannerAlignY = nextPlacement?.bannerAlignY ?: current.bannerAlignY,
             )
         }
     }
@@ -817,6 +828,7 @@ class ProfileViewModel(
         mediaType: MediaSourceType,
         mediaValue: String,
         feedbackLabel: String = "Banner actualizado",
+        placementConfig: CosmeticPlacementConfig? = null,
     ) {
         val cleanVal = mediaValue.trim().ifBlank { ProfileArtworkCatalog.DEFAULT_BANNER_ID }
         val matchingStarterId = if (mediaType == MediaSourceType.PRESET) {
@@ -830,10 +842,15 @@ class ProfileViewModel(
             successMessage = "$feedbackLabel y sincronizado.",
             dedupKey = "profile_media_banner",
         ) { current ->
+            val nextPlacement = placementConfig?.clamped()
             current.copy(
                 bannerType = mediaType,
                 bannerValue = cleanVal,
                 equippedBannerId = matchingStarterId,
+                placementConfig = nextPlacement ?: current.placementConfig,
+                frameScale = nextPlacement?.profileScale ?: current.frameScale,
+                bannerAlignX = nextPlacement?.bannerAlignX ?: current.bannerAlignX,
+                bannerAlignY = nextPlacement?.bannerAlignY ?: current.bannerAlignY,
             )
         }
     }
@@ -842,17 +859,31 @@ class ProfileViewModel(
         mediaType: MediaSourceType,
         mediaValue: String,
         feedbackLabel: String = "Marco actualizado",
+        placementConfig: CosmeticPlacementConfig? = null,
     ) {
         val effectiveType = if (mediaValue.isBlank()) MediaSourceType.PRESET else mediaType
-        val effectiveValue = if (effectiveType == MediaSourceType.PRESET) "" else mediaValue.trim()
+        val effectiveValue = if (effectiveType == MediaSourceType.PRESET) {
+            if (ModularFrameConfig.isNoFrame(effectiveType, mediaValue)) {
+                ModularFrameConfig.NO_FRAME_VALUE
+            } else {
+                ""
+            }
+        } else {
+            mediaValue.trim()
+        }
         updateAndSyncProfile(
             successMessage = "$feedbackLabel y sincronizado.",
             dedupKey = "profile_media_frame",
         ) { current ->
+            val nextPlacement = placementConfig?.clamped()
             current.copy(
                 frameMediaType = effectiveType,
                 frameMediaValue = effectiveValue,
                 equippedFrameId = "",
+                placementConfig = nextPlacement ?: current.placementConfig,
+                frameScale = nextPlacement?.profileScale ?: current.frameScale,
+                bannerAlignX = nextPlacement?.bannerAlignX ?: current.bannerAlignX,
+                bannerAlignY = nextPlacement?.bannerAlignY ?: current.bannerAlignY,
             )
         }
     }

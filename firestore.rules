@@ -106,9 +106,9 @@ service cloud.firestore {
              frame.size() == 10 &&
              frame.shape in ['CIRCLE', 'SQUIRCLE', 'HEXAGON', 'OCTAGON'] &&
              frame.strokeStyle in ['SOLID', 'ROTATING_GRADIENT', 'NEON_PULSE', 'DOUBLE_PRISM'] &&
-             isValidHexColor(frame.primaryColorHex) &&
-             isValidHexColor(frame.secondaryColorHex) &&
-             isValidHexColor(frame.tertiaryColorHex) &&
+             frame.primaryColorHex.matches('^#[0-9a-fA-F]{6,8}$') &&
+             frame.secondaryColorHex.matches('^#[0-9a-fA-F]{6,8}$') &&
+             frame.tertiaryColorHex.matches('^#[0-9a-fA-F]{6,8}$') &&
              frame.strokeWidthDp >= 1.5 && frame.strokeWidthDp <= 8.0 &&
              frame.glowRadiusDp >= 0.0 && frame.glowRadiusDp <= 24.0 &&
              frame.doubleRing is bool &&
@@ -120,8 +120,8 @@ service cloud.firestore {
       return effect is map &&
              effect.size() == 5 &&
              effect.effectType in ['NONE', 'ORBIT_HALO', 'PULSE_AURA', 'CYBER_SCAN', 'RISING_PARTICLES', 'PRISM_WAVE'] &&
-             isValidHexColor(effect.accentColorHex) &&
-             isValidHexColor(effect.secondaryColorHex) &&
+             effect.accentColorHex.matches('^#[0-9a-fA-F]{6,8}$') &&
+             effect.secondaryColorHex.matches('^#[0-9a-fA-F]{6,8}$') &&
              effect.speedMultiplier >= 0.25 && effect.speedMultiplier <= 3.0 &&
              effect.intensity >= 0.1 && effect.intensity <= 1.0;
     }
@@ -130,10 +130,10 @@ service cloud.firestore {
       return grad is map &&
              grad.size() == 9 &&
              grad.style in ['SOFT_FADE', 'BLOOD_DRIPS', 'CYBERPUNK_GRID', 'AURORA_WAVE', 'INK_SPLASH', 'RADIAL_HALO'] &&
-             isValidHexColor(grad.topColorHex) &&
-             isValidHexColor(grad.midColorHex) &&
-             isValidHexColor(grad.bottomColorHex) &&
-             isValidHexColor(grad.accentColorHex) &&
+             grad.topColorHex.matches('^#[0-9a-fA-F]{6,8}$') &&
+             grad.midColorHex.matches('^#[0-9a-fA-F]{6,8}$') &&
+             grad.bottomColorHex.matches('^#[0-9a-fA-F]{6,8}$') &&
+             grad.accentColorHex.matches('^#[0-9a-fA-F]{6,8}$') &&
              grad.coverage >= 0.25 && grad.coverage <= 1.0 &&
              grad.intensity >= 0.15 && grad.intensity <= 1.0 &&
              grad.patternScale >= 0.5 && grad.patternScale <= 2.0 &&
@@ -143,18 +143,18 @@ service cloud.firestore {
     function isValidCosmeticPlacement(cfg) {
       return cfg is map &&
              cfg.size() == 12 &&
-             cfg.profileScale >= 0.75 && cfg.profileScale <= 1.45 &&
-             cfg.profileOffsetX >= -0.35 && cfg.profileOffsetX <= 0.35 &&
-             cfg.profileOffsetY >= -0.35 && cfg.profileOffsetY <= 0.35 &&
-             cfg.bannerAlignX >= -1.0 && cfg.bannerAlignX <= 1.0 &&
-             cfg.bannerAlignY >= -1.0 && cfg.bannerAlignY <= 1.0 &&
-             cfg.bannerZoom >= 1.0 && cfg.bannerZoom <= 1.85 &&
-             cfg.commentScale >= 0.75 && cfg.commentScale <= 1.45 &&
-             cfg.commentOffsetX >= -0.35 && cfg.commentOffsetX <= 0.35 &&
-             cfg.commentOffsetY >= -0.35 && cfg.commentOffsetY <= 0.35 &&
-             cfg.commentBannerAlignX >= -1.0 && cfg.commentBannerAlignX <= 1.0 &&
-             cfg.commentBannerAlignY >= -1.0 && cfg.commentBannerAlignY <= 1.0 &&
-             cfg.commentBannerZoom >= 1.0 && cfg.commentBannerZoom <= 1.85;
+             cfg.profileScale >= 0.60 && cfg.profileScale <= 1.85 &&
+             math.abs(cfg.profileOffsetX) <= 0.45 &&
+             math.abs(cfg.profileOffsetY) <= 0.45 &&
+             math.abs(cfg.bannerAlignX) <= 1.0 &&
+             math.abs(cfg.bannerAlignY) <= 1.0 &&
+             cfg.bannerZoom >= 1.0 && cfg.bannerZoom <= 2.2 &&
+             cfg.commentScale >= 0.60 && cfg.commentScale <= 1.85 &&
+             math.abs(cfg.commentOffsetX) <= 0.45 &&
+             math.abs(cfg.commentOffsetY) <= 0.45 &&
+             math.abs(cfg.commentBannerAlignX) <= 1.0 &&
+             math.abs(cfg.commentBannerAlignY) <= 1.0 &&
+             cfg.commentBannerZoom >= 1.0 && cfg.commentBannerZoom <= 2.2;
     }
 
     function isValidBannerAudio(audio) {
@@ -256,49 +256,83 @@ service cloud.firestore {
       ]);
     }
 
-    // Validation Helper: PublicUserProfile
-    function isValidPublicProfile(data, userId) {
+    // Validation Helper: PublicUserProfile (uses let bindings + math.abs to stay well below 1000-expr limit)
+    function isValidPublicProfileScalars(data, userId) {
+      let handle = data.get('handle', '');
+      let handleLower = data.get('handleLower', '');
+      let fScale = data.get('frameScale', 1.0);
+      let watchMin = data.get('totalWatchMinutes', 0);
+      let mediaTypes = ['PRESET', 'DATA_URI', 'HTTPS_URL'];
       return data.userId == userId &&
              hasOnlyPublicProfileKeys(data) &&
              data.username is string && data.username.size() >= 1 && data.username.size() <= 40 &&
-             (!('handle' in data) || (data.handle is string && (data.handle == '' || data.handle.matches('^[a-z0-9_]{3,24}$')))) &&
-             (!('handleLower' in data) || (data.handleLower is string && (data.handleLower == '' || data.handleLower.matches('^[a-z0-9_]{3,24}$')))) &&
-             (!('usernameLower' in data) || (data.usernameLower is string && data.usernameLower.size() <= 40)) &&
+             (handle == '' || handle.matches('^[a-z0-9_]{3,24}$')) &&
+             (handleLower == handle || handleLower.matches('^[a-z0-9_]{3,24}$')) &&
+             data.get('usernameLower', '').size() <= 40 &&
              data.bio is string && data.bio.size() <= 240 &&
-             (!('currentStatus' in data) || (data.currentStatus is string && data.currentStatus.size() <= 100)) &&
-             data.avatarType in ['PRESET', 'DATA_URI', 'HTTPS_URL'] &&
+             data.get('currentStatus', '').size() <= 100 &&
+             data.avatarType in mediaTypes &&
              data.avatarValue is string && data.avatarValue.size() <= 200000 &&
-             data.bannerType in ['PRESET', 'DATA_URI', 'HTTPS_URL'] &&
+             data.bannerType in mediaTypes &&
              data.bannerValue is string && data.bannerValue.size() <= 250000 &&
-             (!('bannerAlignX' in data) || (data.bannerAlignX >= -1.0 && data.bannerAlignX <= 1.0)) &&
-             (!('bannerAlignY' in data) || (data.bannerAlignY >= -1.0 && data.bannerAlignY <= 1.0)) &&
-             (!('frameScale' in data) || (data.frameScale >= 0.75 && data.frameScale <= 1.45)) &&
-             (!('frameMediaType' in data) || data.frameMediaType in ['PRESET', 'DATA_URI', 'HTTPS_URL']) &&
-             (!('frameMediaValue' in data) || (data.frameMediaValue is string && data.frameMediaValue.size() <= 220000)) &&
-             (!('placementConfig' in data) || isValidCosmeticPlacement(data.placementConfig)) &&
-             (!('bannerAudio' in data) || isValidBannerAudio(data.bannerAudio)) &&
+             math.abs(data.get('bannerAlignX', 0.0)) <= 1.0 &&
+             math.abs(data.get('bannerAlignY', 0.0)) <= 1.0 &&
+             fScale >= 0.60 && fScale <= 1.85 &&
+             data.get('frameMediaType', 'PRESET') in mediaTypes &&
+             data.get('frameMediaValue', '').size() <= 220000 &&
              data.showPublicLibrary is bool &&
              data.visibleStatuses is list && data.visibleStatuses.size() <= 3 &&
              data.badges is list && data.badges.size() <= 4 &&
-             (!('pinnedFavorites' in data) || (data.pinnedFavorites is list && data.pinnedFavorites.size() <= 5)) &&
-             (!('genreStats' in data) || (data.genreStats is list && data.genreStats.size() <= 6)) &&
-             (!('recentActivityTitle' in data) || (data.recentActivityTitle is string && data.recentActivityTitle.size() <= 240)) &&
-             (!('recentActivityDetail' in data) || (data.recentActivityDetail is string && data.recentActivityDetail.size() <= 160)) &&
-             (!('totalWatchMinutes' in data) || (data.totalWatchMinutes >= 0 && data.totalWatchMinutes <= 10000000)) &&
+             data.get('pinnedFavorites', []).size() <= 5 &&
+             data.get('genreStats', []).size() <= 6 &&
+             data.get('recentActivityTitle', '').size() <= 240 &&
+             data.get('recentActivityDetail', '').size() <= 160 &&
+             watchMin >= 0 && watchMin <= 10000000 &&
              data.get('equippedAvatarId', '') is string &&
              data.get('equippedBannerId', '') is string &&
              data.get('equippedFrameId', '') is string &&
              data.get('equippedEffectId', '') is string &&
-             isValidModularFrame(data.activeFrame) &&
-             isValidModularEffect(data.activeEffect) &&
-             (!('bannerGradient' in data) || isValidBannerGradient(data.bannerGradient)) &&
              data.savedCount >= 0 && data.savedCount <= 10000 &&
              data.watchingCount >= 0 && data.watchingCount <= 10000 &&
              data.completedCount >= 0 && data.completedCount <= 10000 &&
              data.watchedEpisodesCount >= 0 && data.watchedEpisodesCount <= 100000 &&
              data.updatedAtMs >= 0 &&
-             isValidTimestamp(data.createdAt) &&
-             isValidTimestamp(data.updatedAt);
+             data.createdAt <= request.time &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidPublicProfile(data, userId) {
+      return isValidPublicProfileScalars(data, userId) &&
+             isValidModularFrame(data.activeFrame) &&
+             isValidModularEffect(data.activeEffect) &&
+             (!('bannerGradient' in data) || isValidBannerGradient(data.bannerGradient)) &&
+             (!('placementConfig' in data) || isValidCosmeticPlacement(data.placementConfig)) &&
+             (!('bannerAudio' in data) || isValidBannerAudio(data.bannerAudio));
+    }
+
+    function isValidPublicProfileUpdate(d, prev, userId) {
+      let changed = d.diff(prev).affectedKeys();
+      return d.userId == prev.userId &&
+             d.createdAt == prev.createdAt &&
+             (request.auth.uid == userId
+               ? (
+                   !isBanned(request.auth.uid) &&
+                   isValidPublicProfileScalars(d, userId) &&
+                   (!changed.hasAny(['activeFrame']) || isValidModularFrame(d.activeFrame)) &&
+                   (!changed.hasAny(['activeEffect']) || isValidModularEffect(d.activeEffect)) &&
+                   (!changed.hasAny(['bannerGradient']) || isValidBannerGradient(d.bannerGradient)) &&
+                   (!changed.hasAny(['placementConfig']) || isValidCosmeticPlacement(d.placementConfig)) &&
+                   (!changed.hasAny(['bannerAudio']) || isValidBannerAudio(d.bannerAudio))
+                 )
+               : (
+                   hasAdminCap('canModerateUsers') &&
+                   changed.hasOnly(['handle', 'handleLower', 'updatedAtMs', 'updatedAt']) &&
+                   isValidHandleFormat(d.get('handle', '')) &&
+                   d.get('handleLower', '') == d.get('handle', '') &&
+                   d.updatedAtMs is int && d.updatedAtMs >= 0 &&
+                   isValidTimestamp(d.updatedAt)
+                 )
+             );
     }
 
     // Validation Helper: UsernameReservation
@@ -525,6 +559,60 @@ service cloud.firestore {
              data.createdAtMs is int && data.createdAtMs >= 0 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: EpisodeComment update (checks auth/diff keys before expensive body regex validator)
+    function isValidEpisodeCommentUpdate(commentId, d, prev) {
+      let changed = d.diff(prev).affectedKeys();
+      let uid = request.auth.uid;
+      return d.commentId == prev.commentId &&
+             d.episodeKey == prev.episodeKey &&
+             d.slug == prev.slug &&
+             d.episodeNumber == prev.episodeNumber &&
+             d.parentCommentId == prev.parentCommentId &&
+             d.authorId == prev.authorId &&
+             d.createdAtMs == prev.createdAtMs &&
+             d.createdAt == prev.createdAt &&
+             (
+               (
+                 changed.hasOnly(['body', 'spoiler', 'edited', 'updatedAt']) &&
+                 prev.authorId == uid &&
+                 prev.deleted == false &&
+                 d.edited == true &&
+                 !isBanned(uid)
+               ) || (
+                 changed.hasOnly(['body', 'spoiler', 'deleted', 'updatedAt']) &&
+                 prev.deleted == false &&
+                 d.deleted == true &&
+                 d.spoiler == false &&
+                 d.body == '' &&
+                 ((prev.authorId == uid && !isBanned(uid)) || hasAdminCap('canModerateUsers'))
+               ) || (
+                 changed.hasOnly(['likesCount', 'updatedAt']) &&
+                 !isBanned(uid) &&
+                 (
+                   (
+                     d.likesCount == prev.likesCount + 1 &&
+                     !exists(/databases/$(database)/documents/episode_comments/$(commentId)/likes/$(uid)) &&
+                     existsAfter(/databases/$(database)/documents/episode_comments/$(commentId)/likes/$(uid))
+                   ) || (
+                     prev.likesCount > 0 &&
+                     d.likesCount == prev.likesCount - 1 &&
+                     exists(/databases/$(database)/documents/episode_comments/$(commentId)/likes/$(uid)) &&
+                     !existsAfter(/databases/$(database)/documents/episode_comments/$(commentId)/likes/$(uid))
+                   )
+                 )
+               ) || (
+                 changed.hasOnly(['repliesCount', 'updatedAt']) &&
+                 prev.parentCommentId == '' &&
+                 (
+                   d.repliesCount == prev.repliesCount + 1 ||
+                   (prev.repliesCount > 0 && d.repliesCount == prev.repliesCount - 1)
+                 ) &&
+                 (!isBanned(uid) || hasAdminCap('canModerateUsers'))
+               )
+             ) &&
+             isValidEpisodeComment(d, commentId);
     }
 
     // Validation Helper: CommentReport
@@ -839,26 +927,11 @@ service cloud.firestore {
       allow create: if isValidId(userId) &&
                        isOwner(userId) &&
                        !isBanned(request.auth.uid) &&
-                       isValidPublicProfile(incoming(), userId);
+                       isValidPublicProfile(request.resource.data, userId);
 
       allow update: if isValidId(userId) &&
-                       isOwner(userId) &&
-                       !isBanned(request.auth.uid) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       isValidPublicProfile(incoming(), userId);
-
-      allow update: if isValidId(userId) &&
-                       hasAdminCap('canModerateUsers') &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'handle', 'handleLower', 'updatedAtMs', 'updatedAt'
-                       ]) &&
-                       isValidHandleFormat(incoming().get('handle', '')) &&
-                       incoming().get('handleLower', '') == incoming().get('handle', '') &&
-                       incoming().updatedAtMs is int && incoming().updatedAtMs >= 0 &&
-                       isValidTimestamp(incoming().updatedAt);
+                       isSignedIn() &&
+                       isValidPublicProfileUpdate(request.resource.data, resource.data, userId);
 
       allow delete: if isValidId(userId) && (isOwner(userId) || hasAdminCap('canModerateUsers'));
 
@@ -1232,54 +1305,7 @@ service cloud.firestore {
 
       allow update: if isValidId(commentId) &&
                        isSignedIn() &&
-                       incoming().commentId == existing().commentId &&
-                       incoming().episodeKey == existing().episodeKey &&
-                       incoming().slug == existing().slug &&
-                       incoming().episodeNumber == existing().episodeNumber &&
-                       incoming().parentCommentId == existing().parentCommentId &&
-                       incoming().authorId == existing().authorId &&
-                       incoming().createdAtMs == existing().createdAtMs &&
-                       incoming().createdAt == existing().createdAt &&
-                       isValidEpisodeComment(incoming(), commentId) &&
-                       (
-                         (
-                           incoming().diff(existing()).affectedKeys().hasOnly(['body', 'spoiler', 'edited', 'updatedAt']) &&
-                           existing().authorId == request.auth.uid &&
-                           existing().deleted == false &&
-                           incoming().edited == true &&
-                           !isBanned(request.auth.uid)
-                         ) || (
-                           incoming().diff(existing()).affectedKeys().hasOnly(['body', 'spoiler', 'deleted', 'updatedAt']) &&
-                           existing().deleted == false &&
-                           incoming().deleted == true &&
-                           incoming().spoiler == false &&
-                           incoming().body == '' &&
-                           ((existing().authorId == request.auth.uid && !isBanned(request.auth.uid)) || hasAdminCap('canModerateUsers'))
-                         ) || (
-                           incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) &&
-                           !isBanned(request.auth.uid) &&
-                           (
-                             (
-                               incoming().likesCount == existing().likesCount + 1 &&
-                               !exists(/databases/$(database)/documents/episode_comments/$(commentId)/likes/$(request.auth.uid)) &&
-                               existsAfter(/databases/$(database)/documents/episode_comments/$(commentId)/likes/$(request.auth.uid))
-                             ) || (
-                               existing().likesCount > 0 &&
-                               incoming().likesCount == existing().likesCount - 1 &&
-                               exists(/databases/$(database)/documents/episode_comments/$(commentId)/likes/$(request.auth.uid)) &&
-                               !existsAfter(/databases/$(database)/documents/episode_comments/$(commentId)/likes/$(request.auth.uid))
-                             )
-                           )
-                         ) || (
-                           incoming().diff(existing()).affectedKeys().hasOnly(['repliesCount', 'updatedAt']) &&
-                           existing().parentCommentId == '' &&
-                           (
-                             incoming().repliesCount == existing().repliesCount + 1 ||
-                             (existing().repliesCount > 0 && incoming().repliesCount == existing().repliesCount - 1)
-                           ) &&
-                           (!isBanned(request.auth.uid) || hasAdminCap('canModerateUsers'))
-                         )
-                       );
+                       isValidEpisodeCommentUpdate(commentId, request.resource.data, resource.data);
 
       allow delete: if isValidId(commentId) &&
                        isSignedIn() &&

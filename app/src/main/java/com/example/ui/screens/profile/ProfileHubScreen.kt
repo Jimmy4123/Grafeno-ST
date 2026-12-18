@@ -526,9 +526,15 @@ fun ProfileHubScreen(
                         onEquipOwned = viewModel::equipStoreItem,
                         onUnequipCategory = viewModel::unequipStoreCategory,
                         onApplyAdjustments = viewModel::saveCustomizationAdjustments,
-                        onImportAvatarMedia = viewModel::selectOrImportAvatar,
-                        onImportBannerMedia = viewModel::selectOrImportBanner,
-                        onImportFrameMedia = viewModel::importCustomFrameMedia,
+                        onImportAvatarMedia = { type, value, label, placement ->
+                            viewModel.selectOrImportAvatar(type, value, label, placement)
+                        },
+                        onImportBannerMedia = { type, value, label, placement ->
+                            viewModel.selectOrImportBanner(type, value, label, placement)
+                        },
+                        onImportFrameMedia = { type, value, label, placement ->
+                            viewModel.importCustomFrameMedia(type, value, label, placement)
+                        },
                         onUpdateBannerAudio = viewModel::updateBannerAudio,
                         isItemOwned = { item -> viewModel.isItemOwned(item, walletState) },
                         isItemEquipped = { item -> viewModel.isItemEquipped(item, ownProfile) },

@@ -1631,18 +1631,18 @@ test("PublicUserProfile & StoreCosmeticItem: placementConfig, bannerAudio, and c
   const ts = pastDate();
 
   const validPlacement = {
-    profileScale: 1.25,
-    profileOffsetX: -0.1,
-    profileOffsetY: -0.15,
+    profileScale: 1.75,
+    profileOffsetX: -0.42,
+    profileOffsetY: 0.38,
     bannerAlignX: 0.2,
     bannerAlignY: -0.3,
-    bannerZoom: 1.35,
-    commentScale: 0.95,
-    commentOffsetX: 0.05,
-    commentOffsetY: -0.05,
+    bannerZoom: 2.1,
+    commentScale: 0.65,
+    commentOffsetX: 0.40,
+    commentOffsetY: -0.35,
     commentBannerAlignX: 0.0,
     commentBannerAlignY: 0.1,
-    commentBannerZoom: 1.15,
+    commentBannerZoom: 2.0,
   };
   const validAudio = {
     sourceType: "DATA_URI",
@@ -1657,6 +1657,7 @@ test("PublicUserProfile & StoreCosmeticItem: placementConfig, bannerAudio, and c
   await assertSucceeds(
     aliceDb.collection("public_profiles").doc(ALICE_UID).set({
       ...validPublicProfilePayload(ALICE_UID),
+      frameScale: 1.75,
       frameMediaType: "DATA_URI",
       frameMediaValue: "data:image/png;base64,iVBORw0KGgo=",
       placementConfig: validPlacement,
@@ -2004,6 +2005,161 @@ test("episode_comments: public read, auth/anti-injection/rate-limit/ban enforcem
     })
   );
 });
+
+test("public_profiles: full 40-field Android payload create, update, atomic handle rename, and invalid field rejection", async () => {
+  const uid = "full_profile_uid_01";
+  const db = testEnv.authenticatedContext(uid, {
+    email: "user@example.com",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(500);
+  const fullPayload = {
+    userId: uid,
+    username: "Explorador",
+    handle: "explorador_01",
+    handleLower: "explorador_01",
+    usernameLower: "explorador",
+    bio: "Fanático del anime clásico y ciencia ficción.",
+    currentStatus: "Viendo episodios nuevos",
+    avatarType: "PRESET",
+    avatarValue: "avatar_default",
+    bannerType: "PRESET",
+    bannerValue: "banner_default",
+    bannerAlignX: 0.0,
+    bannerAlignY: 0.0,
+    frameScale: 1.0,
+    showPublicLibrary: true,
+    visibleStatuses: ["WATCHING", "PLAN_TO_WATCH", "COMPLETED"],
+    badges: ["Coleccionista", "Explorador"],
+    pinnedFavorites: [
+      { slug: "one-piece", title: "One Piece", posterUrl: "https://example.com/p.jpg", categoryName: "TV Anime", score: 8.7 },
+    ],
+    genreStats: [
+      { genre: "Acción", count: 5, percentage: 100 },
+    ],
+    recentActivityTitle: "One Piece",
+    recentActivityDetail: "Visto episodio 10",
+    totalWatchMinutes: 240,
+    activeFrame: {
+      shape: "CIRCLE",
+      strokeStyle: "ROTATING_GRADIENT",
+      primaryColorHex: "#33C9FF",
+      secondaryColorHex: "#7B4DFF",
+      tertiaryColorHex: "#22D3EE",
+      strokeWidthDp: 3.5,
+      glowRadiusDp: 12.0,
+      doubleRing: true,
+      ornament: "NONE",
+      speedMultiplier: 1.0,
+    },
+    activeEffect: {
+      effectType: "ORBIT_HALO",
+      accentColorHex: "#33C9FF",
+      secondaryColorHex: "#7B4DFF",
+      speedMultiplier: 1.0,
+      intensity: 0.7,
+    },
+    bannerGradient: {
+      style: "SOFT_FADE",
+      topColorHex: "#060E1F",
+      midColorHex: "#0A1A36",
+      bottomColorHex: "#060B16",
+      accentColorHex: "#38BDF8",
+      coverage: 0.72,
+      intensity: 0.92,
+      patternScale: 1.0,
+      animated: true,
+    },
+    frameMediaType: "PRESET",
+    frameMediaValue: "",
+    placementConfig: {
+      profileScale: 1.0,
+      profileOffsetX: 0.0,
+      profileOffsetY: 0.0,
+      bannerAlignX: 0.0,
+      bannerAlignY: 0.0,
+      bannerZoom: 1.0,
+      commentScale: 1.0,
+      commentOffsetX: 0.0,
+      commentOffsetY: 0.0,
+      commentBannerAlignX: 0.0,
+      commentBannerAlignY: 0.0,
+      commentBannerZoom: 1.0,
+    },
+    bannerAudio: {
+      sourceType: "NONE",
+      audioValue: "",
+      title: "",
+      mimeType: "audio/mpeg",
+      volume: 0.72,
+      loop: true,
+    },
+    equippedAvatarId: "",
+    equippedBannerId: "",
+    equippedFrameId: "",
+    equippedEffectId: "",
+    savedCount: 1,
+    watchingCount: 1,
+    completedCount: 0,
+    watchedEpisodesCount: 10,
+    updatedAtMs: Date.now(),
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Full 40-field CREATE must succeed without hitting the 1,000-expression limit
+  await assertSucceeds(db.collection("public_profiles").doc(uid).set(fullPayload));
+
+  // Full 38-field UPDATE changing every nested map simultaneously must succeed
+  const fullUpdate = {
+    ...fullPayload,
+    bio: "Bio actualizada correctamente.",
+    currentStatus: "Maratón nocturno",
+    activeFrame: { ...fullPayload.activeFrame, primaryColorHex: "#FF33AA" },
+    activeEffect: { ...fullPayload.activeEffect, intensity: 0.9 },
+    bannerGradient: { ...fullPayload.bannerGradient, coverage: 0.85 },
+    placementConfig: { ...fullPayload.placementConfig, profileScale: 1.15, bannerZoom: 1.25 },
+    bannerAudio: { ...fullPayload.bannerAudio, volume: 0.5 },
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(200),
+  };
+  delete fullUpdate.userId;
+  delete fullUpdate.createdAt;
+  await assertSucceeds(db.collection("public_profiles").doc(uid).update(fullUpdate));
+
+  // Atomic handle reservation + profile update batch (matching claimProfileAndHandle)
+  const batch = db.batch();
+  batch.set(db.collection("usernames").doc("explorador_nuevo"), {
+    handle: "explorador_nuevo",
+    handleLower: "explorador_nuevo",
+    userId: uid,
+    updatedAtMs: Date.now(),
+    createdAt: pastDate(150),
+    updatedAt: pastDate(150),
+  });
+  batch.update(db.collection("public_profiles").doc(uid), {
+    ...fullUpdate,
+    handle: "explorador_nuevo",
+    handleLower: "explorador_nuevo",
+    updatedAt: pastDate(150),
+  });
+  await assertSucceeds(batch.commit());
+
+  // Invalid placementConfig and non-string bio must still be rejected
+  await assertFails(
+    db.collection("public_profiles").doc(uid).update({
+      placementConfig: { ...fullUpdate.placementConfig, commentOffsetX: 0.9 },
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(
+    db.collection("public_profiles").doc(uid).update({
+      bio: ["not", "a", "string"],
+      updatedAt: pastDate(100),
+    })
+  );
+});
+
 
 
 

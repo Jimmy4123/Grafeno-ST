@@ -272,9 +272,10 @@ fun ModularFramedAvatar(
     val c2 = parseHexColorOrFallback(cfg.secondaryColorHex, KoriPalette.BadgePurple)
     val c3 = parseHexColorOrFallback(cfg.tertiaryColorHex, KoriPalette.BadgeTeal)
 
+    val isNoFrame = ModularFrameConfig.isNoFrame(frameMediaType, frameMediaValue)
     val hasCustomFrameMedia = frameMediaType != MediaSourceType.PRESET && frameMediaValue.isNotBlank()
 
-    val phaseState: State<Float> = if (animate && !hasCustomFrameMedia) {
+    val phaseState: State<Float> = if (animate && !hasCustomFrameMedia && !isNoFrame) {
         val transition = rememberInfiniteTransition(label = "avatar_frame_anim")
         val durationMs = (3200f / cfg.speedMultiplier).toInt().coerceIn(850, 9000)
         transition.animateFloat(
@@ -290,14 +291,23 @@ fun ModularFramedAvatar(
         remember { mutableFloatStateOf(0.25f) }
     }
 
-    val clampedScale = frameScale.coerceIn(0.75f, 1.45f)
-    val safeOffsetX = frameOffsetX.coerceIn(-0.35f, 0.35f)
-    val safeOffsetY = frameOffsetY.coerceIn(-0.35f, 0.35f)
+    val clampedScale = frameScale.coerceIn(
+        com.example.domain.model.CosmeticPlacementBounds.MIN_FRAME_SCALE,
+        com.example.domain.model.CosmeticPlacementBounds.MAX_FRAME_SCALE,
+    )
+    val safeOffsetX = frameOffsetX.coerceIn(
+        -com.example.domain.model.CosmeticPlacementBounds.MAX_FRAME_OFFSET,
+        com.example.domain.model.CosmeticPlacementBounds.MAX_FRAME_OFFSET,
+    )
+    val safeOffsetY = frameOffsetY.coerceIn(
+        -com.example.domain.model.CosmeticPlacementBounds.MAX_FRAME_OFFSET,
+        com.example.domain.model.CosmeticPlacementBounds.MAX_FRAME_OFFSET,
+    )
     val baseSize = size.coerceAtLeast(32.dp)
-    val paddingForFrame = if (hasCustomFrameMedia) {
-        (baseSize * 0.08f).coerceIn(2.dp, 8.dp)
-    } else {
-        (cfg.strokeWidthDp + if (cfg.doubleRing) 4f else 2f).dp
+    val paddingForFrame = when {
+        isNoFrame -> 0.dp
+        hasCustomFrameMedia -> (baseSize * 0.08f).coerceIn(2.dp, 8.dp)
+        else -> (cfg.strokeWidthDp + if (cfg.doubleRing) 4f else 2f).dp
     }
     val innerSize = (baseSize - (paddingForFrame * 2)).coerceAtLeast(22.dp)
     val innerShape = remember(cfg.shape, innerSize) { frameShapeFor(cfg.shape, innerSize) }
@@ -342,7 +352,9 @@ fun ModularFramedAvatar(
                 .clip(innerShape),
         )
 
-        if (hasCustomFrameMedia) {
+        if (isNoFrame) {
+            // Explicitly unequipped: render clean avatar with no border, glow, or image overlay.
+        } else if (hasCustomFrameMedia) {
             when (frameMediaType) {
                 MediaSourceType.DATA_URI -> {
                     val bitmap = rememberDecodedDataUriBitmap(frameMediaValue)
@@ -654,7 +666,10 @@ fun ProfileBannerBackdrop(
             verticalBias = bannerAlignY.coerceIn(-1f, 1f),
         )
     }
-    val safeZoom = bannerZoom.coerceIn(1.0f, 1.85f)
+    val safeZoom = bannerZoom.coerceIn(
+        com.example.domain.model.CosmeticPlacementBounds.MIN_BANNER_ZOOM,
+        com.example.domain.model.CosmeticPlacementBounds.MAX_BANNER_ZOOM,
+    )
 
     val phaseState: State<Float> = if (animate && cfg.effectType != ProfileEffectType.NONE) {
         val transition = rememberInfiniteTransition(label = "profile_effect_anim")

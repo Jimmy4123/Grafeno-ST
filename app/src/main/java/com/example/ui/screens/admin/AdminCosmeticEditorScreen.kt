@@ -81,6 +81,7 @@ import com.example.data.local.ProfileImageProcessor
 import com.example.domain.model.AdminAccessPolicy
 import com.example.domain.model.BannerAudioConfig
 import com.example.domain.model.BannerAudioSourceType
+import com.example.domain.model.CosmeticPlacementBounds
 import com.example.domain.model.CosmeticPlacementConfig
 import com.example.domain.model.FrameOrnament
 import com.example.domain.model.FrameShape
@@ -95,6 +96,8 @@ import com.example.domain.model.StoreCategory
 import com.example.domain.model.StoreCosmeticItem
 import com.example.domain.model.StoreItemRarity
 import com.example.ui.components.GlobalCommentIdentityHeader
+import com.example.ui.components.ImportedMediaDraft
+import com.example.ui.components.MediaImportStudioDialog
 import com.example.ui.components.ModularFramedAvatar
 import com.example.ui.components.ProfileBannerAudioPlayer
 import com.example.ui.components.ProfileBannerBackdrop
@@ -172,6 +175,7 @@ fun AdminCosmeticEditorScreen(
     var isAudioPreviewPlaying by remember(initialItem) { mutableStateOf(false) }
     var isProcessingMedia by remember { mutableStateOf(false) }
     var formError by remember(initialItem) { mutableStateOf<String?>(null) }
+    var pendingImportDraft by remember { mutableStateOf<ImportedMediaDraft?>(null) }
 
     LaunchedEffect(previewTarget, category, bannerAudio.hasAudio) {
         if (previewTarget != AdminCosmeticPreviewTarget.PROFILE ||
@@ -198,10 +202,13 @@ fun AdminCosmeticEditorScreen(
         scope.launch {
             isProcessingMedia = true
             formError = null
-            ProfileImageProcessor.encodePickerUriToDataUri(context, uri, kind)
-                .onSuccess { dataUri ->
-                    mediaType = MediaSourceType.DATA_URI
-                    mediaValue = dataUri
+            ProfileImageProcessor.loadPreviewBitmap(context, uri, kind)
+                .onSuccess { previewBitmap ->
+                    pendingImportDraft = ImportedMediaDraft.ImageDraft(
+                        kind = kind,
+                        sourceBitmap = previewBitmap,
+                        initialPlacement = placementConfig.clamped(),
+                    )
                 }
                 .onFailure { err ->
                     formError = err.localizedMessage ?: "No se pudo procesar la imagen seleccionada."
@@ -231,7 +238,7 @@ fun AdminCosmeticEditorScreen(
                 volume = bannerAudio.volume,
                 loop = bannerAudio.loop,
             ).onSuccess { encoded ->
-                bannerAudio = encoded
+                pendingImportDraft = ImportedMediaDraft.AudioDraft(audioConfig = encoded)
             }.onFailure { err ->
                 formError = err.localizedMessage ?: "No se pudo importar el archivo de audio."
             }
@@ -264,6 +271,24 @@ fun AdminCosmeticEditorScreen(
             frameScale = safePlacement.profileScale,
             placementConfig = safePlacement,
             bannerAudio = if (category == StoreCategory.BANNER) bannerAudio.clamped() else BannerAudioConfig(),
+        )
+    }
+
+    pendingImportDraft?.let { activeDraft ->
+        MediaImportStudioDialog(
+            draft = activeDraft,
+            profileContext = previewProfile,
+            onDismiss = { pendingImportDraft = null },
+            onCommitImage = { _, dataUri, updatedPlacement ->
+                mediaType = MediaSourceType.DATA_URI
+                mediaValue = dataUri
+                placementConfig = updatedPlacement.clamped()
+                pendingImportDraft = null
+            },
+            onCommitAudio = { updatedAudio ->
+                bannerAudio = updatedAudio.clamped()
+                pendingImportDraft = null
+            },
         )
     }
 
@@ -1386,7 +1411,7 @@ private fun AdminPlacementCalibrationCard(
                 CalibrationSlider(
                     label = "Tamaño del marco (${(scale * 100).toInt()}%)",
                     value = scale,
-                    valueRange = 0.75f..1.45f,
+                    valueRange = CosmeticPlacementBounds.MIN_FRAME_SCALE..CosmeticPlacementBounds.MAX_FRAME_SCALE,
                     onValueChange = { v ->
                         onChange(
                             if (isProfileMode) {
@@ -1400,7 +1425,7 @@ private fun AdminPlacementCalibrationCard(
                 CalibrationSlider(
                     label = "Posición horizontal X (${(offsetX * 100).toInt()}%)",
                     value = offsetX,
-                    valueRange = -0.35f..0.35f,
+                    valueRange = -CosmeticPlacementBounds.MAX_FRAME_OFFSET..CosmeticPlacementBounds.MAX_FRAME_OFFSET,
                     onValueChange = { v ->
                         onChange(
                             if (isProfileMode) {
@@ -1414,7 +1439,7 @@ private fun AdminPlacementCalibrationCard(
                 CalibrationSlider(
                     label = "Posición vertical Y (${(offsetY * 100).toInt()}%)",
                     value = offsetY,
-                    valueRange = -0.35f..0.35f,
+                    valueRange = -CosmeticPlacementBounds.MAX_FRAME_OFFSET..CosmeticPlacementBounds.MAX_FRAME_OFFSET,
                     onValueChange = { v ->
                         onChange(
                             if (isProfileMode) {
@@ -1435,7 +1460,7 @@ private fun AdminPlacementCalibrationCard(
                 CalibrationSlider(
                     label = "Zoom del banner (${String.format("%.2fx", zoom)})",
                     value = zoom,
-                    valueRange = 1.0f..1.85f,
+                    valueRange = CosmeticPlacementBounds.MIN_BANNER_ZOOM..CosmeticPlacementBounds.MAX_BANNER_ZOOM,
                     onValueChange = { v ->
                         onChange(
                             if (isProfileMode) {

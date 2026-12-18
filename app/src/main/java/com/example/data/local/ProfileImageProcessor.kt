@@ -36,9 +36,11 @@ object ProfileImageProcessor {
         runCatching {
             val resolver = context.contentResolver
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(uri)?.use { stream ->
+            val boundsStream = resolver.openInputStream(uri)
+                ?: error("No se pudo abrir la imagen seleccionada.")
+            boundsStream.use { stream ->
                 BitmapFactory.decodeStream(stream, null, boundsOpts)
-            } ?: error("No se pudo abrir la imagen seleccionada.")
+            }
 
             val srcW = boundsOpts.outWidth
             val srcH = boundsOpts.outHeight
@@ -54,7 +56,9 @@ object ProfileImageProcessor {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            val rawDecoded = resolver.openInputStream(uri)?.use { stream ->
+            val decodeStream = resolver.openInputStream(uri)
+                ?: error("No se pudo abrir la imagen seleccionada.")
+            val rawDecoded = decodeStream.use { stream ->
                 BitmapFactory.decodeStream(stream, null, decodeOpts)
             } ?: error("No se pudo decodificar la imagen seleccionada.")
 
@@ -81,6 +85,151 @@ object ProfileImageProcessor {
 
             resultDataUri ?: error("La imagen excede el tamaño máximo permitido tras comprimir.")
         }
+    }
+
+    /**
+     * Loads an EXIF-oriented preview bitmap without cropping so the user can manually frame,
+     * zoom, and position the imported asset before encoding the final payload.
+     */
+    suspend fun loadPreviewBitmap(
+        context: Context,
+        uri: Uri,
+        kind: ProfileImageKind,
+        maxSidePx: Int = 1280,
+    ): Result<Bitmap> = withContext(AppDispatchers.io) {
+        runCatching {
+            val resolver = context.contentResolver
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            val boundsStream = resolver.openInputStream(uri)
+                ?: error("No se pudo abrir la imagen seleccionada.")
+            boundsStream.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
+            }
+
+            val srcW = boundsOpts.outWidth
+            val srcH = boundsOpts.outHeight
+            if (srcW <= 0 || srcH <= 0) error("Formato de imagen inválido.")
+
+            val targetMax = if (kind.preserveAlpha) maxSidePx.coerceAtMost(768) else maxSidePx
+            val sampleSize = computeInSampleSize(
+                srcWidth = srcW,
+                srcHeight = srcH,
+                reqWidth = targetMax,
+                reqHeight = targetMax,
+            )
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decodeStream = resolver.openInputStream(uri)
+                ?: error("No se pudo abrir la imagen seleccionada.")
+            val rawDecoded = decodeStream.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            } ?: error("No se pudo decodificar la imagen seleccionada.")
+
+            val exifRotation = readExifRotationDegrees(context, uri)
+            val oriented = rotateBitmapIfNeeded(rawDecoded, exifRotation)
+            if (oriented !== rawDecoded) rawDecoded.recycle()
+
+            if (max(oriented.width, oriented.height) > targetMax) {
+                val fitted = fitInsideSquare(oriented, targetMax, targetMax)
+                if (fitted !== oriented) oriented.recycle()
+                fitted
+            } else {
+                oriented
+            }
+        }
+    }
+
+    /**
+     * Crops an uncropped preview bitmap using Compose-equivalent BiasAlignment + zoom math,
+     * scales to [kind] target dimensions, and encodes as JPEG data URI.
+     */
+    suspend fun encodeCroppedAvatarOrBanner(
+        source: Bitmap,
+        kind: ProfileImageKind,
+        alignX: Float,
+        alignY: Float,
+        zoom: Float,
+    ): Result<String> = withContext(AppDispatchers.io) {
+        runCatching {
+            val prepared = cropAndScaleWithAlignment(
+                source = source,
+                targetW = kind.targetWidth,
+                targetH = kind.targetHeight,
+                alignX = alignX.coerceIn(-1f, 1f),
+                alignY = alignY.coerceIn(-1f, 1f),
+                zoom = zoom.coerceIn(1.0f, 3.0f),
+            )
+            val dataUri = try {
+                encodeOpaqueBitmap(prepared, kind.maxDataUriChars)
+            } finally {
+                if (prepared !== source) prepared.recycle()
+            }
+            dataUri ?: error("La imagen excede el tamaño máximo permitido tras comprimir.")
+        }
+    }
+
+    /**
+     * Encodes an imported transparent frame bitmap fitting inside 256×256 while preserving alpha.
+     */
+    suspend fun encodeFrameBitmap(
+        source: Bitmap,
+        maxDataUriChars: Int = ProfileImageKind.FRAME.maxDataUriChars,
+    ): Result<String> = withContext(AppDispatchers.io) {
+        runCatching {
+            val prepared = fitInsideSquare(
+                source = source,
+                maxW = ProfileImageKind.FRAME.targetWidth,
+                maxH = ProfileImageKind.FRAME.targetHeight,
+            )
+            val dataUri = try {
+                encodeAlphaBitmap(prepared, maxDataUriChars)
+            } finally {
+                if (prepared !== source) prepared.recycle()
+            }
+            dataUri ?: error("El marco excede el tamaño máximo permitido tras comprimir.")
+        }
+    }
+
+    private fun cropAndScaleWithAlignment(
+        source: Bitmap,
+        targetW: Int,
+        targetH: Int,
+        alignX: Float,
+        alignY: Float,
+        zoom: Float,
+    ): Bitmap {
+        val targetRatio = targetW.toFloat() / targetH.toFloat()
+        val srcRatio = source.width.toFloat() / source.height.toFloat()
+
+        // Base crop window matching ContentScale.Crop at zoom = 1.0f
+        val baseCropW: Float
+        val baseCropH: Float
+        if (srcRatio > targetRatio) {
+            baseCropH = source.height.toFloat()
+            baseCropW = min(source.width.toFloat(), baseCropH * targetRatio)
+        } else {
+            baseCropW = source.width.toFloat()
+            baseCropH = min(source.height.toFloat(), baseCropW / targetRatio)
+        }
+
+        val safeZoom = zoom.coerceIn(1.0f, 3.0f)
+        val cropW = (baseCropW / safeZoom).roundToInt().coerceIn(1, source.width)
+        val cropH = (baseCropH / safeZoom).roundToInt().coerceIn(1, source.height)
+
+        // BiasAlignment maps -1..1 -> 0..1 across remaining slack
+        val biasX = (alignX.coerceIn(-1f, 1f) + 1f) * 0.5f
+        val biasY = (alignY.coerceIn(-1f, 1f) + 1f) * 0.5f
+        val maxX = (source.width - cropW).coerceAtLeast(0)
+        val maxY = (source.height - cropH).coerceAtLeast(0)
+        val cropX = (maxX * biasX).roundToInt().coerceIn(0, maxX)
+        val cropY = (maxY * biasY).roundToInt().coerceIn(0, maxY)
+
+        val cropped = Bitmap.createBitmap(source, cropX, cropY, cropW, cropH)
+        val scaled = Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
+        if (scaled !== cropped) cropped.recycle()
+        return scaled
     }
 
     private fun encodeOpaqueBitmap(bitmap: Bitmap, maxDataUriChars: Int): String? {
