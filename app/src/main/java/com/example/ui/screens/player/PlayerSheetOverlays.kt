@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.HorizontalDivider
@@ -61,10 +62,10 @@ enum class PlayerModalSheet {
     AUDIO_AND_SERVERS,
 }
 
-private val NetflixOverlayScrim = Color(0xBD000000)
-private val NetflixPanelBg = Color(0xF2121214)
-private val NetflixPanelCard = Color(0xFF1E1E22)
-private val NetflixAccentRed = Color(0xFFE50914)
+private val SheetOverlayScrim = Color(0xBD000000)
+private val SheetPanelBg = Color(0xF2121214)
+private val SheetPanelCard = Color(0xFF1E1E22)
+private val SheetAccentRed = Color(0xFFE50914)
 
 @Composable
 fun PlayerSheetModalHost(
@@ -88,13 +89,14 @@ fun PlayerSheetModalHost(
     onSwitchToNative: () -> Unit,
     onReturnToIframe: () -> Unit,
     onToggleDirectTouch: () -> Unit,
+    onOpenExternalBrowser: (() -> Unit)? = null,
 ) {
     if (activeSheet == PlayerModalSheet.NONE) return
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(NetflixOverlayScrim)
+            .background(SheetOverlayScrim)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -104,7 +106,7 @@ fun PlayerSheetModalHost(
     ) {
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = NetflixPanelBg,
+            color = SheetPanelBg,
             border = BorderStroke(1.dp, Color(0x26FFFFFF)),
             modifier = Modifier
                 .padding(horizontal = 20.dp, vertical = 16.dp)
@@ -185,7 +187,7 @@ fun PlayerSheetModalHost(
                                             Icon(
                                                 imageVector = Icons.Rounded.Check,
                                                 contentDescription = "Seleccionado",
-                                                tint = NetflixAccentRed,
+                                                tint = SheetAccentRed,
                                             )
                                         }
                                     }
@@ -210,8 +212,8 @@ fun PlayerSheetModalHost(
                                 val isCurrent = ep.number == currentEpisodeNumber
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = if (isCurrent) Color(0xFF2B2B31) else NetflixPanelCard,
-                                    border = if (isCurrent) BorderStroke(1.dp, NetflixAccentRed) else null,
+                                    color = if (isCurrent) Color(0xFF2B2B31) else SheetPanelCard,
+                                    border = if (isCurrent) BorderStroke(1.dp, SheetAccentRed) else null,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
@@ -235,7 +237,7 @@ fun PlayerSheetModalHost(
                                             Icon(
                                                 imageVector = Icons.Rounded.PlayArrow,
                                                 contentDescription = null,
-                                                tint = if (isCurrent) NetflixAccentRed else Color.White,
+                                                tint = if (isCurrent) SheetAccentRed else Color.White,
                                                 modifier = Modifier.size(20.dp),
                                             )
                                             Text(
@@ -249,7 +251,7 @@ fun PlayerSheetModalHost(
                                             Text(
                                                 text = "Reproduciendo",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = NetflixAccentRed,
+                                                color = SheetAccentRed,
                                                 fontWeight = FontWeight.Bold,
                                             )
                                         }
@@ -277,7 +279,7 @@ fun PlayerSheetModalHost(
                                         val selected = selectedAudio == audio
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
-                                            color = if (selected) Color.White else NetflixPanelCard,
+                                            color = if (selected) Color.White else SheetPanelCard,
                                             border = BorderStroke(1.dp, if (selected) Color.White else Color(0x33FFFFFF)),
                                             modifier = Modifier
                                                 .weight(1f)
@@ -317,7 +319,7 @@ fun PlayerSheetModalHost(
                                         if (presentationMode == PlayerPresentationMode.IFRAME_WITH_HUD && capturedNativeAvailable) {
                                             Surface(
                                                 shape = RoundedCornerShape(8.dp),
-                                                color = NetflixAccentRed,
+                                                color = SheetAccentRed,
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .heightIn(min = 48.dp)
@@ -340,7 +342,7 @@ fun PlayerSheetModalHost(
                                         } else if (presentationMode == PlayerPresentationMode.NATIVE_WITH_HUD) {
                                             Surface(
                                                 shape = RoundedCornerShape(8.dp),
-                                                color = NetflixPanelCard,
+                                                color = SheetPanelCard,
                                                 border = BorderStroke(1.dp, Color.White),
                                                 modifier = Modifier
                                                     .weight(1f)
@@ -366,7 +368,7 @@ fun PlayerSheetModalHost(
                                         if (presentationMode == PlayerPresentationMode.IFRAME_WITH_HUD) {
                                             Surface(
                                                 shape = RoundedCornerShape(8.dp),
-                                                color = if (directTouchPassthrough) Color.White else NetflixPanelCard,
+                                                color = if (directTouchPassthrough) Color.White else SheetPanelCard,
                                                 border = BorderStroke(1.dp, Color(0x44FFFFFF)),
                                                 modifier = Modifier
                                                     .weight(1f)
@@ -405,11 +407,30 @@ fun PlayerSheetModalHost(
 
                             if (preparedServers.isNotEmpty()) {
                                 item {
-                                    Text(
-                                        text = "Servidores",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = Color(0xFFB3B3B3),
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "Servidores",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = Color(0xFFB3B3B3),
+                                        )
+                                        if (selectedSource != null && onOpenExternalBrowser != null) {
+                                            IconButton(
+                                                onClick = onOpenExternalBrowser,
+                                                modifier = Modifier.testTag("player_open_external_browser"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.OpenInBrowser,
+                                                    contentDescription = "Abrir en navegador externo",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                                 items(preparedServers, key = { it.source.url }) { entry ->
                                     val isSelected = entry.source == selectedSource
@@ -421,7 +442,7 @@ fun PlayerSheetModalHost(
                                     }
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
-                                        color = if (isSelected) Color(0xFF2B2B31) else NetflixPanelCard,
+                                        color = if (isSelected) Color(0xFF2B2B31) else SheetPanelCard,
                                         border = if (isSelected) BorderStroke(1.dp, Color.White) else null,
                                         modifier = Modifier
                                             .fillMaxWidth()

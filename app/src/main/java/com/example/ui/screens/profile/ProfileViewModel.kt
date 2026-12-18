@@ -14,7 +14,10 @@ import com.example.data.remote.firebase.CommunityProfileRepository
 import com.example.data.remote.firebase.HandleAlreadyTakenException
 import com.example.data.repository.AnimeRepository
 import com.example.domain.model.AdminAccessState
+import com.example.domain.model.BannerAudioConfig
+import com.example.domain.model.BannerAudioSourceType
 import com.example.domain.model.BannerGradientConfig
+import com.example.domain.model.CosmeticPlacementConfig
 import com.example.domain.model.EconomyConfig
 import com.example.domain.model.GenreStatEntry
 import com.example.domain.model.GlobalEventAnnouncement
@@ -581,7 +584,9 @@ class ProfileViewModel(
             StoreCategory.FRAME -> if (profile.equippedFrameId.isNotBlank()) {
                 profile.equippedFrameId == item.itemId
             } else {
-                profile.activeFrame.shape == item.frameConfig.shape &&
+                profile.frameMediaType == MediaSourceType.PRESET &&
+                    item.mediaType == MediaSourceType.PRESET &&
+                    profile.activeFrame.shape == item.frameConfig.shape &&
                     profile.activeFrame.strokeStyle == item.frameConfig.strokeStyle &&
                     profile.activeFrame.ornament == item.frameConfig.ornament
             }
@@ -676,10 +681,13 @@ class ProfileViewModel(
                     StoreCategory.BANNER -> current.copy(
                         bannerType = MediaSourceType.PRESET,
                         bannerValue = ProfileArtworkCatalog.DEFAULT_BANNER_ID,
+                        bannerAudio = BannerAudioConfig(),
                         equippedBannerId = "",
                     )
                     StoreCategory.FRAME -> current.copy(
                         activeFrame = ModularFrameConfig(),
+                        frameMediaType = MediaSourceType.PRESET,
+                        frameMediaValue = "",
                         equippedFrameId = "",
                     )
                     StoreCategory.EFFECT -> current.copy(
@@ -716,6 +724,7 @@ class ProfileViewModel(
         customBannerMessage: String,
     ) {
         val current = ownProfile.value
+        val itemPlacement = item.placementConfig.clamped()
         val updated = when (item.category) {
             StoreCategory.AVATAR -> current.copy(
                 avatarType = item.mediaType,
@@ -725,10 +734,32 @@ class ProfileViewModel(
             StoreCategory.BANNER -> current.copy(
                 bannerType = item.mediaType,
                 bannerValue = item.mediaValue.ifBlank { ProfileArtworkCatalog.DEFAULT_BANNER_ID },
+                bannerAudio = item.bannerAudio.clamped(),
+                bannerAlignX = itemPlacement.bannerAlignX,
+                bannerAlignY = itemPlacement.bannerAlignY,
+                placementConfig = current.placementConfig.copy(
+                    bannerAlignX = itemPlacement.bannerAlignX,
+                    bannerAlignY = itemPlacement.bannerAlignY,
+                    bannerZoom = itemPlacement.bannerZoom,
+                    commentBannerAlignX = itemPlacement.commentBannerAlignX,
+                    commentBannerAlignY = itemPlacement.commentBannerAlignY,
+                    commentBannerZoom = itemPlacement.commentBannerZoom,
+                ).clamped(),
                 equippedBannerId = item.itemId,
             )
             StoreCategory.FRAME -> current.copy(
                 activeFrame = item.frameConfig.clamped(),
+                frameMediaType = item.mediaType,
+                frameMediaValue = if (item.mediaType == MediaSourceType.PRESET) "" else item.mediaValue,
+                frameScale = itemPlacement.profileScale,
+                placementConfig = current.placementConfig.copy(
+                    profileScale = itemPlacement.profileScale,
+                    profileOffsetX = itemPlacement.profileOffsetX,
+                    profileOffsetY = itemPlacement.profileOffsetY,
+                    commentScale = itemPlacement.commentScale,
+                    commentOffsetX = itemPlacement.commentOffsetX,
+                    commentOffsetY = itemPlacement.commentOffsetY,
+                ).clamped(),
                 equippedFrameId = item.itemId,
             )
             StoreCategory.EFFECT -> current.copy(
@@ -757,6 +788,126 @@ class ProfileViewModel(
         }
     }
 
+    fun selectOrImportAvatar(
+        mediaType: MediaSourceType,
+        mediaValue: String,
+        feedbackLabel: String = "Avatar actualizado",
+    ) {
+        val cleanVal = mediaValue.trim().ifBlank { ProfileArtworkCatalog.DEFAULT_AVATAR_ID }
+        val matchingStarterId = if (mediaType == MediaSourceType.PRESET) {
+            StarterCosmeticsCatalog.storeStarterItems
+                .firstOrNull { it.category == StoreCategory.AVATAR && it.mediaType == MediaSourceType.PRESET && it.mediaValue == cleanVal && it.isFreeStarter }
+                ?.itemId.orEmpty()
+        } else {
+            ""
+        }
+        updateAndSyncProfile(
+            successMessage = "$feedbackLabel y sincronizado.",
+            dedupKey = "profile_media_avatar",
+        ) { current ->
+            current.copy(
+                avatarType = mediaType,
+                avatarValue = cleanVal,
+                equippedAvatarId = matchingStarterId,
+            )
+        }
+    }
+
+    fun selectOrImportBanner(
+        mediaType: MediaSourceType,
+        mediaValue: String,
+        feedbackLabel: String = "Banner actualizado",
+    ) {
+        val cleanVal = mediaValue.trim().ifBlank { ProfileArtworkCatalog.DEFAULT_BANNER_ID }
+        val matchingStarterId = if (mediaType == MediaSourceType.PRESET) {
+            StarterCosmeticsCatalog.storeStarterItems
+                .firstOrNull { it.category == StoreCategory.BANNER && it.mediaType == MediaSourceType.PRESET && it.mediaValue == cleanVal && it.isFreeStarter }
+                ?.itemId.orEmpty()
+        } else {
+            ""
+        }
+        updateAndSyncProfile(
+            successMessage = "$feedbackLabel y sincronizado.",
+            dedupKey = "profile_media_banner",
+        ) { current ->
+            current.copy(
+                bannerType = mediaType,
+                bannerValue = cleanVal,
+                equippedBannerId = matchingStarterId,
+            )
+        }
+    }
+
+    fun importCustomFrameMedia(
+        mediaType: MediaSourceType,
+        mediaValue: String,
+        feedbackLabel: String = "Marco actualizado",
+    ) {
+        val effectiveType = if (mediaValue.isBlank()) MediaSourceType.PRESET else mediaType
+        val effectiveValue = if (effectiveType == MediaSourceType.PRESET) "" else mediaValue.trim()
+        updateAndSyncProfile(
+            successMessage = "$feedbackLabel y sincronizado.",
+            dedupKey = "profile_media_frame",
+        ) { current ->
+            current.copy(
+                frameMediaType = effectiveType,
+                frameMediaValue = effectiveValue,
+                equippedFrameId = "",
+            )
+        }
+    }
+
+    fun updateBannerAudio(
+        audioConfig: BannerAudioConfig,
+        feedbackMessage: String = if (audioConfig.hasAudio) {
+            "Sonido del banner guardado para tu perfil."
+        } else {
+            "Sonido del banner eliminado."
+        },
+    ) {
+        val cleanAudio = audioConfig.clamped()
+        updateAndSyncProfile(
+            successMessage = feedbackMessage,
+            dedupKey = "profile_media_audio",
+        ) { current ->
+            current.copy(bannerAudio = cleanAudio)
+        }
+    }
+
+    private fun updateAndSyncProfile(
+        successMessage: String,
+        dedupKey: String,
+        transform: (PublicUserProfile) -> PublicUserProfile,
+    ) {
+        if (_isStoreBusy.value) return
+        _isStoreBusy.value = true
+        viewModelScope.launch {
+            try {
+                val updated = transform(ownProfile.value).copy(
+                    userId = if (isGuest) "guest" else currentUserId,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+                preferences.saveLocalProfileFor(currentUserId, updated)
+                if (!isGuest) {
+                    val res = communityRepo.upsertPublicProfile(updated)
+                    if (res.isSuccess) {
+                        postNotice(successMessage, NotificationSeverity.SUCCESS, dedupKey = dedupKey)
+                    } else {
+                        postNotice(
+                            res.exceptionOrNull()?.localizedMessage ?: "No se pudo sincronizar con la nube.",
+                            NotificationSeverity.ERROR,
+                            dedupKey = dedupKey,
+                        )
+                    }
+                } else {
+                    postNotice("$successMessage (modo local)", NotificationSeverity.INFO, dedupKey = dedupKey)
+                }
+            } finally {
+                _isStoreBusy.value = false
+            }
+        }
+    }
+
     fun saveCustomizationAdjustments(
         framePrimaryHex: String,
         frameSecondaryHex: String,
@@ -767,6 +918,8 @@ class ProfileViewModel(
         bannerAlignY: Float,
         frameScale: Float,
         bannerGradient: BannerGradientConfig,
+        placementConfig: CosmeticPlacementConfig? = null,
+        bannerAudio: BannerAudioConfig? = null,
     ) {
         if (_isStoreBusy.value) return
         _isStoreBusy.value = true
@@ -784,12 +937,20 @@ class ProfileViewModel(
                     speedMultiplier = effectSpeed.coerceIn(0.25f, 3.0f),
                 ).clamped()
                 val updatedGradient = bannerGradient.clamped()
+                val updatedPlacement = (placementConfig ?: current.placementConfig.copy(
+                    bannerAlignX = bannerAlignX,
+                    bannerAlignY = bannerAlignY,
+                    profileScale = frameScale,
+                )).clamped()
+                val updatedAudio = (bannerAudio ?: current.bannerAudio).clamped()
 
                 val updated = current.copy(
                     userId = if (isGuest) "guest" else currentUserId,
-                    bannerAlignX = bannerAlignX.coerceIn(-1f, 1f),
-                    bannerAlignY = bannerAlignY.coerceIn(-1f, 1f),
-                    frameScale = frameScale.coerceIn(0.85f, 1.15f),
+                    bannerAlignX = updatedPlacement.bannerAlignX,
+                    bannerAlignY = updatedPlacement.bannerAlignY,
+                    frameScale = updatedPlacement.profileScale,
+                    placementConfig = updatedPlacement,
+                    bannerAudio = updatedAudio,
                     activeFrame = updatedFrame,
                     activeEffect = updatedEffect,
                     bannerGradient = updatedGradient,

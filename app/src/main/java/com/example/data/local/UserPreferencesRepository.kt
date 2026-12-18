@@ -291,6 +291,10 @@ class UserPreferencesRepository(private val context: Context) {
             put("activeFrame", encodeFrameJson(p.activeFrame))
             put("activeEffect", encodeEffectJson(p.activeEffect))
             put("bannerGradient", encodeBannerGradientJson(p.bannerGradient))
+            put("frameMediaType", p.frameMediaType.name)
+            put("frameMediaValue", p.frameMediaValue)
+            put("placementConfig", encodePlacementJson(p.effectiveProfilePlacement))
+            put("bannerAudio", encodeBannerAudioJson(p.bannerAudio))
             put("equippedAvatarId", p.equippedAvatarId)
             put("equippedBannerId", p.equippedBannerId)
             put("equippedFrameId", p.equippedFrameId)
@@ -325,6 +329,19 @@ class UserPreferencesRepository(private val context: Context) {
             val handleVal = com.example.domain.model.HandleValidator.normalize(
                 obj.optString("handleLower", "").ifBlank { obj.optString("handle", "") },
             )
+            val legacyScale = obj.optDouble("frameScale", 1.0).toFloat().coerceIn(0.75f, 1.45f)
+            val legacyAlignX = obj.optDouble("bannerAlignX", 0.0).toFloat().coerceIn(-1f, 1f)
+            val legacyAlignY = obj.optDouble("bannerAlignY", 0.0).toFloat().coerceIn(-1f, 1f)
+            val placementObj = obj.optJSONObject("placementConfig")
+            val parsedPlacement = if (placementObj != null) {
+                decodePlacementJson(placementObj)
+            } else {
+                com.example.domain.model.CosmeticPlacementConfig(
+                    profileScale = legacyScale,
+                    bannerAlignX = legacyAlignX,
+                    bannerAlignY = legacyAlignY,
+                ).clamped()
+            }
             com.example.domain.model.PublicUserProfile(
                 userId = obj.optString("userId", ""),
                 username = usernameVal,
@@ -339,9 +356,9 @@ class UserPreferencesRepository(private val context: Context) {
                 bannerType = com.example.domain.model.MediaSourceType.fromName(obj.optString("bannerType")),
                 bannerValue = obj.optString("bannerValue", com.example.domain.model.ProfileArtworkCatalog.DEFAULT_BANNER_ID)
                     .ifBlank { com.example.domain.model.ProfileArtworkCatalog.DEFAULT_BANNER_ID },
-                bannerAlignX = obj.optDouble("bannerAlignX", 0.0).toFloat().coerceIn(-1f, 1f),
-                bannerAlignY = obj.optDouble("bannerAlignY", 0.0).toFloat().coerceIn(-1f, 1f),
-                frameScale = obj.optDouble("frameScale", 1.0).toFloat().coerceIn(0.85f, 1.15f),
+                bannerAlignX = legacyAlignX,
+                bannerAlignY = legacyAlignY,
+                frameScale = legacyScale,
                 showPublicLibrary = obj.optBoolean("showPublicLibrary", true),
                 visibleStatuses = statuses,
                 badges = badges,
@@ -353,6 +370,10 @@ class UserPreferencesRepository(private val context: Context) {
                 activeFrame = decodeFrameJson(obj.optJSONObject("activeFrame")),
                 activeEffect = decodeEffectJson(obj.optJSONObject("activeEffect")),
                 bannerGradient = decodeBannerGradientJson(obj.optJSONObject("bannerGradient")),
+                frameMediaType = com.example.domain.model.MediaSourceType.fromName(obj.optString("frameMediaType")),
+                frameMediaValue = obj.optString("frameMediaValue", ""),
+                placementConfig = parsedPlacement,
+                bannerAudio = decodeBannerAudioJson(obj.optJSONObject("bannerAudio")),
                 equippedAvatarId = obj.optString("equippedAvatarId", ""),
                 equippedBannerId = obj.optString("equippedBannerId", ""),
                 equippedFrameId = obj.optString("equippedFrameId", ""),
@@ -598,6 +619,64 @@ class UserPreferencesRepository(private val context: Context) {
             intensity = obj.optDouble("intensity", 0.92).toFloat(),
             patternScale = obj.optDouble("patternScale", 1.0).toFloat(),
             animated = obj.optBoolean("animated", true),
+        ).clamped()
+    }
+
+    private fun encodePlacementJson(p: com.example.domain.model.CosmeticPlacementConfig): org.json.JSONObject =
+        org.json.JSONObject().apply {
+            val c = p.clamped()
+            put("profileScale", c.profileScale.toDouble())
+            put("profileOffsetX", c.profileOffsetX.toDouble())
+            put("profileOffsetY", c.profileOffsetY.toDouble())
+            put("bannerAlignX", c.bannerAlignX.toDouble())
+            put("bannerAlignY", c.bannerAlignY.toDouble())
+            put("bannerZoom", c.bannerZoom.toDouble())
+            put("commentScale", c.commentScale.toDouble())
+            put("commentOffsetX", c.commentOffsetX.toDouble())
+            put("commentOffsetY", c.commentOffsetY.toDouble())
+            put("commentBannerAlignX", c.commentBannerAlignX.toDouble())
+            put("commentBannerAlignY", c.commentBannerAlignY.toDouble())
+            put("commentBannerZoom", c.commentBannerZoom.toDouble())
+        }
+
+    private fun decodePlacementJson(obj: org.json.JSONObject?): com.example.domain.model.CosmeticPlacementConfig {
+        if (obj == null) return com.example.domain.model.CosmeticPlacementConfig()
+        return com.example.domain.model.CosmeticPlacementConfig(
+            profileScale = obj.optDouble("profileScale", 1.0).toFloat(),
+            profileOffsetX = obj.optDouble("profileOffsetX", 0.0).toFloat(),
+            profileOffsetY = obj.optDouble("profileOffsetY", 0.0).toFloat(),
+            bannerAlignX = obj.optDouble("bannerAlignX", 0.0).toFloat(),
+            bannerAlignY = obj.optDouble("bannerAlignY", 0.0).toFloat(),
+            bannerZoom = obj.optDouble("bannerZoom", 1.0).toFloat(),
+            commentScale = obj.optDouble("commentScale", 1.0).toFloat(),
+            commentOffsetX = obj.optDouble("commentOffsetX", 0.0).toFloat(),
+            commentOffsetY = obj.optDouble("commentOffsetY", 0.0).toFloat(),
+            commentBannerAlignX = obj.optDouble("commentBannerAlignX", 0.0).toFloat(),
+            commentBannerAlignY = obj.optDouble("commentBannerAlignY", 0.0).toFloat(),
+            commentBannerZoom = obj.optDouble("commentBannerZoom", 1.0).toFloat(),
+        ).clamped()
+    }
+
+    private fun encodeBannerAudioJson(a: com.example.domain.model.BannerAudioConfig): org.json.JSONObject =
+        org.json.JSONObject().apply {
+            val c = a.clamped()
+            put("sourceType", c.sourceType.name)
+            put("audioValue", c.audioValue)
+            put("title", c.title)
+            put("mimeType", c.mimeType)
+            put("volume", c.volume.toDouble())
+            put("loop", c.loop)
+        }
+
+    private fun decodeBannerAudioJson(obj: org.json.JSONObject?): com.example.domain.model.BannerAudioConfig {
+        if (obj == null) return com.example.domain.model.BannerAudioConfig()
+        return com.example.domain.model.BannerAudioConfig(
+            sourceType = com.example.domain.model.BannerAudioSourceType.fromName(obj.optString("sourceType")),
+            audioValue = obj.optString("audioValue", ""),
+            title = obj.optString("title", ""),
+            mimeType = obj.optString("mimeType", "audio/mpeg").ifBlank { "audio/mpeg" },
+            volume = obj.optDouble("volume", 0.72).toFloat(),
+            loop = obj.optBoolean("loop", true),
         ).clamped()
     }
 

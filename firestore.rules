@@ -140,6 +140,34 @@ service cloud.firestore {
              grad.animated is bool;
     }
 
+    function isValidCosmeticPlacement(cfg) {
+      return cfg is map &&
+             cfg.size() == 12 &&
+             cfg.profileScale >= 0.75 && cfg.profileScale <= 1.45 &&
+             cfg.profileOffsetX >= -0.35 && cfg.profileOffsetX <= 0.35 &&
+             cfg.profileOffsetY >= -0.35 && cfg.profileOffsetY <= 0.35 &&
+             cfg.bannerAlignX >= -1.0 && cfg.bannerAlignX <= 1.0 &&
+             cfg.bannerAlignY >= -1.0 && cfg.bannerAlignY <= 1.0 &&
+             cfg.bannerZoom >= 1.0 && cfg.bannerZoom <= 1.85 &&
+             cfg.commentScale >= 0.75 && cfg.commentScale <= 1.45 &&
+             cfg.commentOffsetX >= -0.35 && cfg.commentOffsetX <= 0.35 &&
+             cfg.commentOffsetY >= -0.35 && cfg.commentOffsetY <= 0.35 &&
+             cfg.commentBannerAlignX >= -1.0 && cfg.commentBannerAlignX <= 1.0 &&
+             cfg.commentBannerAlignY >= -1.0 && cfg.commentBannerAlignY <= 1.0 &&
+             cfg.commentBannerZoom >= 1.0 && cfg.commentBannerZoom <= 1.85;
+    }
+
+    function isValidBannerAudio(audio) {
+      return audio is map &&
+             audio.size() == 6 &&
+             audio.sourceType in ['NONE', 'DATA_URI', 'HTTPS_URL'] &&
+             audio.audioValue is string && audio.audioValue.size() <= 350000 &&
+             audio.title is string && audio.title.size() <= 60 &&
+             audio.mimeType is string && audio.mimeType.size() <= 64 &&
+             audio.volume >= 0.0 && audio.volume <= 1.0 &&
+             audio.loop is bool;
+    }
+
     // Validation Helper: UserProfile
     function isValidUserProfile(data, userId) {
       return data.userId is string && data.userId == userId &&
@@ -221,6 +249,7 @@ service cloud.firestore {
         'frameScale', 'showPublicLibrary', 'visibleStatuses', 'badges', 'pinnedFavorites',
         'genreStats', 'recentActivityTitle', 'recentActivityDetail', 'totalWatchMinutes',
         'activeFrame', 'activeEffect', 'bannerGradient',
+        'frameMediaType', 'frameMediaValue', 'placementConfig', 'bannerAudio',
         'equippedAvatarId', 'equippedBannerId', 'equippedFrameId', 'equippedEffectId',
         'savedCount', 'watchingCount', 'completedCount', 'watchedEpisodesCount',
         'updatedAtMs', 'createdAt', 'updatedAt'
@@ -243,7 +272,11 @@ service cloud.firestore {
              data.bannerValue is string && data.bannerValue.size() <= 250000 &&
              (!('bannerAlignX' in data) || (data.bannerAlignX >= -1.0 && data.bannerAlignX <= 1.0)) &&
              (!('bannerAlignY' in data) || (data.bannerAlignY >= -1.0 && data.bannerAlignY <= 1.0)) &&
-             (!('frameScale' in data) || (data.frameScale >= 0.85 && data.frameScale <= 1.15)) &&
+             (!('frameScale' in data) || (data.frameScale >= 0.75 && data.frameScale <= 1.45)) &&
+             (!('frameMediaType' in data) || data.frameMediaType in ['PRESET', 'DATA_URI', 'HTTPS_URL']) &&
+             (!('frameMediaValue' in data) || (data.frameMediaValue is string && data.frameMediaValue.size() <= 220000)) &&
+             (!('placementConfig' in data) || isValidCosmeticPlacement(data.placementConfig)) &&
+             (!('bannerAudio' in data) || isValidBannerAudio(data.bannerAudio)) &&
              data.showPublicLibrary is bool &&
              data.visibleStatuses is list && data.visibleStatuses.size() <= 3 &&
              data.badges is list && data.badges.size() <= 4 &&
@@ -287,9 +320,11 @@ service cloud.firestore {
              data.rarity in ['ESSENTIAL', 'FEATURED', 'LIMITED'] &&
              data.pricePoints is int && data.pricePoints >= 0 && data.pricePoints <= 100000 &&
              data.mediaType in ['PRESET', 'DATA_URI', 'HTTPS_URL'] &&
-             data.mediaValue is string && data.mediaValue.size() <= 200000 &&
+             data.mediaValue is string && data.mediaValue.size() <= 220000 &&
              isValidModularFrame(data.frameConfig) &&
              isValidModularEffect(data.effectConfig) &&
+             (!('placementConfig' in data) || isValidCosmeticPlacement(data.placementConfig)) &&
+             (!('bannerAudio' in data) || isValidBannerAudio(data.bannerAudio)) &&
              data.active is bool &&
              data.featured is bool &&
              data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
@@ -459,6 +494,48 @@ service cloud.firestore {
              data.action is string && data.action.size() >= 1 && data.action.size() <= 40 &&
              data.targetId is string && data.targetId.size() <= 128 &&
              data.summary is string && data.summary.size() <= 240 &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: safe comment plain text (defense-in-depth alongside client sanitizer)
+    function isSafeCommentBody(body) {
+      return body is string &&
+             !body.matches('(?is).*(<\\s*/?\\s*(script|iframe|object|embed|svg|style|link|meta|img)|javascript\\s*:|vbscript\\s*:|data\\s*:\\s*text/html|on[a-z]+\\s*=).*');
+    }
+
+    // Validation Helper: EpisodeComment
+    function isValidEpisodeComment(data, commentId) {
+      return data.commentId is string && data.commentId == commentId &&
+             data.episodeKey is string && data.episodeKey.size() >= 1 && data.episodeKey.size() <= 180 &&
+             data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 160 &&
+             data.episodeNumber is int && data.episodeNumber >= 0 && data.episodeNumber <= 10000 &&
+             data.parentCommentId is string && (data.parentCommentId == '' || isValidId(data.parentCommentId)) &&
+             data.authorId is string && isValidId(data.authorId) &&
+             data.authorNameSnapshot is string && data.authorNameSnapshot.size() >= 1 && data.authorNameSnapshot.size() <= 40 &&
+             data.authorHandleSnapshot is string && data.authorHandleSnapshot.size() <= 24 &&
+             data.body is string &&
+             ((data.deleted == true && data.body == '') || (data.deleted == false && data.body.size() >= 1 && data.body.size() <= 500 && isSafeCommentBody(data.body))) &&
+             data.spoiler is bool &&
+             data.edited is bool &&
+             data.deleted is bool &&
+             data.likesCount is int && data.likesCount >= 0 && data.likesCount <= 1000000 &&
+             data.repliesCount is int && data.repliesCount >= 0 && data.repliesCount <= 100000 &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: CommentReport
+    function isValidCommentReport(data, reportId) {
+      return data.reportId is string && data.reportId == reportId &&
+             data.commentId is string && isValidId(data.commentId) &&
+             data.episodeKey is string && data.episodeKey.size() >= 1 && data.episodeKey.size() <= 180 &&
+             data.reporterId is string && isValidId(data.reporterId) &&
+             data.reason in ['SPAM', 'SPOILER', 'HARASSMENT', 'INJECTION', 'OTHER'] &&
+             data.details is string && data.details.size() <= 240 &&
+             data.status in ['OPEN', 'REVIEWED', 'DISMISSED'] &&
              data.createdAtMs is int && data.createdAtMs >= 0 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -886,6 +963,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'itemId', 'category', 'title', 'description', 'rarity', 'pricePoints',
                          'mediaType', 'mediaValue', 'frameConfig', 'effectConfig',
+                         'placementConfig', 'bannerAudio',
                          'active', 'featured', 'createdBy', 'updatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidStoreCosmetic(incoming(), itemId);
@@ -899,6 +977,7 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'category', 'title', 'description', 'rarity', 'pricePoints',
                          'mediaType', 'mediaValue', 'frameConfig', 'effectConfig',
+                         'placementConfig', 'bannerAudio',
                          'active', 'featured', 'updatedAtMs', 'updatedAt'
                        ]);
 
@@ -1112,6 +1191,189 @@ service cloud.firestore {
                        isValidAuditLog(incoming(), logId);
 
       allow update, delete: if false;
+    }
+
+    // Collection: /episode_comments/{commentId} (Public read, authenticated write with anti-abuse checks)
+    match /episode_comments/{commentId} {
+      allow get: if isValidId(commentId);
+      allow list: if true;
+
+      allow create: if isValidId(commentId) &&
+                       isSignedIn() &&
+                       !isBanned(request.auth.uid) &&
+                       incoming().keys().hasAll([
+                         'commentId', 'episodeKey', 'slug', 'episodeNumber', 'parentCommentId',
+                         'authorId', 'authorNameSnapshot', 'authorHandleSnapshot', 'body',
+                         'spoiler', 'edited', 'deleted', 'likesCount', 'repliesCount',
+                         'createdAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'commentId', 'episodeKey', 'slug', 'episodeNumber', 'parentCommentId',
+                         'authorId', 'authorNameSnapshot', 'authorHandleSnapshot', 'body',
+                         'spoiler', 'edited', 'deleted', 'likesCount', 'repliesCount',
+                         'createdAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().authorId == request.auth.uid &&
+                       incoming().edited == false &&
+                       incoming().deleted == false &&
+                       incoming().likesCount == 0 &&
+                       incoming().repliesCount == 0 &&
+                       isValidEpisodeComment(incoming(), commentId) &&
+                       existsAfter(/databases/$(database)/documents/comment_rate_limits/$(request.auth.uid)) &&
+                       getAfter(/databases/$(database)/documents/comment_rate_limits/$(request.auth.uid)).data.lastPostedAt >= request.time - duration.value(5, 's') &&
+                       (
+                         incoming().parentCommentId == '' || (
+                           exists(/databases/$(database)/documents/episode_comments/$(incoming().parentCommentId)) &&
+                           get(/databases/$(database)/documents/episode_comments/$(incoming().parentCommentId)).data.parentCommentId == '' &&
+                           get(/databases/$(database)/documents/episode_comments/$(incoming().parentCommentId)).data.episodeKey == incoming().episodeKey &&
+                           get(/databases/$(database)/documents/episode_comments/$(incoming().parentCommentId)).data.deleted == false
+                         )
+                       );
+
+      allow update: if isValidId(commentId) &&
+                       isSignedIn() &&
+                       incoming().commentId == existing().commentId &&
+                       incoming().episodeKey == existing().episodeKey &&
+                       incoming().slug == existing().slug &&
+                       incoming().episodeNumber == existing().episodeNumber &&
+                       incoming().parentCommentId == existing().parentCommentId &&
+                       incoming().authorId == existing().authorId &&
+                       incoming().createdAtMs == existing().createdAtMs &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidEpisodeComment(incoming(), commentId) &&
+                       (
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['body', 'spoiler', 'edited', 'updatedAt']) &&
+                           existing().authorId == request.auth.uid &&
+                           existing().deleted == false &&
+                           incoming().edited == true &&
+                           !isBanned(request.auth.uid)
+                         ) || (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['body', 'spoiler', 'deleted', 'updatedAt']) &&
+                           existing().deleted == false &&
+                           incoming().deleted == true &&
+                           incoming().spoiler == false &&
+                           incoming().body == '' &&
+                           ((existing().authorId == request.auth.uid && !isBanned(request.auth.uid)) || hasAdminCap('canModerateUsers'))
+                         ) || (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) &&
+                           !isBanned(request.auth.uid) &&
+                           (
+                             (
+                               incoming().likesCount == existing().likesCount + 1 &&
+                               !exists(/databases/$(database)/documents/episode_comments/$(commentId)/likes/$(request.auth.uid)) &&
+                               existsAfter(/databases/$(database)/documents/episode_comments/$(commentId)/likes/$(request.auth.uid))
+                             ) || (
+                               existing().likesCount > 0 &&
+                               incoming().likesCount == existing().likesCount - 1 &&
+                               exists(/databases/$(database)/documents/episode_comments/$(commentId)/likes/$(request.auth.uid)) &&
+                               !existsAfter(/databases/$(database)/documents/episode_comments/$(commentId)/likes/$(request.auth.uid))
+                             )
+                           )
+                         ) || (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['repliesCount', 'updatedAt']) &&
+                           existing().parentCommentId == '' &&
+                           (
+                             incoming().repliesCount == existing().repliesCount + 1 ||
+                             (existing().repliesCount > 0 && incoming().repliesCount == existing().repliesCount - 1)
+                           ) &&
+                           (!isBanned(request.auth.uid) || hasAdminCap('canModerateUsers'))
+                         )
+                       );
+
+      allow delete: if isValidId(commentId) &&
+                       isSignedIn() &&
+                       (
+                         (existing().authorId == request.auth.uid && !isBanned(request.auth.uid)) ||
+                         hasAdminCap('canModerateUsers')
+                       );
+
+      // Subcollection: /episode_comments/{commentId}/likes/{uid}
+      match /likes/{uid} {
+        allow get: if isValidId(commentId) && isValidId(uid) && isOwner(uid);
+        allow list: if false;
+
+        allow create: if isValidId(commentId) &&
+                         isValidId(uid) &&
+                         isOwner(uid) &&
+                         !isBanned(request.auth.uid) &&
+                         incoming().keys().hasAll(['userId', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'createdAt']) &&
+                         incoming().userId == uid &&
+                         isValidTimestamp(incoming().createdAt);
+
+        allow update: if false;
+
+        allow delete: if isValidId(commentId) &&
+                         isValidId(uid) &&
+                         isOwner(uid) &&
+                         !isBanned(request.auth.uid);
+      }
+    }
+
+    // Collection: /comment_rate_limits/{userId} (Per-user 10-second posting cooldown)
+    match /comment_rate_limits/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId) &&
+                       isOwner(userId) &&
+                       !isBanned(request.auth.uid) &&
+                       incoming().keys().hasAll(['userId', 'lastPostedAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'lastPostedAt', 'updatedAt']) &&
+                       incoming().userId == userId &&
+                       isValidTimestamp(incoming().lastPostedAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().lastPostedAt >= request.time - duration.value(5, 's');
+
+      allow update: if isValidId(userId) &&
+                       isOwner(userId) &&
+                       !isBanned(request.auth.uid) &&
+                       incoming().keys().hasAll(['userId', 'lastPostedAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'lastPostedAt', 'updatedAt']) &&
+                       incoming().userId == existing().userId &&
+                       isValidTimestamp(incoming().lastPostedAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       request.time >= existing().lastPostedAt + duration.value(10, 's') &&
+                       incoming().lastPostedAt >= request.time - duration.value(5, 's');
+
+      allow delete: if false;
+    }
+
+    // Collection: /comment_reports/{reportId} (Moderation reports)
+    match /comment_reports/{reportId} {
+      allow get: if isValidId(reportId) &&
+                    (hasAdminCap('canModerateUsers') || (isSignedIn() && resource != null && existing().reporterId == request.auth.uid));
+      allow list: if hasAdminCap('canModerateUsers');
+
+      allow create: if isValidId(reportId) &&
+                       isSignedIn() &&
+                       !isBanned(request.auth.uid) &&
+                       incoming().keys().hasAll([
+                         'reportId', 'commentId', 'episodeKey', 'reporterId', 'reason',
+                         'details', 'status', 'createdAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'reportId', 'commentId', 'episodeKey', 'reporterId', 'reason',
+                         'details', 'status', 'createdAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().reporterId == request.auth.uid &&
+                       incoming().status == 'OPEN' &&
+                       reportId == incoming().commentId + '_' + request.auth.uid &&
+                       isValidCommentReport(incoming(), reportId);
+
+      allow update: if isValidId(reportId) &&
+                       hasAdminCap('canModerateUsers') &&
+                       incoming().reportId == existing().reportId &&
+                       incoming().commentId == existing().commentId &&
+                       incoming().episodeKey == existing().episodeKey &&
+                       incoming().reporterId == existing().reporterId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                       incoming().status in ['OPEN', 'REVIEWED', 'DISMISSED'] &&
+                       isValidTimestamp(incoming().updatedAt);
+
+      allow delete: if isValidId(reportId) && hasAdminCap('canModerateUsers');
     }
   }
 }

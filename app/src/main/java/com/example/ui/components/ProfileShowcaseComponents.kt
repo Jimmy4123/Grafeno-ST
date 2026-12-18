@@ -32,6 +32,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -111,6 +113,8 @@ fun ProfileHeroShowcaseCard(
     onConnectGoogleClick: (() -> Unit)? = null,
     isConnectingGoogle: Boolean = false,
     authError: String? = null,
+    isAudioMuted: Boolean = false,
+    onToggleAudioMute: (() -> Unit)? = null,
     topInsetPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
@@ -118,6 +122,9 @@ fun ProfileHeroShowcaseCard(
     val primaryColor = parseHexColorOrFallback(profile.activeFrame.primaryColorHex, presetTheme.primaryAccent)
     val cleanBadges = remember(profile.badges) {
         profile.badges.filter { it.isNotBlank() && !it.equals("Otaku", ignoreCase = true) }.take(4)
+    }
+    val placement = remember(profile.placementConfig, profile.frameScale, profile.bannerAlignX, profile.bannerAlignY) {
+        profile.effectiveProfilePlacement
     }
     val density = LocalDensity.current
     val bannerHeight = 204.dp + topInsetPadding
@@ -143,8 +150,9 @@ fun ProfileHeroShowcaseCard(
             bannerType = profile.bannerType,
             bannerValue = profile.bannerValue,
             effectConfig = profile.activeEffect,
-            bannerAlignX = profile.bannerAlignX,
-            bannerAlignY = profile.bannerAlignY,
+            bannerAlignX = placement.bannerAlignX,
+            bannerAlignY = placement.bannerAlignY,
+            bannerZoom = placement.bannerZoom,
             drawBottomScrim = false,
             seamlessEdgeFade = true,
             modifier = Modifier
@@ -208,6 +216,44 @@ fun ProfileHeroShowcaseCard(
                     }
                 }
 
+                if (profile.bannerAudio.hasAudio && onToggleAudioMute != null) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(
+                                top = topInsetPadding + 8.dp,
+                                end = 12.dp,
+                            )
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onToggleAudioMute)
+                            .testTag("profile_banner_audio_toggle"),
+                        shape = CircleShape,
+                        color = presetTheme.glassSurfaceElevated.copy(alpha = 0.82f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (!isAudioMuted) presetTheme.primaryAccent.copy(alpha = 0.72f) else presetTheme.glassBorder,
+                        ),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isAudioMuted) {
+                                    Icons.AutoMirrored.Rounded.VolumeOff
+                                } else {
+                                    Icons.AutoMirrored.Rounded.VolumeUp
+                                },
+                                contentDescription = if (isAudioMuted) {
+                                    "Activar sonido del banner"
+                                } else {
+                                    "Silenciar sonido del banner"
+                                },
+                                tint = if (isAudioMuted) KoriPalette.TextSecondary else presetTheme.primaryAccent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+
                 // Bottom-anchored avatar + identity
                 Row(
                     modifier = Modifier
@@ -223,7 +269,11 @@ fun ProfileHeroShowcaseCard(
                         username = profile.username,
                         frameConfig = profile.activeFrame,
                         size = 86.dp,
-                        frameScale = profile.frameScale,
+                        frameScale = placement.profileScale,
+                        frameOffsetX = placement.profileOffsetX,
+                        frameOffsetY = placement.profileOffsetY,
+                        frameMediaType = profile.frameMediaType,
+                        frameMediaValue = profile.frameMediaValue,
                         onClick = if (isOwnProfile) onEditClick else null,
                         contentDescriptionText = if (isOwnProfile) "Editar perfil" else "Avatar de ${profile.username}",
                     )

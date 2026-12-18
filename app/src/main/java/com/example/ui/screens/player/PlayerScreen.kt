@@ -33,21 +33,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AspectRatio
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -59,7 +52,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -109,26 +101,20 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.compose.ContentFrame
 import com.example.core.network.UrlSecurity
-import com.example.domain.model.AudioTrackType
 import com.example.domain.model.PlayerPresentationMode
-import com.example.domain.model.PreparedServerEntry
 import com.example.domain.model.ResolvedPlayback
-import com.example.domain.model.ServerHealthState
-import com.example.domain.model.VideoSource
-import com.example.ui.theme.KoriPalette
 import kotlinx.coroutines.delay
 
-private val NetflixBg = Color(0xFF000000)
-private val NetflixSurface = Color(0xFF141416)
-private val NetflixSurfaceElevated = Color(0xFF202024)
-private val NetflixBorder = Color(0x22FFFFFF)
-private val NetflixRed = Color(0xFFE50914)
+private val PlayerBg = Color(0xFF000000)
+private val PlayerBorder = Color(0x22FFFFFF)
+private val PlayerAccentRed = Color(0xFFE50914)
 
 @Composable
 fun PlayerScreen(
     animeTitle: String,
     viewModel: PlayerViewModel,
     onBack: () -> Unit,
+    commentsContent: (@Composable (episodeNumber: Int) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -250,7 +236,7 @@ fun PlayerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(NetflixBg),
+            .background(PlayerBg),
     ) {
         Column(
             modifier = Modifier
@@ -271,7 +257,7 @@ fun PlayerScreen(
                         if (isFullscreen || isInPipMode) Modifier.fillMaxSize()
                         else Modifier.aspectRatio(16f / 9f),
                     )
-                    .background(NetflixBg),
+                    .background(PlayerBg),
             ) {
                 when (val playback = state.resolvedPlayback) {
                     is ResolvedPlayback.DirectStream -> {
@@ -444,7 +430,7 @@ fun PlayerScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    CircularProgressIndicator(color = NetflixRed)
+                                    CircularProgressIndicator(color = PlayerAccentRed)
                                     Text(
                                         text = if (state.isLoadingSources) {
                                             "Cargando servidores…"
@@ -462,14 +448,14 @@ fun PlayerScreen(
                                     modifier = Modifier.padding(16.dp),
                                 ) {
                                     Text(
-                                        text = state.errorMessage ?: "Selecciona un servidor disponible abajo",
+                                        text = state.errorMessage ?: "Selecciona un servidor en Audio y subt.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = Color(0xFFB3B3B3),
                                     )
                                     Button(
                                         onClick = { viewModel.loadEpisode(state.episodeNumber, bypassCache = true) },
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = NetflixRed,
+                                            containerColor = PlayerAccentRed,
                                             contentColor = Color.White,
                                         ),
                                     ) {
@@ -518,7 +504,7 @@ fun PlayerScreen(
                             Icon(
                                 imageVector = Icons.Rounded.SwapHoriz,
                                 contentDescription = null,
-                                tint = NetflixRed,
+                                tint = PlayerAccentRed,
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
@@ -533,11 +519,10 @@ fun PlayerScreen(
                 }
             }
 
-            // Contenido adaptado para Vertical (Portrait) debajo del reproductor 16:9
+            // Contenido inferior en Vertical (espacio limpio reservado para comentarios)
             if (!isFullscreen && !isInPipMode) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Barra de 5 acciones rápidas estilo Netflix adaptada a Vertical
-                    PortraitNetflixActionStrip(
+                    PortraitPlayerActionStrip(
                         playbackSpeed = playbackSpeed,
                         isLocked = isLocked,
                         useCropScale = useCropScale,
@@ -547,286 +532,15 @@ fun PlayerScreen(
                         onOpenAudioServersSheet = { activeSheet = PlayerModalSheet.AUDIO_AND_SERVERS },
                         onToggleAspectRatio = { useCropScale = !useCropScale },
                     )
-                    HorizontalDivider(color = NetflixBorder)
+                    HorizontalDivider(color = PlayerBorder)
 
-                    LazyColumn(
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(NetflixBg),
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                            .background(PlayerBg)
+                            .testTag("player_comments_slot"),
                     ) {
-                        // Título, Episodio y Siguiente/Anterior
-                        item {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(
-                                    text = animeTitle,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "Episodio ${state.episodeNumber}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = Color(0xFFB3B3B3),
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (state.episodeNumber > 1) {
-                                            OutlinedButton(
-                                                onClick = { viewModel.loadEpisode(state.episodeNumber - 1) },
-                                                modifier = Modifier.heightIn(min = 42.dp),
-                                                shape = RoundedCornerShape(6.dp),
-                                                border = BorderStroke(1.dp, Color(0x44FFFFFF)),
-                                            ) {
-                                                Text("Anterior", color = Color.White)
-                                            }
-                                        }
-                                        Button(
-                                            onClick = { viewModel.loadEpisode(state.episodeNumber + 1) },
-                                            modifier = Modifier.heightIn(min = 42.dp),
-                                            shape = RoundedCornerShape(6.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = Color.White,
-                                                contentColor = Color.Black,
-                                            ),
-                                        ) {
-                                            Text("Siguiente", fontWeight = FontWeight.Bold)
-                                            Spacer(Modifier.width(4.dp))
-                                            Icon(
-                                                imageVector = Icons.Rounded.SkipNext,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Pista de Audio (SUB / DUB)
-                        state.sources?.let { epSources ->
-                            item {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        text = "Audio y subtítulos",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        listOf(AudioTrackType.SUB, AudioTrackType.DUB).forEach { audio ->
-                                            val count = epSources.embedsFor(audio).size
-                                            val selected = state.selectedAudio == audio
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = if (selected) Color.White else NetflixSurfaceElevated,
-                                                border = BorderStroke(
-                                                    1.dp,
-                                                    if (selected) Color.White else NetflixBorder,
-                                                ),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .heightIn(min = 48.dp)
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .clickable(enabled = count > 0) {
-                                                        viewModel.selectAudio(audio, currentPlaybackPositionMs)
-                                                    },
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier.padding(12.dp),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Text(
-                                                        text = "${audio.label} ($count)",
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        color = when {
-                                                            count == 0 -> Color(0xFF666666)
-                                                            selected -> Color.Black
-                                                            else -> Color.White
-                                                        },
-                                                        fontWeight = FontWeight.Bold,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Servidores disponibles
-                            if (state.preparedServers.isNotEmpty()) {
-                                item {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(
-                                                text = "Servidores (${state.selectedAudio.name})",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = Color.White,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                            if (state.isProbingServers) {
-                                                Text(
-                                                    text = "Verificando…",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = Color(0xFFB3B3B3),
-                                                )
-                                            }
-                                        }
-                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            items(state.preparedServers, key = { it.source.url }) { entry ->
-                                                NetflixServerChip(
-                                                    entry = entry,
-                                                    isSelected = entry.source == state.selectedSource,
-                                                    onClick = {
-                                                        viewModel.selectPreparedServer(entry, currentPlaybackPositionMs)
-                                                    },
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Estado del servidor y cambio Nativo / Iframe
-                            state.selectedSource?.let { currentSource ->
-                                val activeEntry = state.preparedServers.firstOrNull { it.source == currentSource }
-                                item {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = NetflixSurface,
-                                        border = BorderStroke(1.dp, NetflixBorder),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                val modeLabel = when {
-                                                    state.resolvedPlayback is ResolvedPlayback.DirectStream ->
-                                                        "Reproductor Nativo • ${currentSource.server}"
-                                                    state.presentationMode == PlayerPresentationMode.NATIVE_WITH_HUD &&
-                                                        state.capturedNativeCandidate != null ->
-                                                        "Nativo Capturado • ${currentSource.server}"
-                                                    state.capturedNativeCandidate != null ->
-                                                        "Iframe • Flujo nativo listo (${currentSource.server})"
-                                                    else ->
-                                                        "Reproductor Integrado • ${currentSource.server}"
-                                                }
-                                                Text(
-                                                    text = modeLabel,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    color = Color.White,
-                                                )
-                                                Text(
-                                                    text = activeEntry?.diagnosticNote ?: currentSource.url,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = Color(0xFF999999),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                            if (state.resolvedPlayback is ResolvedPlayback.WebEmbed) {
-                                                if (state.presentationMode == PlayerPresentationMode.IFRAME_WITH_HUD &&
-                                                    state.capturedNativeCandidate != null
-                                                ) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(6.dp),
-                                                        color = NetflixRed,
-                                                        modifier = Modifier
-                                                            .padding(end = 4.dp)
-                                                            .minimumInteractiveComponentSize()
-                                                            .clip(RoundedCornerShape(6.dp))
-                                                            .clickable {
-                                                                viewModel.switchToCapturedNative(currentPlaybackPositionMs)
-                                                            }
-                                                            .testTag("player_mode_chip"),
-                                                    ) {
-                                                        Text(
-                                                            text = "Usar Nativo",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = Color.White,
-                                                            fontWeight = FontWeight.Bold,
-                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                        )
-                                                    }
-                                                } else if (state.presentationMode == PlayerPresentationMode.NATIVE_WITH_HUD) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(6.dp),
-                                                        color = NetflixSurfaceElevated,
-                                                        border = BorderStroke(1.dp, Color(0x44FFFFFF)),
-                                                        modifier = Modifier
-                                                            .padding(end = 4.dp)
-                                                            .minimumInteractiveComponentSize()
-                                                            .clip(RoundedCornerShape(6.dp))
-                                                            .clickable {
-                                                                viewModel.returnToIframeMode(currentPlaybackPositionMs)
-                                                            }
-                                                            .testTag("player_mode_chip"),
-                                                    ) {
-                                                        Text(
-                                                            text = "Usar Iframe",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = Color.White,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            IconButton(
-                                                onClick = {
-                                                    UrlSecurity.openExternalHttpsUrl(context, currentSource.url)
-                                                },
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.OpenInBrowser,
-                                                    contentDescription = "Abrir en navegador externo",
-                                                    tint = Color.White,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Enlaces de descarga
-                            val downloads = epSources.downloadsFor(state.selectedAudio)
-                            if (downloads.isNotEmpty()) {
-                                item {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(
-                                            text = "Descargas (${state.selectedAudio.name})",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        downloads.forEach { dl ->
-                                            NetflixDownloadLinkRow(
-                                                source = dl,
-                                                onClick = {
-                                                    UrlSecurity.openExternalHttpsUrl(context, dl.url)
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        commentsContent?.invoke(state.episodeNumber)
                     }
                 }
             }
@@ -854,12 +568,15 @@ fun PlayerScreen(
             onSwitchToNative = { viewModel.switchToCapturedNative(currentPlaybackPositionMs) },
             onReturnToIframe = { viewModel.returnToIframeMode(currentPlaybackPositionMs) },
             onToggleDirectTouch = { viewModel.toggleDirectIframeTouch() },
+            onOpenExternalBrowser = state.selectedSource?.let { currentSource ->
+                { UrlSecurity.openExternalHttpsUrl(context, currentSource.url) }
+            },
         )
     }
 }
 
 @Composable
-private fun PortraitNetflixActionStrip(
+private fun PortraitPlayerActionStrip(
     playbackSpeed: Float,
     isLocked: Boolean,
     useCropScale: Boolean,
@@ -950,73 +667,6 @@ private fun PortraitActionChip(
             maxLines = 1,
             softWrap = false,
         )
-    }
-}
-
-@Composable
-private fun NetflixServerChip(
-    entry: PreparedServerEntry,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-) {
-    val healthDotColor = when (entry.healthState) {
-        ServerHealthState.READY -> KoriPalette.BadgeEmerald
-        ServerHealthState.EMBED_READY -> KoriPalette.BadgeAmber
-        ServerHealthState.PROBING -> KoriPalette.BadgeCyan
-        ServerHealthState.UNHEALTHY -> KoriPalette.ErrorRed
-    }
-
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = when {
-            entry.healthState == ServerHealthState.UNHEALTHY -> Color(0x28FF4D4D)
-            isSelected -> Color(0xFF2B2B31)
-            else -> NetflixSurface
-        },
-        border = BorderStroke(
-            width = 1.dp,
-            color = when {
-                isSelected -> Color.White
-                entry.healthState == ServerHealthState.UNHEALTHY -> Color(0x55FF4D4D)
-                else -> NetflixBorder
-            },
-        ),
-        modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(enabled = entry.playback != null, onClick = onClick)
-            .testTag("server_chip_${entry.source.server}"),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(healthDotColor),
-            )
-            Column {
-                Text(
-                    text = entry.source.server,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (entry.playback != null) Color.White else Color(0xFF777777),
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                )
-                val meta = when (entry.healthState) {
-                    ServerHealthState.PROBING -> "Verificando…"
-                    ServerHealthState.UNHEALTHY -> "HTTP ${entry.statusCode ?: 404}"
-                    else -> entry.latencyMs?.let { "${it} ms" } ?: entry.healthState.label
-                }
-                Text(
-                    text = meta,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = healthDotColor,
-                )
-            }
-        }
     }
 }
 
@@ -1235,62 +885,6 @@ private fun NativeExoPlayerSurface(
             autoPlayNext = autoPlayNext,
             directTouchPassthrough = false,
         )
-    }
-}
-
-@Composable
-private fun NetflixDownloadLinkRow(
-    source: VideoSource,
-    onClick: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = NetflixSurface,
-        border = BorderStroke(1.dp, NetflixBorder),
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Download,
-                    contentDescription = null,
-                    tint = Color.White,
-                )
-                Column {
-                    Text(
-                        text = source.server,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = Color.White,
-                    )
-                    Text(
-                        text = source.url,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF999999),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Icon(
-                imageVector = Icons.Rounded.OpenInBrowser,
-                contentDescription = "Descargar",
-                tint = Color(0xFFB3B3B3),
-            )
-        }
     }
 }
 

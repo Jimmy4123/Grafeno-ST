@@ -1,0 +1,636 @@
+package com.example.ui.screens.player.comments
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.remote.firebase.CommunityLoadState
+import com.example.data.remote.firebase.CommunityProfileRepository
+import com.example.data.remote.firebase.EpisodeCommentsRepository
+import com.example.domain.model.CommentReportReason
+import com.example.domain.model.CommentSanitizer
+import com.example.domain.model.CommentSortMode
+import com.example.domain.model.CommentThread
+import com.example.domain.model.EpisodeComment
+import com.example.domain.model.PublicUserProfile
+import com.example.domain.model.SanitizedCommentResult
+import com.example.ui.components.AppNotificationHub
+import com.example.ui.components.NotificationSeverity
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class EpisodeCommentsUiState(
+    val episodeKey: String = "",
+    val slug: String = "",
+    val episodeNumber: Int = 0,
+    val isLoading: Boolean = true,
+    val errorMessage: String? = null,
+    val allComments: List<EpisodeComment> = emptyList(),
+    val threads: List<CommentThread> = emptyList(),
+    val totalVisibleCount: Int = 0,
+    val visibleRootLimit: Int = 20,
+    val hasMoreRoots: Boolean = false,
+    val sortMode: CommentSortMode = CommentSortMode.RECENT,
+    val profilesByUserId: Map<String, PublicUserProfile> = emptyMap(),
+    val likedCommentIds: Set<String> = emptySet(),
+    val revealedSpoilerIds: Set<String> = emptySet(),
+    val expandedReplyParentIds: Set<String> = emptySet(),
+    val currentUserId: String = "guest",
+    val currentUserProfile: PublicUserProfile? = null,
+    val isBanned: Boolean = false,
+    val canModerate: Boolean = false,
+    val draftText: String = "",
+    val isSpoiler: Boolean = false,
+    val inputError: String? = null,
+    val replyTarget: EpisodeComment? = null,
+    val editingComment: EpisodeComment? = null,
+    val isSubmitting: Boolean = false,
+    val cooldownSecondsRemaining: Int = 0,
+    val showEmojiPanel: Boolean = false,
+    val showRulesDialog: Boolean = false,
+    val showGuestAuthDialog: Boolean = false,
+    val reportTarget: EpisodeComment? = null,
+    val isSubmittingReport: Boolean = false,
+    val pendingDeleteTarget: EpisodeComment? = null,
+) {
+    val isGuest: Boolean get() = currentUserId.isBlank() || currentUserId == "guest"
+    val visibleThreads: List<CommentThread> get() = threads.take(visibleRootLimit)
+}
+
+class EpisodeCommentsViewModel(
+    private val currentUserId: String,
+    private val commentsRepo: EpisodeCommentsRepository,
+    private val communityRepo: CommunityProfileRepository,
+    private val notificationHub: AppNotificationHub,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(
+        EpisodeCommentsUiState(currentUserId = currentUserId),
+    )
+    val uiState: StateFlow<EpisodeCommentsUiState> = _uiState.asStateFlow()
+
+    private var episodeListenerJob: Job? = null
+    private var hydrationJob: Job? = null
+    private var likesJob: Job? = null
+    private var cooldownJob: Job? = null
+    private var activeEpisodeKey: String = ""
+
+    init {
+        if (currentUserId.isNotBlank() && currentUserId != "guest") {
+            viewModelScope.launch {
+                val banned = commentsRepo.isUserBanned(currentUserId)
+                val moderator = commentsRepo.canCurrentUserModerate()
+                _uiState.update { it.copy(isBanned = banned, canModerate = moderator) }
+            }
+            viewModelScope.launch {
+                communityRepo.observePublicProfile(currentUserId).collect { loadState ->
+                    if (loadState is CommunityLoadState.Success) {
+                        val profile = loadState.data
+                        _uiState.update { state ->
+                            val updatedMap = if (profile != null) {
+                                state.profilesByUserId + (currentUserId to profile)
+                            } else {
+                                state.profilesByUserId
+                            }
+                            state.copy(
+                                currentUserProfile = profile,
+                                profilesByUserId = updatedMap,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun bindEpisode(slug: String, episodeNumber: Int) {
+        val key = commentsRepo.buildEpisodeKey(slug, episodeNumber)
+        if (key == activeEpisodeKey && episodeListenerJob?.isActive == true) return
+        activeEpisodeKey = key
+
+        episodeListenerJob?.cancel()
+        hydrationJob?.cancel()
+        likesJob?.cancel()
+
+        _uiState.update {
+            it.copy(
+                episodeKey = key,
+                slug = slug,
+                episodeNumber = episodeNumber,
+                isLoading = true,
+                errorMessage = null,
+                allComments = emptyList(),
+                threads = emptyList(),
+                totalVisibleCount = 0,
+                visibleRootLimit = 20,
+                hasMoreRoots = false,
+                likedCommentIds = emptySet(),
+                revealedSpoilerIds = emptySet(),
+                expandedReplyParentIds = emptySet(),
+                replyTarget = null,
+                editingComment = null,
+                inputError = null,
+                showEmojiPanel = false,
+            )
+        }
+
+        episodeListenerJob = viewModelScope.launch {
+            commentsRepo.observeEpisodeComments(key).collect { loadState ->
+                when (loadState) {
+                    CommunityLoadState.Loading -> {
+                        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+                    }
+                    is CommunityLoadState.Error -> {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                errorMessage = loadState.message,
+                            )
+                        }
+                    }
+                    is CommunityLoadState.Success -> {
+                        val comments = loadState.data
+                        _uiState.update { state ->
+                            val threads = buildThreads(comments, state.sortMode)
+                            val count = comments.count { !it.deleted }
+                            state.copy(
+                                isLoading = false,
+                                errorMessage = null,
+                                allComments = comments,
+                                threads = threads,
+                                totalVisibleCount = count,
+                                hasMoreRoots = threads.size > state.visibleRootLimit,
+                            )
+                        }
+                        hydrateMissingProfiles(comments)
+                        syncMyLikes(comments)
+                    }
+                }
+            }
+        }
+    }
+
+    fun retry() {
+        val state = _uiState.value
+        if (state.slug.isNotBlank()) {
+            activeEpisodeKey = ""
+            bindEpisode(state.slug, state.episodeNumber)
+        }
+    }
+
+    fun setSortMode(mode: CommentSortMode) {
+        _uiState.update { state ->
+            if (state.sortMode == mode) return@update state
+            val threads = buildThreads(state.allComments, mode)
+            state.copy(
+                sortMode = mode,
+                threads = threads,
+                visibleRootLimit = 20,
+                hasMoreRoots = threads.size > 20,
+            )
+        }
+    }
+
+    fun loadMoreRoots() {
+        _uiState.update { state ->
+            val nextLimit = state.visibleRootLimit + 20
+            state.copy(
+                visibleRootLimit = nextLimit,
+                hasMoreRoots = state.threads.size > nextLimit,
+            )
+        }
+    }
+
+    fun onDraftChanged(raw: String) {
+        val normalized = CommentSanitizer.normalizeForInput(raw)
+        val hasDanger = CommentSanitizer.containsDangerousPattern(normalized)
+        _uiState.update {
+            it.copy(
+                draftText = normalized,
+                inputError = if (hasDanger) {
+                    "No se permiten etiquetas HTML, scripts ni enlaces ejecutables."
+                } else {
+                    null
+                },
+            )
+        }
+    }
+
+    fun toggleSpoilerDraft() {
+        _uiState.update { it.copy(isSpoiler = !it.isSpoiler) }
+    }
+
+    fun toggleEmojiPanel() {
+        if (_uiState.value.isGuest) {
+            _uiState.update { it.copy(showGuestAuthDialog = true) }
+            return
+        }
+        _uiState.update { it.copy(showEmojiPanel = !it.showEmojiPanel) }
+    }
+
+    fun closeEmojiPanel() {
+        _uiState.update { it.copy(showEmojiPanel = false) }
+    }
+
+    fun toggleRevealSpoiler(commentId: String) {
+        _uiState.update { state ->
+            val next = if (commentId in state.revealedSpoilerIds) {
+                state.revealedSpoilerIds - commentId
+            } else {
+                state.revealedSpoilerIds + commentId
+            }
+            state.copy(revealedSpoilerIds = next)
+        }
+    }
+
+    fun toggleExpandReplies(rootCommentId: String) {
+        _uiState.update { state ->
+            val next = if (rootCommentId in state.expandedReplyParentIds) {
+                state.expandedReplyParentIds - rootCommentId
+            } else {
+                state.expandedReplyParentIds + rootCommentId
+            }
+            state.copy(expandedReplyParentIds = next)
+        }
+    }
+
+    fun startReply(rootComment: EpisodeComment) {
+        if (_uiState.value.isGuest) {
+            _uiState.update { it.copy(showGuestAuthDialog = true) }
+            return
+        }
+        if (_uiState.value.isBanned) {
+            notify("Tu cuenta está suspendida para comentar.", NotificationSeverity.WARNING)
+            return
+        }
+        _uiState.update {
+            it.copy(
+                replyTarget = rootComment,
+                editingComment = null,
+                inputError = null,
+                expandedReplyParentIds = it.expandedReplyParentIds + rootComment.commentId,
+            )
+        }
+    }
+
+    fun startEdit(comment: EpisodeComment) {
+        if (_uiState.value.isGuest || comment.authorId != currentUserId) return
+        _uiState.update {
+            it.copy(
+                editingComment = comment,
+                replyTarget = null,
+                draftText = comment.body,
+                isSpoiler = comment.spoiler,
+                inputError = null,
+                showEmojiPanel = false,
+            )
+        }
+    }
+
+    fun cancelComposerContext() {
+        _uiState.update {
+            val clearDraft = it.editingComment != null
+            it.copy(
+                replyTarget = null,
+                editingComment = null,
+                draftText = if (clearDraft) "" else it.draftText,
+                isSpoiler = if (clearDraft) false else it.isSpoiler,
+                inputError = null,
+            )
+        }
+    }
+
+    fun requestComposerFocusAsGuest() {
+        if (_uiState.value.isGuest) {
+            _uiState.update { it.copy(showGuestAuthDialog = true) }
+        }
+    }
+
+    fun submitComment() {
+        val state = _uiState.value
+        if (state.isGuest) {
+            _uiState.update { it.copy(showGuestAuthDialog = true) }
+            return
+        }
+        if (state.isBanned) {
+            _uiState.update { it.copy(inputError = "Tu cuenta no tiene permiso para publicar comentarios.") }
+            return
+        }
+        if (state.isSubmitting) return
+
+        val editing = state.editingComment
+        if (editing == null && state.cooldownSecondsRemaining > 0) {
+            _uiState.update {
+                it.copy(inputError = "Espera ${state.cooldownSecondsRemaining} s antes de volver a comentar.")
+            }
+            return
+        }
+
+        val validated = when (val res = CommentSanitizer.validate(state.draftText)) {
+            is SanitizedCommentResult.Valid -> res.text
+            is SanitizedCommentResult.Invalid -> {
+                _uiState.update { it.copy(inputError = res.reason) }
+                return
+            }
+        }
+
+        _uiState.update { it.copy(isSubmitting = true, inputError = null, showEmojiPanel = false) }
+        viewModelScope.launch {
+            if (editing != null) {
+                val result = commentsRepo.editComment(
+                    commentId = editing.commentId,
+                    rawBody = validated,
+                    spoiler = state.isSpoiler,
+                )
+                result.onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            editingComment = null,
+                            draftText = "",
+                            isSpoiler = false,
+                        )
+                    }
+                    notify("Comentario actualizado", NotificationSeverity.SUCCESS)
+                }.onFailure { error ->
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            inputError = error.localizedMessage ?: "No se pudo editar el comentario.",
+                        )
+                    }
+                }
+            } else {
+                val profile = state.currentUserProfile
+                val result = commentsRepo.postComment(
+                    slug = state.slug,
+                    episodeNumber = state.episodeNumber,
+                    rawBody = validated,
+                    spoiler = state.isSpoiler,
+                    parentCommentId = state.replyTarget?.commentId.orEmpty(),
+                    authorName = profile?.username.orEmpty(),
+                    authorHandle = profile?.handle.orEmpty(),
+                )
+                result.onSuccess { posted ->
+                    _uiState.update { s ->
+                        val expanded = if (posted.isReply) {
+                            s.expandedReplyParentIds + posted.parentCommentId
+                        } else {
+                            s.expandedReplyParentIds
+                        }
+                        s.copy(
+                            isSubmitting = false,
+                            replyTarget = null,
+                            draftText = "",
+                            isSpoiler = false,
+                            expandedReplyParentIds = expanded,
+                        )
+                    }
+                    startCooldown()
+                }.onFailure { error ->
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            inputError = error.localizedMessage ?: "No se pudo publicar el comentario.",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleLike(comment: EpisodeComment) {
+        val state = _uiState.value
+        if (state.isGuest) {
+            _uiState.update { it.copy(showGuestAuthDialog = true) }
+            return
+        }
+        if (state.isBanned) {
+            notify("Tu cuenta está suspendida para interactuar.", NotificationSeverity.WARNING)
+            return
+        }
+        val wasLiked = comment.commentId in state.likedCommentIds
+        val delta = if (wasLiked) -1 else 1
+
+        // Optimistic update
+        _uiState.update { s ->
+            val nextLiked = if (wasLiked) {
+                s.likedCommentIds - comment.commentId
+            } else {
+                s.likedCommentIds + comment.commentId
+            }
+            val updatedComments = s.allComments.map { c ->
+                if (c.commentId == comment.commentId) {
+                    c.copy(likesCount = (c.likesCount + delta).coerceAtLeast(0))
+                } else {
+                    c
+                }
+            }
+            s.copy(
+                likedCommentIds = nextLiked,
+                allComments = updatedComments,
+                threads = buildThreads(updatedComments, s.sortMode),
+            )
+        }
+
+        viewModelScope.launch {
+            val result = commentsRepo.toggleLike(comment.commentId, wasLiked)
+            result.onFailure { error ->
+                // Rollback optimistic change on failure
+                _uiState.update { s ->
+                    val restoredLiked = if (wasLiked) {
+                        s.likedCommentIds + comment.commentId
+                    } else {
+                        s.likedCommentIds - comment.commentId
+                    }
+                    val restoredComments = s.allComments.map { c ->
+                        if (c.commentId == comment.commentId) {
+                            c.copy(likesCount = (c.likesCount - delta).coerceAtLeast(0))
+                        } else {
+                            c
+                        }
+                    }
+                    s.copy(
+                        likedCommentIds = restoredLiked,
+                        allComments = restoredComments,
+                        threads = buildThreads(restoredComments, s.sortMode),
+                    )
+                }
+                notify(
+                    error.localizedMessage ?: "No se pudo actualizar tu me gusta.",
+                    NotificationSeverity.ERROR,
+                )
+            }
+        }
+    }
+
+    fun requestDelete(comment: EpisodeComment) {
+        _uiState.update { it.copy(pendingDeleteTarget = comment) }
+    }
+
+    fun dismissDeleteDialog() {
+        _uiState.update { it.copy(pendingDeleteTarget = null) }
+    }
+
+    fun confirmDelete() {
+        val target = _uiState.value.pendingDeleteTarget ?: return
+        _uiState.update { it.copy(pendingDeleteTarget = null) }
+        viewModelScope.launch {
+            val result = commentsRepo.deleteComment(target)
+            result.onSuccess {
+                notify("Comentario eliminado", NotificationSeverity.INFO)
+            }.onFailure { error ->
+                notify(
+                    error.localizedMessage ?: "No se pudo eliminar el comentario.",
+                    NotificationSeverity.ERROR,
+                )
+            }
+        }
+    }
+
+    fun openReportSheet(comment: EpisodeComment) {
+        if (_uiState.value.isGuest) {
+            _uiState.update { it.copy(showGuestAuthDialog = true) }
+            return
+        }
+        _uiState.update { it.copy(reportTarget = comment) }
+    }
+
+    fun dismissReportSheet() {
+        _uiState.update { it.copy(reportTarget = null, isSubmittingReport = false) }
+    }
+
+    fun submitReport(reason: CommentReportReason, details: String) {
+        val target = _uiState.value.reportTarget ?: return
+        _uiState.update { it.copy(isSubmittingReport = true) }
+        viewModelScope.launch {
+            val result = commentsRepo.submitReport(
+                commentId = target.commentId,
+                episodeKey = target.episodeKey,
+                reason = reason,
+                rawDetails = details,
+            )
+            result.onSuccess {
+                _uiState.update { it.copy(reportTarget = null, isSubmittingReport = false) }
+                notify("Reporte enviado a moderación", NotificationSeverity.SUCCESS)
+            }.onFailure { error ->
+                _uiState.update { it.copy(isSubmittingReport = false) }
+                notify(
+                    error.localizedMessage ?: "No se pudo enviar el reporte.",
+                    NotificationSeverity.ERROR,
+                )
+            }
+        }
+    }
+
+    fun openRulesDialog() = _uiState.update { it.copy(showRulesDialog = true) }
+    fun dismissRulesDialog() = _uiState.update { it.copy(showRulesDialog = false) }
+    fun dismissGuestAuthDialog() = _uiState.update { it.copy(showGuestAuthDialog = false) }
+
+    private fun startCooldown() {
+        cooldownJob?.cancel()
+        cooldownJob = viewModelScope.launch {
+            for (sec in CommentSanitizer.COOLDOWN_SECONDS downTo 1) {
+                _uiState.update { it.copy(cooldownSecondsRemaining = sec) }
+                delay(1000L)
+            }
+            _uiState.update { it.copy(cooldownSecondsRemaining = 0) }
+        }
+    }
+
+    private fun hydrateMissingProfiles(comments: List<EpisodeComment>) {
+        val authorIds = comments.asSequence()
+            .filter { !it.deleted }
+            .map { it.authorId }
+            .filter { it.isNotBlank() }
+            .toSet()
+        if (authorIds.isEmpty()) return
+
+        hydrationJob?.cancel()
+        hydrationJob = viewModelScope.launch {
+            val fetched = commentsRepo.hydrateProfiles(authorIds)
+            if (fetched.isNotEmpty()) {
+                _uiState.update { state ->
+                    state.copy(profilesByUserId = state.profilesByUserId + fetched)
+                }
+            }
+        }
+    }
+
+    private fun syncMyLikes(comments: List<EpisodeComment>) {
+        if (_uiState.value.isGuest || comments.isEmpty()) return
+        val ids = comments.filter { !it.deleted }.map { it.commentId }
+        likesJob?.cancel()
+        likesJob = viewModelScope.launch {
+            val liked = commentsRepo.getMyLikedCommentIds(ids, currentUserId)
+            _uiState.update { it.copy(likedCommentIds = liked) }
+        }
+    }
+
+    private fun buildThreads(
+        comments: List<EpisodeComment>,
+        sortMode: CommentSortMode,
+    ): List<CommentThread> {
+        val repliesByParent = comments
+            .filter { it.isReply && !it.deleted }
+            .groupBy { it.parentCommentId }
+            .mapValues { (_, list) -> list.sortedBy { it.createdAtMs } }
+
+        val roots = comments
+            .filter { !it.isReply }
+            .filter { !it.deleted || !repliesByParent[it.commentId].isNullOrEmpty() }
+
+        val sortedRoots = when (sortMode) {
+            CommentSortMode.RECENT -> roots.sortedByDescending { it.createdAtMs }
+            CommentSortMode.TOP -> roots.sortedWith(
+                compareByDescending<EpisodeComment> { it.likesCount }
+                    .thenByDescending { it.repliesCount }
+                    .thenByDescending { it.createdAtMs },
+            )
+        }
+
+        return sortedRoots.map { root ->
+            CommentThread(
+                root = root,
+                replies = repliesByParent[root.commentId].orEmpty(),
+            )
+        }
+    }
+
+    private fun notify(message: String, severity: NotificationSeverity) {
+        viewModelScope.launch {
+            notificationHub.post(message = message, severity = severity)
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        episodeListenerJob?.cancel()
+        hydrationJob?.cancel()
+        likesJob?.cancel()
+        cooldownJob?.cancel()
+    }
+
+    companion object {
+        fun factory(
+            currentUserId: String,
+            commentsRepo: EpisodeCommentsRepository,
+            communityRepo: CommunityProfileRepository,
+            notificationHub: AppNotificationHub,
+        ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return EpisodeCommentsViewModel(
+                    currentUserId = currentUserId,
+                    commentsRepo = commentsRepo,
+                    communityRepo = communityRepo,
+                    notificationHub = notificationHub,
+                ) as T
+            }
+        }
+    }
+}

@@ -1,8 +1,14 @@
 package com.example.ui.screens.admin
 
 import android.os.Build
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -213,154 +219,182 @@ fun AdminConsoleScreen(
         ),
     )
 
-    val listState = rememberLazyListState()
-    LaunchedEffect(selectedTab) {
-        listState.scrollToItem(0)
-    }
+    AnimatedContent(
+        targetState = showCatalogEditor,
+        transitionSpec = {
+            if (targetState) {
+                (slideInHorizontally { it / 6 } + fadeIn(tween(220))) togetherWith
+                    fadeOut(tween(160))
+            } else {
+                fadeIn(tween(200)) togetherWith
+                    (slideOutHorizontally { it / 6 } + fadeOut(tween(160)))
+            }
+        },
+        label = "admin_editor_mode_transition",
+    ) { isEditorOpen ->
+        if (isEditorOpen) {
+            AdminCosmeticEditorScreen(
+                initialItem = editingStoreItem,
+                ownProfile = ownProfile,
+                busy = busy,
+                onSave = { item ->
+                    viewModel.saveStoreItem(item) {
+                        showCatalogEditor = false
+                        editingStoreItem = null
+                    }
+                },
+                onBack = {
+                    showCatalogEditor = false
+                    editingStoreItem = null
+                },
+            )
+            return@AnimatedContent
+        }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .onGloballyPositioned { rootOriginInWindow = it.positionInWindow() },
-    ) {
-        // Scrollable content fills the entire screen so items glide underneath top & bottom floating pills
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .then(
-                    if (backdropLayer != null) {
-                        Modifier.drawWithContent {
-                            backdropLayer.record {
-                                this@drawWithContent.drawContent()
-                            }
-                            drawLayer(backdropLayer)
-                        }
-                    } else {
-                        Modifier
-                    },
-                ),
+                .onGloballyPositioned { rootOriginInWindow = it.positionInWindow() },
         ) {
-            LazyColumn(
-                state = listState,
+            // Scrollable per-section content fills the screen underneath top & bottom floating pills
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .testTag("admin_console_list"),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = statusBarTopPadding + 74.dp,
-                    bottom = navBarBottomPadding + 94.dp,
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .then(
+                        if (backdropLayer != null) {
+                            Modifier.drawWithContent {
+                                backdropLayer.record {
+                                    this@drawWithContent.drawContent()
+                                }
+                                drawLayer(backdropLayer)
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
-                when (selectedTab) {
-                    AdminConsoleTab.CATALOG -> {
-                        adminCatalogTabItems(
-                            catalogItems = catalogItems,
-                            deletedStarters = deletedStarters,
-                            ownProfile = ownProfile,
-                            busy = busy,
-                            editingItem = editingStoreItem,
-                            showEditor = showCatalogEditor,
-                            onOpenCreate = {
-                                editingStoreItem = null
-                                showCatalogEditor = true
-                            },
-                            onEditItem = { item ->
-                                editingStoreItem = item
-                                showCatalogEditor = true
-                            },
-                            onCloseEditor = {
-                                showCatalogEditor = false
-                                editingStoreItem = null
-                            },
-                            onSaveItem = { item ->
-                                viewModel.saveStoreItem(item) {
-                                    showCatalogEditor = false
-                                    editingStoreItem = null
-                                }
-                            },
-                            onToggleActive = viewModel::toggleItemActive,
-                            onDeleteAnyItem = viewModel::deleteAnyStoreItem,
-                            onRestoreStarter = viewModel::restoreStarterItem,
-                            onRestoreAllStarters = viewModel::restoreAllStarters,
-                            onPublishBatch = viewModel::publishBatchStoreDrop,
-                        )
-                    }
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = {
+                        fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                    },
+                    label = "admin_section_transition",
+                ) { activeTab ->
+                    val tabListState = rememberLazyListState()
+                    LazyColumn(
+                        state = tabListState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("admin_console_list_${activeTab.name.lowercase()}"),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = statusBarTopPadding + 74.dp,
+                            bottom = navBarBottomPadding + 94.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        item(key = "admin_section_banner_${activeTab.name}") {
+                            AdminSectionIdentityHeader(tab = activeTab)
+                        }
 
-                    AdminConsoleTab.EVENTS -> {
-                        adminEventsTabItems(
-                            events = allEvents,
-                            busy = busy,
-                            editingEvent = editingEvent,
-                            onEditEvent = { editingEvent = it },
-                            onSaveEvent = { evt ->
-                                viewModel.saveGlobalEvent(evt) {
-                                    editingEvent = null
-                                }
-                            },
-                            onPublishCollection = viewModel::publishEventCollection,
-                            onToggleActive = viewModel::toggleEventActive,
-                            onTogglePinned = viewModel::toggleEventPinned,
-                            onDeleteEvent = viewModel::deleteGlobalEvent,
-                        )
-                    }
-
-                    AdminConsoleTab.GIFTS -> {
-                        adminGiftsTabItems(
-                            users = communityUsers,
-                            catalogItems = catalogItems,
-                            grantsByUser = allGrants,
-                            busy = busy,
-                            onGiftUser = { targetUid, pointsDelta, resetBonusPoints, addItemIds, note ->
-                                viewModel.giftUserCoinsAndItems(
-                                    targetUserId = targetUid,
-                                    pointsDelta = pointsDelta,
-                                    resetBonusPoints = resetBonusPoints,
-                                    addItemIds = addItemIds,
-                                    note = note,
+                        when (activeTab) {
+                            AdminConsoleTab.CATALOG -> {
+                                adminCatalogTabItems(
+                                    catalogItems = catalogItems,
+                                    deletedStarters = deletedStarters,
+                                    ownProfile = ownProfile,
+                                    busy = busy,
+                                    onOpenCreate = {
+                                        editingStoreItem = null
+                                        showCatalogEditor = true
+                                    },
+                                    onEditItem = { item ->
+                                        editingStoreItem = item
+                                        showCatalogEditor = true
+                                    },
+                                    onToggleActive = viewModel::toggleItemActive,
+                                    onDeleteAnyItem = viewModel::deleteAnyStoreItem,
+                                    onRestoreStarter = viewModel::restoreStarterItem,
+                                    onRestoreAllStarters = viewModel::restoreAllStarters,
+                                    onPublishBatch = viewModel::publishBatchStoreDrop,
                                 )
-                            },
-                            onGiftAllUsers = viewModel::giftAllCommunityUsers,
-                        )
-                    }
+                            }
 
-                    AdminConsoleTab.MODERATION -> {
-                        adminModerationTabItems(
-                            users = communityUsers,
-                            bansByUser = allBans,
-                            busy = busy,
-                            onSetBanStatus = viewModel::setUserBanStatus,
-                            onForceRenameHandle = viewModel::forceRenameUserHandle,
-                        )
-                    }
+                            AdminConsoleTab.EVENTS -> {
+                                adminEventsTabItems(
+                                    events = allEvents,
+                                    busy = busy,
+                                    editingEvent = editingEvent,
+                                    onEditEvent = { editingEvent = it },
+                                    onSaveEvent = { evt ->
+                                        viewModel.saveGlobalEvent(evt) {
+                                            editingEvent = null
+                                        }
+                                    },
+                                    onPublishCollection = viewModel::publishEventCollection,
+                                    onToggleActive = viewModel::toggleEventActive,
+                                    onTogglePinned = viewModel::toggleEventPinned,
+                                    onDeleteEvent = viewModel::deleteGlobalEvent,
+                                )
+                            }
 
-                    AdminConsoleTab.ECONOMY -> {
-                        adminEconomyTabItems(
-                            economyConfig = economyConfig,
-                            busy = busy,
-                            onSaveEconomy = viewModel::saveEconomyConfig,
-                        )
-                    }
+                            AdminConsoleTab.GIFTS -> {
+                                adminGiftsTabItems(
+                                    users = communityUsers,
+                                    catalogItems = catalogItems,
+                                    grantsByUser = allGrants,
+                                    busy = busy,
+                                    onGiftUser = { targetUid, pointsDelta, resetBonusPoints, addItemIds, note ->
+                                        viewModel.giftUserCoinsAndItems(
+                                            targetUserId = targetUid,
+                                            pointsDelta = pointsDelta,
+                                            resetBonusPoints = resetBonusPoints,
+                                            addItemIds = addItemIds,
+                                            note = note,
+                                        )
+                                    },
+                                    onGiftAllUsers = viewModel::giftAllCommunityUsers,
+                                )
+                            }
 
-                    AdminConsoleTab.ROLES -> {
-                        adminRolesTabItems(
-                            roles = allAdminRoles,
-                            users = communityUsers,
-                            busy = busy,
-                            onUpsertRole = viewModel::upsertAdminRole,
-                            onRevokeRole = viewModel::revokeAdminRole,
-                        )
-                    }
+                            AdminConsoleTab.MODERATION -> {
+                                adminModerationTabItems(
+                                    users = communityUsers,
+                                    bansByUser = allBans,
+                                    busy = busy,
+                                    onSetBanStatus = viewModel::setUserBanStatus,
+                                    onForceRenameHandle = viewModel::forceRenameUserHandle,
+                                )
+                            }
 
-                    AdminConsoleTab.AUDIT -> {
-                        adminAuditTabItems(logs = auditLogs)
+                            AdminConsoleTab.ECONOMY -> {
+                                adminEconomyTabItems(
+                                    economyConfig = economyConfig,
+                                    busy = busy,
+                                    onSaveEconomy = viewModel::saveEconomyConfig,
+                                )
+                            }
+
+                            AdminConsoleTab.ROLES -> {
+                                adminRolesTabItems(
+                                    roles = allAdminRoles,
+                                    users = communityUsers,
+                                    busy = busy,
+                                    onUpsertRole = viewModel::upsertAdminRole,
+                                    onRevokeRole = viewModel::revokeAdminRole,
+                                )
+                            }
+
+                            AdminConsoleTab.AUDIT -> {
+                                adminAuditTabItems(logs = auditLogs)
+                            }
+                        }
+
+                        item { Spacer(Modifier.size(8.dp)) }
                     }
                 }
-
-                item { Spacer(Modifier.size(8.dp)) }
             }
-        }
 
         // Slim top progress indicator overlaid without shifting floating controls
         if (busy) {
@@ -628,6 +662,58 @@ fun AdminConsoleScreen(
                     }
                 }
             }
+        }
+    }
+    }
+}
+
+@Composable
+private fun AdminSectionIdentityHeader(tab: AdminConsoleTab) {
+    val presetTheme = LocalArcticTheme.current
+    val subtitle = when (tab) {
+        AdminConsoleTab.CATALOG -> "Publica, importa y calibra artículos de perfil y comentarios."
+        AdminConsoleTab.EVENTS -> "Anuncios globales fijados y lanzamientos activos."
+        AdminConsoleTab.GIFTS -> "Entrega de puntos y cosméticos a usuarios o comunidad."
+        AdminConsoleTab.MODERATION -> "Suspensiones temporales, permanentes y limpieza de alias."
+        AdminConsoleTab.ECONOMY -> "Reglas globales de recompensas y límites diarios."
+        AdminConsoleTab.ROLES -> "Delegación granular de permisos administrativos."
+        AdminConsoleTab.AUDIT -> "Registro cronológico de acciones administrativas."
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(presetTheme.primaryAccent.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = tab.icon,
+                contentDescription = null,
+                tint = presetTheme.primaryAccent,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = tab.label,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = KoriPalette.TextPrimary,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = KoriPalette.TextSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

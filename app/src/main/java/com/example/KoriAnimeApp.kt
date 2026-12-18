@@ -14,6 +14,7 @@ import com.example.data.player.ServerPrewarmEngine
 import com.example.data.remote.firebase.AdminControlRepository
 import com.example.data.remote.firebase.CommunityLoadState
 import com.example.data.remote.firebase.CommunityProfileRepository
+import com.example.data.remote.firebase.EpisodeCommentsRepository
 import com.example.data.remote.firebase.FirestoreSyncCoordinator
 import com.example.data.remote.firebase.FirestoreSyncRepository
 import com.example.data.repository.AnimeRepository
@@ -56,6 +57,7 @@ class AppContainer(application: Application) {
     )
     private val firestoreSyncRepository = FirestoreSyncRepository(firestoreDb)
     val communityProfileRepository = CommunityProfileRepository(firestoreDb)
+    val episodeCommentsRepository = EpisodeCommentsRepository(firestoreDb)
     val adminControlRepository = AdminControlRepository(firestoreDb)
     val firestoreSyncCoordinator = FirestoreSyncCoordinator(
         firestoreRepo = firestoreSyncRepository,

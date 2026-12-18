@@ -3,7 +3,10 @@ package com.example.data.local
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
 import android.util.Base64
 import com.example.core.concurrency.AppDispatchers
 import kotlinx.coroutines.withContext
@@ -16,9 +19,11 @@ enum class ProfileImageKind(
     val targetWidth: Int,
     val targetHeight: Int,
     val maxDataUriChars: Int,
+    val preserveAlpha: Boolean,
 ) {
-    AVATAR(targetWidth = 224, targetHeight = 224, maxDataUriChars = 140_000),
-    BANNER(targetWidth = 640, targetHeight = 320, maxDataUriChars = 180_000),
+    AVATAR(targetWidth = 224, targetHeight = 224, maxDataUriChars = 135_000, preserveAlpha = false),
+    BANNER(targetWidth = 640, targetHeight = 320, maxDataUriChars = 175_000, preserveAlpha = false),
+    FRAME(targetWidth = 256, targetHeight = 256, maxDataUriChars = 175_000, preserveAlpha = true),
 }
 
 object ProfileImageProcessor {
@@ -49,32 +54,94 @@ object ProfileImageProcessor {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            val decoded = resolver.openInputStream(uri)?.use { stream ->
+            val rawDecoded = resolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, decodeOpts)
             } ?: error("No se pudo decodificar la imagen seleccionada.")
 
-            val cropped = centerCropAndScale(decoded, kind.targetWidth, kind.targetHeight)
-            if (cropped !== decoded) decoded.recycle()
+            val exifRotation = readExifRotationDegrees(context, uri)
+            val oriented = rotateBitmapIfNeeded(rawDecoded, exifRotation)
+            if (oriented !== rawDecoded) rawDecoded.recycle()
 
-            val qualities = listOf(84, 72, 60, 48)
-            var resultDataUri: String? = null
-            try {
-                for (q in qualities) {
-                    val out = ByteArrayOutputStream()
-                    cropped.compress(Bitmap.CompressFormat.JPEG, q, out)
-                    val encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                    val candidate = "data:image/jpeg;base64,$encoded"
-                    if (candidate.length <= kind.maxDataUriChars) {
-                        resultDataUri = candidate
-                        break
-                    }
+            val prepared = if (kind.preserveAlpha) {
+                fitInsideSquare(oriented, kind.targetWidth, kind.targetHeight)
+            } else {
+                centerCropAndScale(oriented, kind.targetWidth, kind.targetHeight)
+            }
+            if (prepared !== oriented) oriented.recycle()
+
+            val resultDataUri: String? = try {
+                if (kind.preserveAlpha) {
+                    encodeAlphaBitmap(prepared, kind.maxDataUriChars)
+                } else {
+                    encodeOpaqueBitmap(prepared, kind.maxDataUriChars)
                 }
             } finally {
-                cropped.recycle()
+                prepared.recycle()
             }
 
             resultDataUri ?: error("La imagen excede el tamaño máximo permitido tras comprimir.")
         }
+    }
+
+    private fun encodeOpaqueBitmap(bitmap: Bitmap, maxDataUriChars: Int): String? {
+        val qualities = listOf(86, 74, 62, 50)
+        for (q in qualities) {
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, q, out)
+            val encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            val candidate = "data:image/jpeg;base64,$encoded"
+            if (candidate.length <= maxDataUriChars) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    private fun encodeAlphaBitmap(bitmap: Bitmap, maxDataUriChars: Int): String? {
+        // First try lossless PNG for crisp transparent overlays
+        val pngOut = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, pngOut)
+        val pngCandidate = "data:image/png;base64,${Base64.encodeToString(pngOut.toByteArray(), Base64.NO_WRAP)}"
+        if (pngCandidate.length <= maxDataUriChars) {
+            return pngCandidate
+        }
+
+        // Fall back to alpha-preserving WebP with progressive quality
+        val webpFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            @Suppress("DEPRECATION")
+            Bitmap.CompressFormat.WEBP
+        }
+        for (q in listOf(90, 78, 66, 52, 38)) {
+            val out = ByteArrayOutputStream()
+            bitmap.compress(webpFormat, q, out)
+            val candidate = "data:image/webp;base64,${Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)}"
+            if (candidate.length <= maxDataUriChars) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    private fun readExifRotationDegrees(context: Context, uri: Uri): Float {
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val exif = ExifInterface(stream)
+                when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+            } ?: 0f
+        }.getOrDefault(0f)
+    }
+
+    private fun rotateBitmapIfNeeded(source: Bitmap, degrees: Float): Bitmap {
+        if (degrees == 0f) return source
+        val matrix = Matrix().apply { postRotate(degrees) }
+        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
     }
 
     private fun computeInSampleSize(
@@ -122,5 +189,17 @@ object ProfileImageProcessor {
         val scaled = Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
         if (scaled !== cropped) cropped.recycle()
         return scaled
+    }
+
+    private fun fitInsideSquare(
+        source: Bitmap,
+        maxW: Int,
+        maxH: Int,
+    ): Bitmap {
+        val scale = min(maxW.toFloat() / source.width.toFloat(), maxH.toFloat() / source.height.toFloat())
+            .coerceAtMost(1f)
+        val outW = (source.width * scale).roundToInt().coerceAtLeast(1)
+        val outH = (source.height * scale).roundToInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(source, outW, outH, true)
     }
 }

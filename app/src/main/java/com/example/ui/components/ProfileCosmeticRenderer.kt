@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -256,6 +257,10 @@ fun ModularFramedAvatar(
     frameConfig: ModularFrameConfig,
     size: Dp = 76.dp,
     frameScale: Float = 1.0f,
+    frameOffsetX: Float = 0f,
+    frameOffsetY: Float = 0f,
+    frameMediaType: MediaSourceType = MediaSourceType.PRESET,
+    frameMediaValue: String = "",
     modifier: Modifier = Modifier,
     animate: Boolean = true,
     onClick: (() -> Unit)? = null,
@@ -267,7 +272,9 @@ fun ModularFramedAvatar(
     val c2 = parseHexColorOrFallback(cfg.secondaryColorHex, KoriPalette.BadgePurple)
     val c3 = parseHexColorOrFallback(cfg.tertiaryColorHex, KoriPalette.BadgeTeal)
 
-    val phaseState: State<Float> = if (animate) {
+    val hasCustomFrameMedia = frameMediaType != MediaSourceType.PRESET && frameMediaValue.isNotBlank()
+
+    val phaseState: State<Float> = if (animate && !hasCustomFrameMedia) {
         val transition = rememberInfiniteTransition(label = "avatar_frame_anim")
         val durationMs = (3200f / cfg.speedMultiplier).toInt().coerceIn(850, 9000)
         transition.animateFloat(
@@ -283,16 +290,21 @@ fun ModularFramedAvatar(
         remember { mutableFloatStateOf(0.25f) }
     }
 
-    val clampedScale = frameScale.coerceIn(0.85f, 1.15f)
-    val scaledOuterSize = (size * clampedScale).coerceAtLeast(32.dp)
-    val paddingForFrame = (cfg.strokeWidthDp + if (cfg.doubleRing) 4f else 2f).dp
-    val innerSize = (scaledOuterSize - (paddingForFrame * 2)).coerceAtLeast(24.dp)
+    val clampedScale = frameScale.coerceIn(0.75f, 1.45f)
+    val safeOffsetX = frameOffsetX.coerceIn(-0.35f, 0.35f)
+    val safeOffsetY = frameOffsetY.coerceIn(-0.35f, 0.35f)
+    val baseSize = size.coerceAtLeast(32.dp)
+    val paddingForFrame = if (hasCustomFrameMedia) {
+        (baseSize * 0.08f).coerceIn(2.dp, 8.dp)
+    } else {
+        (cfg.strokeWidthDp + if (cfg.doubleRing) 4f else 2f).dp
+    }
+    val innerSize = (baseSize - (paddingForFrame * 2)).coerceAtLeast(22.dp)
     val innerShape = remember(cfg.shape, innerSize) { frameShapeFor(cfg.shape, innerSize) }
 
     val clickModifier = if (onClick != null) {
         Modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(frameShapeFor(cfg.shape, scaledOuterSize))
             .clickable(role = Role.Button, onClick = onClick)
     } else {
         Modifier
@@ -304,11 +316,20 @@ fun ModularFramedAvatar(
         Modifier
     }
 
+    val frameLayerModifier = Modifier
+        .fillMaxSize()
+        .graphicsLayer {
+            scaleX = clampedScale
+            scaleY = clampedScale
+            translationX = safeOffsetX * this.size.width
+            translationY = safeOffsetY * this.size.height
+        }
+
     Box(
         modifier = modifier
             .then(clickModifier)
             .then(semanticMod)
-            .size(scaledOuterSize),
+            .size(baseSize),
         contentAlignment = Alignment.Center,
     ) {
         ProfileAvatarImage(
@@ -321,79 +342,116 @@ fun ModularFramedAvatar(
                 .clip(innerShape),
         )
 
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val phase = phaseState.value
-            val strokePx = cfg.strokeWidthDp.dp.toPx()
-            val inset = strokePx / 2f + 2.dp.toPx()
-            val glowStrength = (cfg.glowRadiusDp / 24f).coerceIn(0f, 1f)
-            val pulseWave = 0.55f + 0.45f * sin(phase * 2.0 * PI).toFloat()
-
-            // Outer ambient glow ring
-            if (glowStrength > 0.04f) {
-                val glowStroke = strokePx * (1.8f + glowStrength * 2.2f)
-                val glowColor = if (cfg.strokeStyle == FrameStrokeStyle.NEON_PULSE) {
-                    c1.copy(alpha = 0.14f + 0.24f * glowStrength * pulseWave)
-                } else {
-                    c1.copy(alpha = 0.22f * glowStrength)
+        if (hasCustomFrameMedia) {
+            when (frameMediaType) {
+                MediaSourceType.DATA_URI -> {
+                    val bitmap = rememberDecodedDataUriBitmap(frameMediaValue)
+                    if (bitmap != null) {
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = frameLayerModifier,
+                        )
+                    }
                 }
-                drawFrameGeometry(
-                    shape = cfg.shape,
-                    inset = inset,
-                    brush = Brush.sweepGradient(listOf(glowColor, c2.copy(alpha = glowColor.alpha), glowColor)),
-                    strokeWidth = glowStroke,
-                )
-            }
 
-            // Primary border stroke
-            val primaryBrush = when (cfg.strokeStyle) {
-                FrameStrokeStyle.SOLID -> Brush.linearGradient(listOf(c1, c1))
-                FrameStrokeStyle.ROTATING_GRADIENT -> Brush.sweepGradient(
-                    colors = listOf(c1, c2, c3, c1),
-                )
-                FrameStrokeStyle.NEON_PULSE -> {
-                    val alpha = 0.65f + 0.35f * pulseWave
-                    Brush.linearGradient(listOf(c1.copy(alpha = alpha), c2.copy(alpha = alpha)))
+                MediaSourceType.HTTPS_URL -> {
+                    val safeUrl = remember(frameMediaValue) { UrlSecurity.validatePublicHttpsUrl(frameMediaValue) }
+                    if (safeUrl != null) {
+                        val context = LocalContext.current
+                        val request = remember(safeUrl, context) {
+                            ImageRequest.Builder(context)
+                                .data(safeUrl)
+                                .crossfade(true)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = request,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = frameLayerModifier,
+                        )
+                    }
                 }
-                FrameStrokeStyle.DOUBLE_PRISM -> Brush.sweepGradient(
-                    colors = listOf(c1, c3, c2, c1),
-                )
-            }
 
-            val rotationDeg = when (cfg.strokeStyle) {
-                FrameStrokeStyle.ROTATING_GRADIENT -> phase * 360f
-                FrameStrokeStyle.DOUBLE_PRISM -> -phase * 360f
-                else -> 0f
+                MediaSourceType.PRESET -> Unit
             }
+        } else {
+            Canvas(modifier = frameLayerModifier) {
+                val phase = phaseState.value
+                val strokePx = cfg.strokeWidthDp.dp.toPx()
+                val inset = strokePx / 2f + 2.dp.toPx()
+                val glowStrength = (cfg.glowRadiusDp / 24f).coerceIn(0f, 1f)
+                val pulseWave = 0.55f + 0.45f * sin(phase * 2.0 * PI).toFloat()
 
-            rotate(degrees = rotationDeg, pivot = center) {
-                drawFrameGeometry(
-                    shape = cfg.shape,
+                // Outer ambient glow ring
+                if (glowStrength > 0.04f) {
+                    val glowStroke = strokePx * (1.8f + glowStrength * 2.2f)
+                    val glowColor = if (cfg.strokeStyle == FrameStrokeStyle.NEON_PULSE) {
+                        c1.copy(alpha = 0.14f + 0.24f * glowStrength * pulseWave)
+                    } else {
+                        c1.copy(alpha = 0.22f * glowStrength)
+                    }
+                    drawFrameGeometry(
+                        shape = cfg.shape,
+                        inset = inset,
+                        brush = Brush.sweepGradient(listOf(glowColor, c2.copy(alpha = glowColor.alpha), glowColor)),
+                        strokeWidth = glowStroke,
+                    )
+                }
+
+                // Primary border stroke
+                val primaryBrush = when (cfg.strokeStyle) {
+                    FrameStrokeStyle.SOLID -> Brush.linearGradient(listOf(c1, c1))
+                    FrameStrokeStyle.ROTATING_GRADIENT -> Brush.sweepGradient(
+                        colors = listOf(c1, c2, c3, c1),
+                    )
+                    FrameStrokeStyle.NEON_PULSE -> {
+                        val alpha = 0.65f + 0.35f * pulseWave
+                        Brush.linearGradient(listOf(c1.copy(alpha = alpha), c2.copy(alpha = alpha)))
+                    }
+                    FrameStrokeStyle.DOUBLE_PRISM -> Brush.sweepGradient(
+                        colors = listOf(c1, c3, c2, c1),
+                    )
+                }
+
+                val rotationDeg = when (cfg.strokeStyle) {
+                    FrameStrokeStyle.ROTATING_GRADIENT -> phase * 360f
+                    FrameStrokeStyle.DOUBLE_PRISM -> -phase * 360f
+                    else -> 0f
+                }
+
+                rotate(degrees = rotationDeg, pivot = center) {
+                    drawFrameGeometry(
+                        shape = cfg.shape,
+                        inset = inset,
+                        brush = primaryBrush,
+                        strokeWidth = strokePx,
+                    )
+                }
+
+                // Optional inner/outer double ring
+                if (cfg.doubleRing || cfg.strokeStyle == FrameStrokeStyle.DOUBLE_PRISM) {
+                    val secondInset = inset + strokePx * 0.95f + 1.5.dp.toPx()
+                    drawFrameGeometry(
+                        shape = cfg.shape,
+                        inset = secondInset,
+                        brush = Brush.linearGradient(listOf(c2.copy(alpha = 0.78f), c3.copy(alpha = 0.78f))),
+                        strokeWidth = (strokePx * 0.42f).coerceAtLeast(1.2.dp.toPx()),
+                    )
+                }
+
+                // Modular ornaments
+                drawFrameOrnament(
+                    ornament = cfg.ornament,
+                    phase = phase,
+                    c1 = c1,
+                    c2 = c2,
+                    c3 = c3,
                     inset = inset,
-                    brush = primaryBrush,
-                    strokeWidth = strokePx,
                 )
             }
-
-            // Optional inner/outer double ring
-            if (cfg.doubleRing || cfg.strokeStyle == FrameStrokeStyle.DOUBLE_PRISM) {
-                val secondInset = inset + strokePx * 0.95f + 1.5.dp.toPx()
-                drawFrameGeometry(
-                    shape = cfg.shape,
-                    inset = secondInset,
-                    brush = Brush.linearGradient(listOf(c2.copy(alpha = 0.78f), c3.copy(alpha = 0.78f))),
-                    strokeWidth = (strokePx * 0.42f).coerceAtLeast(1.2.dp.toPx()),
-                )
-            }
-
-            // Modular ornaments
-            drawFrameOrnament(
-                ornament = cfg.ornament,
-                phase = phase,
-                c1 = c1,
-                c2 = c2,
-                c3 = c3,
-                inset = inset,
-            )
         }
     }
 }
@@ -577,6 +635,7 @@ fun ProfileBannerBackdrop(
     modifier: Modifier = Modifier,
     bannerAlignX: Float = 0f,
     bannerAlignY: Float = 0f,
+    bannerZoom: Float = 1.0f,
     animate: Boolean = true,
     drawBottomScrim: Boolean = true,
     seamlessEdgeFade: Boolean = false,
@@ -595,6 +654,7 @@ fun ProfileBannerBackdrop(
             verticalBias = bannerAlignY.coerceIn(-1f, 1f),
         )
     }
+    val safeZoom = bannerZoom.coerceIn(1.0f, 1.85f)
 
     val phaseState: State<Float> = if (animate && cfg.effectType != ProfileEffectType.NONE) {
         val transition = rememberInfiniteTransition(label = "profile_effect_anim")
@@ -614,6 +674,7 @@ fun ProfileBannerBackdrop(
 
     Box(
         modifier = modifier
+            .clipToBounds()
             .then(
                 if (seamlessEdgeFade) {
                     Modifier
@@ -640,6 +701,13 @@ fun ProfileBannerBackdrop(
                 Brush.linearGradient(colors = listOf(gradStart, gradMid, gradEnd)),
             ),
     ) {
+        val mediaZoomModifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = safeZoom
+                scaleY = safeZoom
+            }
+
         when (bannerType) {
             MediaSourceType.PRESET -> {
                 val resId = bannerPreset.drawableRes
@@ -656,7 +724,7 @@ fun ProfileBannerBackdrop(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         alignment = focalAlignment,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = mediaZoomModifier,
                     )
                 }
             }
@@ -669,7 +737,7 @@ fun ProfileBannerBackdrop(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         alignment = focalAlignment,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = mediaZoomModifier,
                     )
                 }
             }
@@ -689,7 +757,7 @@ fun ProfileBannerBackdrop(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         alignment = focalAlignment,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = mediaZoomModifier,
                     )
                 }
             }
@@ -1256,6 +1324,9 @@ fun GlobalCommentIdentityHeader(
     val presetTheme = LocalArcticTheme.current
     val primaryColor = parseHexColorOrFallback(profile.activeFrame.primaryColorHex, presetTheme.primaryAccent)
     val badgeText = profile.badges.firstOrNull { !it.equals("Otaku", ignoreCase = true) }
+    val placement = remember(profile.placementConfig, profile.frameScale, profile.bannerAlignX, profile.bannerAlignY) {
+        profile.effectiveProfilePlacement
+    }
 
     Box(
         modifier = modifier
@@ -1276,8 +1347,9 @@ fun GlobalCommentIdentityHeader(
             bannerType = profile.bannerType,
             bannerValue = profile.bannerValue,
             effectConfig = profile.activeEffect,
-            bannerAlignX = profile.bannerAlignX,
-            bannerAlignY = profile.bannerAlignY,
+            bannerAlignX = placement.commentBannerAlignX,
+            bannerAlignY = placement.commentBannerAlignY,
+            bannerZoom = placement.commentBannerZoom,
             animate = animate,
             modifier = Modifier.matchParentSize(),
         )
@@ -1307,7 +1379,11 @@ fun GlobalCommentIdentityHeader(
                 username = profile.username,
                 frameConfig = profile.activeFrame,
                 size = 44.dp,
-                frameScale = profile.frameScale,
+                frameScale = placement.commentScale,
+                frameOffsetX = placement.commentOffsetX,
+                frameOffsetY = placement.commentOffsetY,
+                frameMediaType = profile.frameMediaType,
+                frameMediaValue = profile.frameMediaValue,
                 animate = animate,
             )
             Column(
@@ -1325,6 +1401,7 @@ fun GlobalCommentIdentityHeader(
                         color = KoriPalette.TextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     if (profile.formattedHandle.isNotBlank()) {
                         Text(
@@ -1333,6 +1410,7 @@ fun GlobalCommentIdentityHeader(
                             color = presetTheme.primaryAccent,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                     }
                     if (!badgeText.isNullOrBlank()) {

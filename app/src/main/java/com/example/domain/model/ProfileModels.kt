@@ -195,6 +195,71 @@ data class BannerGradientPreset(
     val config: BannerGradientConfig,
 )
 
+data class CosmeticPlacementConfig(
+    val profileScale: Float = 1.0f,
+    val profileOffsetX: Float = 0f,
+    val profileOffsetY: Float = 0f,
+    val bannerAlignX: Float = 0f,
+    val bannerAlignY: Float = 0f,
+    val bannerZoom: Float = 1.0f,
+    val commentScale: Float = 1.0f,
+    val commentOffsetX: Float = 0f,
+    val commentOffsetY: Float = 0f,
+    val commentBannerAlignX: Float = 0f,
+    val commentBannerAlignY: Float = 0f,
+    val commentBannerZoom: Float = 1.0f,
+) {
+    fun clamped(): CosmeticPlacementConfig = copy(
+        profileScale = profileScale.coerceIn(0.75f, 1.45f),
+        profileOffsetX = profileOffsetX.coerceIn(-0.35f, 0.35f),
+        profileOffsetY = profileOffsetY.coerceIn(-0.35f, 0.35f),
+        bannerAlignX = bannerAlignX.coerceIn(-1f, 1f),
+        bannerAlignY = bannerAlignY.coerceIn(-1f, 1f),
+        bannerZoom = bannerZoom.coerceIn(1.0f, 1.85f),
+        commentScale = commentScale.coerceIn(0.75f, 1.45f),
+        commentOffsetX = commentOffsetX.coerceIn(-0.35f, 0.35f),
+        commentOffsetY = commentOffsetY.coerceIn(-0.35f, 0.35f),
+        commentBannerAlignX = commentBannerAlignX.coerceIn(-1f, 1f),
+        commentBannerAlignY = commentBannerAlignY.coerceIn(-1f, 1f),
+        commentBannerZoom = commentBannerZoom.coerceIn(1.0f, 1.85f),
+    )
+}
+
+enum class BannerAudioSourceType(val label: String) {
+    NONE("Sin sonido"),
+    DATA_URI("Archivo de audio"),
+    HTTPS_URL("URL https://");
+
+    companion object {
+        fun fromName(raw: String?): BannerAudioSourceType =
+            entries.firstOrNull { it.name == raw } ?: NONE
+    }
+}
+
+data class BannerAudioConfig(
+    val sourceType: BannerAudioSourceType = BannerAudioSourceType.NONE,
+    val audioValue: String = "",
+    val title: String = "",
+    val mimeType: String = "audio/mpeg",
+    val volume: Float = 0.72f,
+    val loop: Boolean = true,
+) {
+    val hasAudio: Boolean
+        get() = sourceType != BannerAudioSourceType.NONE && audioValue.isNotBlank()
+
+    fun clamped(): BannerAudioConfig {
+        val rawVal = if (sourceType == BannerAudioSourceType.NONE) "" else audioValue.trim().take(350_000)
+        val cleanSource = if (rawVal.isBlank()) BannerAudioSourceType.NONE else sourceType
+        return copy(
+            sourceType = cleanSource,
+            audioValue = rawVal,
+            title = if (cleanSource == BannerAudioSourceType.NONE) "" else title.trim().take(60),
+            mimeType = mimeType.trim().ifBlank { "audio/mpeg" }.take(64),
+            volume = volume.coerceIn(0f, 1f),
+        )
+    }
+}
+
 object HandleValidator {
     val HANDLE_REGEX = Regex("^[a-z0-9_]{3,24}$")
 
@@ -276,6 +341,10 @@ data class PublicUserProfile(
     val activeFrame: ModularFrameConfig = ModularFrameConfig(),
     val activeEffect: ModularEffectConfig = ModularEffectConfig(),
     val bannerGradient: BannerGradientConfig = BannerGradientConfig(),
+    val frameMediaType: MediaSourceType = MediaSourceType.PRESET,
+    val frameMediaValue: String = "",
+    val placementConfig: CosmeticPlacementConfig = CosmeticPlacementConfig(),
+    val bannerAudio: BannerAudioConfig = BannerAudioConfig(),
     val equippedAvatarId: String = "",
     val equippedBannerId: String = "",
     val equippedFrameId: String = "",
@@ -291,6 +360,20 @@ data class PublicUserProfile(
     val watchedEpisodesCount: Int = 0,
     val updatedAtMs: Long = 0L,
 ) {
+    val effectiveProfilePlacement: CosmeticPlacementConfig
+        get() {
+            val base = placementConfig.clamped()
+            return if (placementConfig == CosmeticPlacementConfig()) {
+                base.copy(
+                    profileScale = frameScale.coerceIn(0.75f, 1.45f),
+                    bannerAlignX = bannerAlignX.coerceIn(-1f, 1f),
+                    bannerAlignY = bannerAlignY.coerceIn(-1f, 1f),
+                ).clamped()
+            } else {
+                base
+            }
+        }
+
     val formattedHandle: String
         get() {
             val normalized = HandleValidator.normalize(handleLower.ifBlank { handle })
@@ -336,6 +419,8 @@ data class StoreCosmeticItem(
     val mediaValue: String = "",
     val frameConfig: ModularFrameConfig = ModularFrameConfig(),
     val effectConfig: ModularEffectConfig = ModularEffectConfig(),
+    val placementConfig: CosmeticPlacementConfig = CosmeticPlacementConfig(),
+    val bannerAudio: BannerAudioConfig = BannerAudioConfig(),
     val active: Boolean = true,
     val featured: Boolean = false,
     val createdBy: String = "catalog_core",

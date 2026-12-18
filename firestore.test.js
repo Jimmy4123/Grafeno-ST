@@ -1619,5 +1619,391 @@ test("AdminRoles, Delegated Capabilities, EconomyConfig, AuditLogs & Duration-aw
   await assertFails(superAdminDb.collection("admin_audit_logs").doc("log_001").delete());
 });
 
+test("PublicUserProfile & StoreCosmeticItem: placementConfig, bannerAudio, and custom frame media validation", async () => {
+  const ADMIN_EMAIL = "saoblood77@gmail.com";
+  const superAdminDb = testEnv
+    .authenticatedContext("admin_uid_media", {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const ts = pastDate();
+
+  const validPlacement = {
+    profileScale: 1.25,
+    profileOffsetX: -0.1,
+    profileOffsetY: -0.15,
+    bannerAlignX: 0.2,
+    bannerAlignY: -0.3,
+    bannerZoom: 1.35,
+    commentScale: 0.95,
+    commentOffsetX: 0.05,
+    commentOffsetY: -0.05,
+    commentBannerAlignX: 0.0,
+    commentBannerAlignY: 0.1,
+    commentBannerZoom: 1.15,
+  };
+  const validAudio = {
+    sourceType: "DATA_URI",
+    audioValue: "data:audio/mpeg;base64,SUQzAw==",
+    title: "Theme Aura",
+    mimeType: "audio/mpeg",
+    volume: 0.8,
+    loop: true,
+  };
+
+  // Alice can store frameMediaType, frameMediaValue, placementConfig, and bannerAudio on her public profile
+  await assertSucceeds(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).set({
+      ...validPublicProfilePayload(ALICE_UID),
+      frameMediaType: "DATA_URI",
+      frameMediaValue: "data:image/png;base64,iVBORw0KGgo=",
+      placementConfig: validPlacement,
+      bannerAudio: validAudio,
+    })
+  );
+
+  // Out-of-bounds placementConfig scale or oversized bannerAudio volume must be rejected
+  await assertFails(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).update({
+      placementConfig: { ...validPlacement, commentScale: 2.5 },
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).update({
+      bannerAudio: { ...validAudio, volume: 1.9 },
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Admin can publish banner/frame store items with placementConfig and bannerAudio
+  await assertSucceeds(
+    superAdminDb.collection("store_cosmetics").doc("banner_sound_01").set({
+      itemId: "banner_sound_01",
+      category: "BANNER",
+      title: "Noche con Música",
+      description: "Banner importado con pista ambiental.",
+      rarity: "LIMITED",
+      pricePoints: 350,
+      mediaType: "DATA_URI",
+      mediaValue: "data:image/jpeg;base64,/9j/4AAQ",
+      frameConfig: validFrameConfig(),
+      effectConfig: validEffectConfig(),
+      placementConfig: validPlacement,
+      bannerAudio: validAudio,
+      active: true,
+      featured: true,
+      createdBy: ADMIN_EMAIL,
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Regular user still cannot publish store_cosmetics
+  await assertFails(
+    aliceDb.collection("store_cosmetics").doc("banner_hacker_01").set({
+      itemId: "banner_hacker_01",
+      category: "BANNER",
+      title: "Hack",
+      description: "No permitido",
+      rarity: "ESSENTIAL",
+      pricePoints: 0,
+      mediaType: "PRESET",
+      mediaValue: "banner_aurora_sky",
+      frameConfig: validFrameConfig(),
+      effectConfig: validEffectConfig(),
+      placementConfig: validPlacement,
+      bannerAudio: validAudio,
+      active: true,
+      featured: false,
+      createdBy: ALICE_UID,
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+});
+
+test("episode_comments: public read, auth/anti-injection/rate-limit/ban enforcement, likes, replies, soft-delete, and reports", async () => {
+  const guestDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "bob@example.com",
+    email_verified: true,
+  }).firestore();
+  const modUid = "mod_uid_789";
+  const modDb = testEnv.authenticatedContext(modUid, {
+    email: "mod@example.com",
+    email_verified: true,
+  }).firestore();
+
+  const makeComment = (overrides = {}) => {
+    const now = pastDate(400);
+    return {
+      commentId: "cmt_root_01",
+      episodeKey: "death-note_ep_1",
+      slug: "death-note",
+      episodeNumber: 1,
+      parentCommentId: "",
+      authorId: ALICE_UID,
+      authorNameSnapshot: "Alice",
+      authorHandleSnapshot: "alice_kori",
+      body: "Excelente episodio inicial 🔥",
+      spoiler: false,
+      edited: false,
+      deleted: false,
+      likesCount: 0,
+      repliesCount: 0,
+      createdAtMs: Date.now(),
+      createdAt: now,
+      updatedAt: now,
+      ...overrides,
+    };
+  };
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("admin_roles").doc(modUid).set({
+      userId: modUid,
+      email: "mod@example.com",
+      displayLabel: "Moderador",
+      canManageCatalog: false,
+      canManageEvents: false,
+      canManageEconomy: false,
+      canGrantRewards: false,
+      canModerateUsers: true,
+      active: true,
+      grantedBy: "superadmin",
+      updatedAtMs: Date.now(),
+      createdAt: pastDate(5000),
+      updatedAt: pastDate(5000),
+    });
+  });
+
+  // 1. Guest can read comments but cannot create
+  await assertSucceeds(guestDb.collection("episode_comments").where("episodeKey", "==", "death-note_ep_1").get());
+  await assertFails(
+    guestDb.collection("episode_comments").doc("cmt_guest_01").set(makeComment({ commentId: "cmt_guest_01" }))
+  );
+
+  // 2. Authenticated user creating comment WITHOUT updating rate_limit fails
+  await assertFails(
+    aliceDb.collection("episode_comments").doc("cmt_root_01").set(makeComment())
+  );
+
+  // 3. Injection payload fails
+  const badBatch = aliceDb.batch();
+  const badTs = pastDate(400);
+  badBatch.set(aliceDb.collection("comment_rate_limits").doc(ALICE_UID), {
+    userId: ALICE_UID,
+    lastPostedAt: badTs,
+    updatedAt: badTs,
+  });
+  badBatch.set(aliceDb.collection("episode_comments").doc("cmt_xss_01"), makeComment({
+    commentId: "cmt_xss_01",
+    body: "<script>alert(1)</script>",
+  }));
+  await assertFails(badBatch.commit());
+
+  // 4. Valid comment WITH rate_limit succeeds
+  const createBatch = aliceDb.batch();
+  const validTs = pastDate(400);
+  createBatch.set(aliceDb.collection("comment_rate_limits").doc(ALICE_UID), {
+    userId: ALICE_UID,
+    lastPostedAt: validTs,
+    updatedAt: validTs,
+  });
+  createBatch.set(aliceDb.collection("episode_comments").doc("cmt_root_01"), makeComment({
+    createdAt: validTs,
+    updatedAt: validTs,
+  }));
+  await assertSucceeds(createBatch.commit());
+
+  // 5. Posting again immediately (<10s cooldown) fails
+  const spamBatch = aliceDb.batch();
+  const spamTs = pastDate(200);
+  spamBatch.update(aliceDb.collection("comment_rate_limits").doc(ALICE_UID), {
+    userId: ALICE_UID,
+    lastPostedAt: spamTs,
+    updatedAt: spamTs,
+  });
+  spamBatch.set(aliceDb.collection("episode_comments").doc("cmt_spam_02"), makeComment({
+    commentId: "cmt_spam_02",
+    createdAt: spamTs,
+    updatedAt: spamTs,
+  }));
+  await assertFails(spamBatch.commit());
+
+  // 6. Bob cannot edit Alice's comment
+  await assertFails(
+    bobDb.collection("episode_comments").doc("cmt_root_01").update({
+      body: "Secuestro",
+      edited: true,
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // 7. Alice can edit her own comment with safe text + spoiler
+  await assertSucceeds(
+    aliceDb.collection("episode_comments").doc("cmt_root_01").update({
+      body: "Editado con cuidado ⚠️",
+      spoiler: true,
+      edited: true,
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // 8. Bob cannot increment likesCount without creating his like doc
+  await assertFails(
+    bobDb.collection("episode_comments").doc("cmt_root_01").update({
+      likesCount: 1,
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // 9. Bob can atomically like Alice's comment
+  const likeBatch = bobDb.batch();
+  likeBatch.set(
+    bobDb.collection("episode_comments").doc("cmt_root_01").collection("likes").doc(BOB_UID),
+    { userId: BOB_UID, createdAt: pastDate(100) }
+  );
+  likeBatch.update(bobDb.collection("episode_comments").doc("cmt_root_01"), {
+    likesCount: 1,
+    updatedAt: pastDate(100),
+  });
+  await assertSucceeds(likeBatch.commit());
+
+  // Bob cannot list likes subcollection, can get his own like doc
+  await assertFails(bobDb.collection("episode_comments").doc("cmt_root_01").collection("likes").get());
+  await assertSucceeds(
+    bobDb.collection("episode_comments").doc("cmt_root_01").collection("likes").doc(BOB_UID).get()
+  );
+
+  // 10. Bob can post a 1-level reply referencing cmt_root_01
+  const replyTs = pastDate(300);
+  const replyBatch = bobDb.batch();
+  replyBatch.set(bobDb.collection("comment_rate_limits").doc(BOB_UID), {
+    userId: BOB_UID,
+    lastPostedAt: replyTs,
+    updatedAt: replyTs,
+  });
+  replyBatch.set(bobDb.collection("episode_comments").doc("cmt_reply_01"), makeComment({
+    commentId: "cmt_reply_01",
+    parentCommentId: "cmt_root_01",
+    authorId: BOB_UID,
+    authorNameSnapshot: "Bob",
+    authorHandleSnapshot: "bob_anime",
+    body: "Totalmente de acuerdo 🙌",
+    createdAt: replyTs,
+    updatedAt: replyTs,
+  }));
+  replyBatch.update(bobDb.collection("episode_comments").doc("cmt_root_01"), {
+    repliesCount: 1,
+    updatedAt: replyTs,
+  });
+  await assertSucceeds(replyBatch.commit());
+
+  // 11. Nested reply to a reply (depth 2) must fail
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("comment_rate_limits").doc(ALICE_UID).update({
+      lastPostedAt: pastDate(20000),
+      updatedAt: pastDate(20000),
+    });
+  });
+  const nestedBatch = aliceDb.batch();
+  const nestedTs = pastDate(200);
+  nestedBatch.update(aliceDb.collection("comment_rate_limits").doc(ALICE_UID), {
+    userId: ALICE_UID,
+    lastPostedAt: nestedTs,
+    updatedAt: nestedTs,
+  });
+  nestedBatch.set(aliceDb.collection("episode_comments").doc("cmt_reply_02"), makeComment({
+    commentId: "cmt_reply_02",
+    parentCommentId: "cmt_reply_01",
+    body: "Anidado prohibido",
+    createdAt: nestedTs,
+    updatedAt: nestedTs,
+  }));
+  await assertFails(nestedBatch.commit());
+
+  // 12. Banned user cannot comment
+  const bannedUid = "banned_uid_999";
+  const bannedDb = testEnv.authenticatedContext(bannedUid, {
+    email: "banned@example.com",
+    email_verified: true,
+  }).firestore();
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("user_bans").doc(bannedUid).set({
+      userId: bannedUid,
+      username: "Banned",
+      banned: true,
+      reason: "Spam",
+      bannedBy: modUid,
+      expiresAtMs: 0,
+      updatedAtMs: Date.now(),
+      createdAt: pastDate(5000),
+      updatedAt: pastDate(5000),
+    });
+  });
+  const bannedBatch = bannedDb.batch();
+  const bannedTs = pastDate(200);
+  bannedBatch.set(bannedDb.collection("comment_rate_limits").doc(bannedUid), {
+    userId: bannedUid,
+    lastPostedAt: bannedTs,
+    updatedAt: bannedTs,
+  });
+  bannedBatch.set(bannedDb.collection("episode_comments").doc("cmt_banned_01"), makeComment({
+    commentId: "cmt_banned_01",
+    authorId: bannedUid,
+    createdAt: bannedTs,
+    updatedAt: bannedTs,
+  }));
+  await assertFails(bannedBatch.commit());
+
+  // 13. Reports: deterministic ID, reporter can create, only moderators can list
+  const reportId = `cmt_root_01_${BOB_UID}`;
+  await assertSucceeds(
+    bobDb.collection("comment_reports").doc(reportId).set({
+      reportId,
+      commentId: "cmt_root_01",
+      episodeKey: "death-note_ep_1",
+      reporterId: BOB_UID,
+      reason: "SPOILER",
+      details: "Spoiler sin etiqueta",
+      status: "OPEN",
+      createdAtMs: Date.now(),
+      createdAt: pastDate(200),
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertFails(bobDb.collection("comment_reports").get());
+  await assertSucceeds(modDb.collection("comment_reports").get());
+
+  // 14. Moderator can soft-delete root comment; regular non-author cannot
+  await assertFails(
+    bobDb.collection("episode_comments").doc("cmt_root_01").update({
+      body: "",
+      spoiler: false,
+      deleted: true,
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertSucceeds(
+    modDb.collection("episode_comments").doc("cmt_root_01").update({
+      body: "",
+      spoiler: false,
+      deleted: true,
+      updatedAt: pastDate(100),
+    })
+  );
+});
+
 
 

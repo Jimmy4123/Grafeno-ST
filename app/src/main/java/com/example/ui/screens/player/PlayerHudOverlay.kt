@@ -358,7 +358,7 @@ fun PlayerHudOverlay(
             }
         }
 
-        // Aviso "Siguiente episodio" estilo Netflix
+        // Aviso "Siguiente episodio"
         AnimatedVisibility(
             visible = showAutoNextOverlay && !isLocked && !directTouchPassthrough,
             enter = fadeIn(),
@@ -406,7 +406,7 @@ fun PlayerHudOverlay(
             }
         }
 
-        // HUD principal estilo Netflix (Horizontal exacto a la captura + adaptado a Vertical)
+        // HUD principal (Horizontal y adaptado a Vertical)
         AnimatedVisibility(
             visible = showControls && !isLocked && !directTouchPassthrough,
             enter = fadeIn(animationSpec = tween(160)),
@@ -611,7 +611,7 @@ fun PlayerHudOverlay(
                             color = Color.White,
                         )
 
-                        NetflixSeekBar(
+                        PlayerSeekBar(
                             progress = if (durationMs > 0L) {
                                 (effectivePositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                             } else {
@@ -672,7 +672,7 @@ fun PlayerHudOverlay(
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            NetflixBottomActionItem(
+                            PlayerBottomActionItem(
                                 icon = Icons.Rounded.Speed,
                                 label = if (playbackSpeed != 1.0f) "Vel. ${playbackSpeed}x" else "Velocidad",
                                 onClick = {
@@ -681,13 +681,13 @@ fun PlayerHudOverlay(
                                 },
                                 modifier = Modifier.testTag("player_speed_button"),
                             )
-                            NetflixBottomActionItem(
+                            PlayerBottomActionItem(
                                 icon = Icons.Rounded.LockOpen,
                                 label = "Bloquear",
                                 onClick = onToggleLock,
                                 modifier = Modifier.testTag("player_lock_button"),
                             )
-                            NetflixBottomActionItem(
+                            PlayerBottomActionItem(
                                 icon = Icons.Rounded.VideoLibrary,
                                 label = "Capítulos",
                                 onClick = {
@@ -696,7 +696,7 @@ fun PlayerHudOverlay(
                                 },
                                 modifier = Modifier.testTag("player_episodes_button"),
                             )
-                            NetflixBottomActionItem(
+                            PlayerBottomActionItem(
                                 icon = Icons.Rounded.Subtitles,
                                 label = "Audio y subtítulos",
                                 onClick = {
@@ -705,7 +705,7 @@ fun PlayerHudOverlay(
                                 },
                                 modifier = Modifier.testTag("player_audio_subtitles_button"),
                             )
-                            NetflixBottomActionItem(
+                            PlayerBottomActionItem(
                                 icon = Icons.Rounded.AspectRatio,
                                 label = if (useCropScale) "Original" else "Ajustar",
                                 onClick = {
@@ -867,7 +867,7 @@ private fun VerticalBrightnessBar(
 }
 
 @Composable
-private fun NetflixSeekBar(
+private fun PlayerSeekBar(
     progress: Float,
     enabled: Boolean,
     onDragFractionChange: (Float?) -> Unit,
@@ -957,7 +957,7 @@ private fun NetflixSeekBar(
 }
 
 @Composable
-private fun NetflixBottomActionItem(
+private fun PlayerBottomActionItem(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,

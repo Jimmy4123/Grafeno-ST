@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,9 +36,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.BookmarkBorder
-import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -80,6 +81,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.SubcomposeAsyncImage
+import com.example.core.network.UrlSecurity
 import com.example.data.local.WatchHistoryEntity
 import com.example.domain.model.AnimeDetail
 import com.example.domain.model.EpisodeItem
@@ -103,6 +105,7 @@ fun AnimeDetailScreen(
     val savedEntry by viewModel.savedEntry.collectAsStateWithLifecycle()
     val progressMap by viewModel.episodeProgressMap.collectAsStateWithLifecycle()
     val preset = LocalArcticTheme.current
+    val context = LocalContext.current
 
     when {
         state.isLoading -> {
@@ -391,7 +394,7 @@ fun AnimeDetailScreen(
                                             if (selected) preset.primaryAccent else preset.glassBorder,
                                         ),
                                         modifier = Modifier
-                                            .heightIn(min = 44.dp)
+                                            .heightIn(min = 48.dp)
                                             .clip(RoundedCornerShape(14.dp))
                                             .clickable { viewModel.selectRangeIndex(idx) }
                                             .testTag("episode_block_chip_$idx"),
@@ -414,7 +417,7 @@ fun AnimeDetailScreen(
                     }
                 }
 
-                // 6. Episode Rows (16:9 Clip Thumbnail + Play Overlay + Progress + Title/Telemetry + Watch Toggle)
+                // 6. Episode Rows (16:9 Clip Thumbnail + Play Overlay + Progress + Title/Telemetry + Download Action)
                 items(visibleEpisodes, key = { it.number }) { ep ->
                     EpisodeThumbnailRow(
                         episode = ep,
@@ -423,12 +426,12 @@ fun AnimeDetailScreen(
                         categoryName = detail.categoryName,
                         history = progressMap[ep.number],
                         onPlay = { onPlayEpisode(detail, ep.number) },
-                        onToggleWatched = { viewModel.toggleEpisodeWatched(ep.number) },
+                        onDownload = { viewModel.openEpisodeDownloads(ep.number) },
                     )
                 }
             }
 
-                // Floating Sticky Top Navigation Bar (smoothly follows user down during scroll)
+                // Floating Sticky Top Navigation Bar (frosted backdrop prevents scrolled content bleed)
                 DetailTopOverlayBar(
                     detail = detail,
                     activeStatus = activeStatus,
@@ -437,6 +440,18 @@ fun AnimeDetailScreen(
                     onSelectWatchStatus = { status -> viewModel.setWatchStatus(status) },
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
+
+                state.downloadsState?.let { dlState ->
+                    EpisodeDownloadsSheet(
+                        state = dlState,
+                        onSelectAudio = viewModel::selectDownloadAudio,
+                        onRetry = viewModel::retryEpisodeDownloads,
+                        onOpenDownload = { source ->
+                            UrlSecurity.openExternalHttpsUrl(context, source.url)
+                        },
+                        onDismiss = viewModel::dismissEpisodeDownloads,
+                    )
+                }
             }
         }
     }
@@ -471,25 +486,20 @@ private fun DetailTopOverlayBar(
         TelemetryCategory.OVAS_SPECIALS -> Icons.Rounded.VideoLibrary
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    0.0f to preset.bgTop.copy(alpha = 0.94f * scrimAlpha),
-                    0.72f to preset.bgTop.copy(alpha = 0.72f * scrimAlpha),
-                    1.0f to Color.Transparent,
-                ),
-            ),
-    ) {
-        Row(
+    Column(modifier = modifier.fillMaxWidth()) {
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .background(preset.bgTop.copy(alpha = 0.96f * scrimAlpha)),
         ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             Row(
                 modifier = Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -600,6 +610,23 @@ private fun DetailTopOverlayBar(
                     }
                 }
             }
+        }
+    }
+        if (scrimAlpha > 0.01f) {
+            HorizontalDivider(
+                color = preset.glassBorder.copy(alpha = 0.45f * scrimAlpha),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(14.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to preset.bgTop.copy(alpha = 0.55f * scrimAlpha),
+                            1.0f to Color.Transparent,
+                        ),
+                    ),
+            )
         }
     }
 }
@@ -787,7 +814,7 @@ private fun EpisodeThumbnailRow(
     categoryName: String,
     history: WatchHistoryEntity?,
     onPlay: () -> Unit,
-    onToggleWatched: () -> Unit,
+    onDownload: () -> Unit,
 ) {
     val preset = LocalArcticTheme.current
     val isCompleted = history?.completed == true
@@ -805,9 +832,9 @@ private fun EpisodeThumbnailRow(
         }
         history != null && history.positionMs > 0L -> {
             val durLabel = if (history.durationMs > 0L) formatShortDuration(history.durationMs) else "—"
-            "${formatShortDuration(history.positionMs)} / $durLabel • En curso"
+            "${formatShortDuration(history.positionMs)} / $durLabel"
         }
-        else -> "Sin reproducir • SUB / DUB"
+        else -> "SUB / DUB"
     }
 
     Row(
@@ -815,16 +842,17 @@ private fun EpisodeThumbnailRow(
             .fillMaxWidth()
             .clickable(onClick = onPlay)
             .testTag("episode_row_${episode.number}")
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // 16:9 Thumbnail with Play Overlay + Bottom Progress Bar
         Box(
             modifier = Modifier
-                .width(128.dp)
-                .height(72.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .width(120.dp)
+                .height(68.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .border(1.dp, preset.glassBorder.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                 .background(preset.glassSurface),
         ) {
             val primaryThumb = episode.thumbnailUrl ?: posterUrl
@@ -905,16 +933,26 @@ private fun EpisodeThumbnailRow(
             )
         }
 
-        // 48.dp Touch Target: Toggle Visto / No Visto
+        // 48.dp Touch Target: Download Episode Button
         IconButton(
-            onClick = onToggleWatched,
-            modifier = Modifier.testTag("episode_watched_toggle_${episode.number}"),
+            onClick = onDownload,
+            modifier = Modifier.testTag("episode_download_${episode.number}"),
         ) {
-            Icon(
-                imageVector = if (isCompleted) Icons.Rounded.CheckCircle else Icons.Outlined.CheckCircle,
-                contentDescription = if (isCompleted) "Marcar episodio ${episode.number} como no visto" else "Marcar episodio ${episode.number} como visto",
-                tint = if (isCompleted) KoriPalette.BadgeEmerald else KoriPalette.TextMuted,
-            )
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(preset.glassSurface)
+                    .border(1.dp, preset.glassBorder, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = "Descargar episodio ${episode.number}",
+                    tint = preset.primaryAccent,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
         }
     }
 }

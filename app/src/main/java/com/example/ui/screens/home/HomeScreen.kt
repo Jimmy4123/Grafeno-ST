@@ -392,13 +392,18 @@ fun HomeScreen(
                 }
 
                 if (profilePreview != null && onOpenProfile != null) {
+                    val shortcutPlacement = profilePreview.effectiveProfilePlacement
                     ModularFramedAvatar(
                         avatarType = profilePreview.avatarType,
                         avatarValue = profilePreview.avatarValue,
                         username = profilePreview.username,
                         frameConfig = profilePreview.activeFrame,
                         size = 48.dp,
-                        frameScale = profilePreview.frameScale,
+                        frameScale = shortcutPlacement.profileScale,
+                        frameOffsetX = shortcutPlacement.profileOffsetX,
+                        frameOffsetY = shortcutPlacement.profileOffsetY,
+                        frameMediaType = profilePreview.frameMediaType,
+                        frameMediaValue = profilePreview.frameMediaValue,
                         onClick = onOpenProfile,
                         contentDescriptionText = "Abrir perfil y comunidad",
                         modifier = Modifier.testTag("home_profile_shortcut"),

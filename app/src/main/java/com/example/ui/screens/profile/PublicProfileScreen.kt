@@ -60,6 +60,7 @@ import com.example.core.network.UrlSecurity
 import com.example.data.remote.firebase.CommunityLoadState
 import com.example.domain.model.PublicLibraryItem
 import com.example.domain.model.WatchStatus
+import com.example.ui.components.ProfileBannerAudioPlayer
 import com.example.ui.components.ProfileGenreTasteSection
 import com.example.ui.components.ProfileHeroShowcaseCard
 import com.example.ui.components.ProfilePinnedShowcaseSection
@@ -129,6 +130,13 @@ fun PublicProfileScreen(
                         }
                     }
                 } else {
+                    var isBannerAudioMuted by remember(userId) { mutableStateOf(false) }
+                    ProfileBannerAudioPlayer(
+                        audioConfig = user.bannerAudio,
+                        enabled = true,
+                        muted = isBannerAudioMuted,
+                    )
+
                     val rawItems = (libraryState as? CommunityLoadState.Success)?.data.orEmpty()
                     val filteredItems = remember(rawItems, selectedStatus) {
                         if (selectedStatus == null) rawItems
@@ -148,6 +156,8 @@ fun PublicProfileScreen(
                             ProfileHeroShowcaseCard(
                                 profile = user,
                                 isOwnProfile = false,
+                                isAudioMuted = isBannerAudioMuted,
+                                onToggleAudioMute = { isBannerAudioMuted = !isBannerAudioMuted },
                                 topInsetPadding = statusBarTopPadding + 64.dp,
                             )
                         }

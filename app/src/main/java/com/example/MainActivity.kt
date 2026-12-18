@@ -53,6 +53,8 @@ import com.example.ui.screens.home.HomeScreen
 import com.example.ui.screens.home.HomeViewModel
 import com.example.ui.screens.player.PlayerScreen
 import com.example.ui.screens.player.PlayerViewModel
+import com.example.ui.screens.player.comments.EpisodeCommentsSection
+import com.example.ui.screens.player.comments.EpisodeCommentsViewModel
 import com.example.ui.screens.profile.ProfileHubScreen
 import com.example.ui.screens.profile.ProfileViewModel
 import com.example.ui.screens.profile.PublicProfileScreen
@@ -386,10 +388,33 @@ private fun KoriAnimeRoot(
                             repository = repository,
                         ),
                     )
+                    val commentsVm: EpisodeCommentsViewModel = viewModel(
+                        key = "comments_${currentUserId}_${route.slug}",
+                        factory = EpisodeCommentsViewModel.factory(
+                            currentUserId = currentUserId,
+                            commentsRepo = app.container.episodeCommentsRepository,
+                            communityRepo = app.container.communityProfileRepository,
+                            notificationHub = app.container.notificationHub,
+                        ),
+                    )
                     PlayerScreen(
                         animeTitle = route.animeTitle,
                         viewModel = playerVm,
                         onBack = { navController.popBackStack() },
+                        commentsContent = { activeEpisodeNumber ->
+                            EpisodeCommentsSection(
+                                slug = route.slug,
+                                episodeNumber = activeEpisodeNumber,
+                                viewModel = commentsVm,
+                                onOpenPublicProfile = { uid ->
+                                    if (uid.isNotBlank() && uid != "guest") {
+                                        navController.navigate(PublicProfileRoute(uid)) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                },
+                            )
+                        },
                     )
                 }
             }

@@ -2,10 +2,13 @@ package com.example.data.remote.firebase
 
 import androidx.annotation.Keep
 import com.example.data.local.SavedAnimeEntity
+import com.example.domain.model.BannerAudioConfig
+import com.example.domain.model.BannerAudioSourceType
 import com.example.domain.model.BannerGradientConfig
 import com.example.domain.model.BannerGradientStyle
 import com.example.domain.model.CommunityCosmeticPreset
 import com.example.domain.model.CosmeticKind
+import com.example.domain.model.CosmeticPlacementConfig
 import com.example.domain.model.FrameOrnament
 import com.example.domain.model.FrameShape
 import com.example.domain.model.FrameStrokeStyle
@@ -116,6 +119,66 @@ fun bannerGradientFromMap(raw: Map<String, Any?>?): BannerGradientConfig {
     ).clamped()
 }
 
+fun CosmeticPlacementConfig.toFirestoreMap(): Map<String, Any> {
+    val safe = clamped()
+    return mapOf(
+        "profileScale" to safe.profileScale.toDouble(),
+        "profileOffsetX" to safe.profileOffsetX.toDouble(),
+        "profileOffsetY" to safe.profileOffsetY.toDouble(),
+        "bannerAlignX" to safe.bannerAlignX.toDouble(),
+        "bannerAlignY" to safe.bannerAlignY.toDouble(),
+        "bannerZoom" to safe.bannerZoom.toDouble(),
+        "commentScale" to safe.commentScale.toDouble(),
+        "commentOffsetX" to safe.commentOffsetX.toDouble(),
+        "commentOffsetY" to safe.commentOffsetY.toDouble(),
+        "commentBannerAlignX" to safe.commentBannerAlignX.toDouble(),
+        "commentBannerAlignY" to safe.commentBannerAlignY.toDouble(),
+        "commentBannerZoom" to safe.commentBannerZoom.toDouble(),
+    )
+}
+
+fun cosmeticPlacementFromMap(raw: Map<String, Any?>?): CosmeticPlacementConfig {
+    if (raw.isNullOrEmpty()) return CosmeticPlacementConfig()
+    return CosmeticPlacementConfig(
+        profileScale = (raw["profileScale"] as? Number)?.toFloat() ?: 1.0f,
+        profileOffsetX = (raw["profileOffsetX"] as? Number)?.toFloat() ?: 0f,
+        profileOffsetY = (raw["profileOffsetY"] as? Number)?.toFloat() ?: 0f,
+        bannerAlignX = (raw["bannerAlignX"] as? Number)?.toFloat() ?: 0f,
+        bannerAlignY = (raw["bannerAlignY"] as? Number)?.toFloat() ?: 0f,
+        bannerZoom = (raw["bannerZoom"] as? Number)?.toFloat() ?: 1.0f,
+        commentScale = (raw["commentScale"] as? Number)?.toFloat() ?: 1.0f,
+        commentOffsetX = (raw["commentOffsetX"] as? Number)?.toFloat() ?: 0f,
+        commentOffsetY = (raw["commentOffsetY"] as? Number)?.toFloat() ?: 0f,
+        commentBannerAlignX = (raw["commentBannerAlignX"] as? Number)?.toFloat() ?: 0f,
+        commentBannerAlignY = (raw["commentBannerAlignY"] as? Number)?.toFloat() ?: 0f,
+        commentBannerZoom = (raw["commentBannerZoom"] as? Number)?.toFloat() ?: 1.0f,
+    ).clamped()
+}
+
+fun BannerAudioConfig.toFirestoreMap(): Map<String, Any> {
+    val safe = clamped()
+    return mapOf(
+        "sourceType" to safe.sourceType.name,
+        "audioValue" to safe.audioValue,
+        "title" to safe.title,
+        "mimeType" to safe.mimeType,
+        "volume" to safe.volume.toDouble(),
+        "loop" to safe.loop,
+    )
+}
+
+fun bannerAudioFromMap(raw: Map<String, Any?>?): BannerAudioConfig {
+    if (raw.isNullOrEmpty()) return BannerAudioConfig()
+    return BannerAudioConfig(
+        sourceType = BannerAudioSourceType.fromName(raw["sourceType"] as? String),
+        audioValue = (raw["audioValue"] as? String).orEmpty(),
+        title = (raw["title"] as? String).orEmpty(),
+        mimeType = (raw["mimeType"] as? String).orEmpty().ifBlank { "audio/mpeg" },
+        volume = (raw["volume"] as? Number)?.toFloat() ?: 0.72f,
+        loop = (raw["loop"] as? Boolean) ?: true,
+    ).clamped()
+}
+
 private fun PinnedFavoriteAnime.toFirestoreMap(): Map<String, Any> {
     val raw = mutableMapOf<String, Any?>(
         "slug" to slug.take(160),
@@ -185,6 +248,10 @@ data class PublicUserProfileDoc(
     val activeFrame: Map<String, Any?> = ModularFrameConfig().toFirestoreMap(),
     val activeEffect: Map<String, Any?> = ModularEffectConfig().toFirestoreMap(),
     val bannerGradient: Map<String, Any?> = BannerGradientConfig().toFirestoreMap(),
+    val frameMediaType: String = MediaSourceType.PRESET.name,
+    val frameMediaValue: String = "",
+    val placementConfig: Map<String, Any?> = CosmeticPlacementConfig().toFirestoreMap(),
+    val bannerAudio: Map<String, Any?> = BannerAudioConfig().toFirestoreMap(),
     val equippedAvatarId: String = "",
     val equippedBannerId: String = "",
     val equippedFrameId: String = "",
@@ -200,6 +267,16 @@ data class PublicUserProfileDoc(
     fun toDomain(): PublicUserProfile {
         val cleanHandle = HandleValidator.normalize(handleLower.ifBlank { handle })
         val cleanName = username.ifBlank { "Explorador" }
+        val legacyScale = frameScale.toFloat().coerceIn(0.75f, 1.45f)
+        val parsedPlacement = if (placementConfig.isEmpty()) {
+            CosmeticPlacementConfig(
+                profileScale = legacyScale,
+                bannerAlignX = bannerAlignX.toFloat().coerceIn(-1f, 1f),
+                bannerAlignY = bannerAlignY.toFloat().coerceIn(-1f, 1f),
+            ).clamped()
+        } else {
+            cosmeticPlacementFromMap(placementConfig)
+        }
         return PublicUserProfile(
             userId = userId,
             username = cleanName,
@@ -214,7 +291,7 @@ data class PublicUserProfileDoc(
             bannerValue = bannerValue.ifBlank { ProfileArtworkCatalog.DEFAULT_BANNER_ID },
             bannerAlignX = bannerAlignX.toFloat().coerceIn(-1f, 1f),
             bannerAlignY = bannerAlignY.toFloat().coerceIn(-1f, 1f),
-            frameScale = frameScale.toFloat().coerceIn(0.85f, 1.15f),
+            frameScale = legacyScale,
             showPublicLibrary = showPublicLibrary,
             visibleStatuses = visibleStatuses.mapNotNull { raw ->
                 WatchStatus.entries.firstOrNull { it.name == raw }
@@ -228,6 +305,10 @@ data class PublicUserProfileDoc(
             activeFrame = modularFrameFromMap(activeFrame),
             activeEffect = modularEffectFromMap(activeEffect),
             bannerGradient = bannerGradientFromMap(bannerGradient),
+            frameMediaType = MediaSourceType.fromName(frameMediaType),
+            frameMediaValue = frameMediaValue,
+            placementConfig = parsedPlacement,
+            bannerAudio = bannerAudioFromMap(bannerAudio),
             equippedAvatarId = equippedAvatarId,
             equippedBannerId = equippedBannerId,
             equippedFrameId = equippedFrameId,
@@ -274,6 +355,10 @@ data class PublicUserProfileDoc(
                 activeFrame = profile.activeFrame.toFirestoreMap(),
                 activeEffect = profile.activeEffect.toFirestoreMap(),
                 bannerGradient = profile.bannerGradient.toFirestoreMap(),
+                frameMediaType = profile.frameMediaType.name,
+                frameMediaValue = profile.frameMediaValue.take(220_000),
+                placementConfig = profile.effectiveProfilePlacement.toFirestoreMap(),
+                bannerAudio = profile.bannerAudio.toFirestoreMap(),
                 equippedAvatarId = profile.equippedAvatarId.trim().take(120),
                 equippedBannerId = profile.equippedBannerId.trim().take(120),
                 equippedFrameId = profile.equippedFrameId.trim().take(120),
@@ -316,6 +401,10 @@ data class PublicUserProfileDoc(
             "activeFrame" to modularFrameFromMap(activeFrame).toFirestoreMap(),
             "activeEffect" to modularEffectFromMap(activeEffect).toFirestoreMap(),
             "bannerGradient" to bannerGradientFromMap(bannerGradient).toFirestoreMap(),
+            "frameMediaType" to MediaSourceType.fromName(frameMediaType).name,
+            "frameMediaValue" to frameMediaValue.take(220_000),
+            "placementConfig" to cosmeticPlacementFromMap(placementConfig).toFirestoreMap(),
+            "bannerAudio" to bannerAudioFromMap(bannerAudio).toFirestoreMap(),
             "equippedAvatarId" to equippedAvatarId.take(120),
             "equippedBannerId" to equippedBannerId.take(120),
             "equippedFrameId" to equippedFrameId.take(120),
@@ -358,6 +447,10 @@ data class PublicUserProfileDoc(
             "activeFrame" to modularFrameFromMap(activeFrame).toFirestoreMap(),
             "activeEffect" to modularEffectFromMap(activeEffect).toFirestoreMap(),
             "bannerGradient" to bannerGradientFromMap(bannerGradient).toFirestoreMap(),
+            "frameMediaType" to MediaSourceType.fromName(frameMediaType).name,
+            "frameMediaValue" to frameMediaValue.take(220_000),
+            "placementConfig" to cosmeticPlacementFromMap(placementConfig).toFirestoreMap(),
+            "bannerAudio" to bannerAudioFromMap(bannerAudio).toFirestoreMap(),
             "equippedAvatarId" to equippedAvatarId.take(120),
             "equippedBannerId" to equippedBannerId.take(120),
             "equippedFrameId" to equippedFrameId.take(120),
@@ -503,6 +596,8 @@ data class StoreCosmeticDoc(
     val mediaValue: String = "",
     val frameConfig: Map<String, Any?> = ModularFrameConfig().toFirestoreMap(),
     val effectConfig: Map<String, Any?> = ModularEffectConfig().toFirestoreMap(),
+    val placementConfig: Map<String, Any?> = CosmeticPlacementConfig().toFirestoreMap(),
+    val bannerAudio: Map<String, Any?> = BannerAudioConfig().toFirestoreMap(),
     val active: Boolean = true,
     val featured: Boolean = false,
     val createdBy: String = "",
@@ -521,6 +616,8 @@ data class StoreCosmeticDoc(
         mediaValue = mediaValue,
         frameConfig = modularFrameFromMap(frameConfig),
         effectConfig = modularEffectFromMap(effectConfig),
+        placementConfig = cosmeticPlacementFromMap(placementConfig),
+        bannerAudio = bannerAudioFromMap(bannerAudio),
         active = active,
         featured = featured,
         createdBy = createdBy,
@@ -539,9 +636,11 @@ data class StoreCosmeticDoc(
             "rarity" to StoreItemRarity.fromName(rarity).name,
             "pricePoints" to pricePoints.coerceIn(0L, 100_000L),
             "mediaType" to MediaSourceType.fromName(mediaType).name,
-            "mediaValue" to mediaValue.take(200_000),
+            "mediaValue" to mediaValue.take(220_000),
             "frameConfig" to modularFrameFromMap(frameConfig).toFirestoreMap(),
             "effectConfig" to modularEffectFromMap(effectConfig).toFirestoreMap(),
+            "placementConfig" to cosmeticPlacementFromMap(placementConfig).toFirestoreMap(),
+            "bannerAudio" to bannerAudioFromMap(bannerAudio).toFirestoreMap(),
             "active" to active,
             "featured" to featured,
             "createdBy" to adminEmailOrUid.take(128).ifBlank { "admin" },
@@ -562,9 +661,11 @@ data class StoreCosmeticDoc(
             "rarity" to StoreItemRarity.fromName(rarity).name,
             "pricePoints" to pricePoints.coerceIn(0L, 100_000L),
             "mediaType" to MediaSourceType.fromName(mediaType).name,
-            "mediaValue" to mediaValue.take(200_000),
+            "mediaValue" to mediaValue.take(220_000),
             "frameConfig" to modularFrameFromMap(frameConfig).toFirestoreMap(),
             "effectConfig" to modularEffectFromMap(effectConfig).toFirestoreMap(),
+            "placementConfig" to cosmeticPlacementFromMap(placementConfig).toFirestoreMap(),
+            "bannerAudio" to bannerAudioFromMap(bannerAudio).toFirestoreMap(),
             "active" to active,
             "featured" to featured,
             "updatedAtMs" to System.currentTimeMillis(),
@@ -584,6 +685,8 @@ data class StoreCosmeticDoc(
             mediaValue = item.mediaValue,
             frameConfig = item.frameConfig.toFirestoreMap(),
             effectConfig = item.effectConfig.toFirestoreMap(),
+            placementConfig = item.placementConfig.toFirestoreMap(),
+            bannerAudio = item.bannerAudio.toFirestoreMap(),
             active = item.active,
             featured = item.featured,
             createdBy = creator.take(128).ifBlank { "admin" },

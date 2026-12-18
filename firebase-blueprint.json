@@ -433,7 +433,24 @@
         },
         "frameScale": {
           "type": "number",
-          "description": "Avatar frame visual scale multiplier (0.85..1.15)."
+          "description": "Avatar frame visual scale multiplier (0.75..1.45)."
+        },
+        "frameMediaType": {
+          "type": "string",
+          "enum": ["PRESET", "DATA_URI", "HTTPS_URL"],
+          "description": "Source type for custom image avatar frame overlay."
+        },
+        "frameMediaValue": {
+          "type": "string",
+          "description": "Compressed PNG/WebP data URI or HTTPS URL for custom avatar frame overlay."
+        },
+        "placementConfig": {
+          "type": "object",
+          "description": "Independent scale/offset/align/zoom calibration for profile showcase and comments."
+        },
+        "bannerAudio": {
+          "type": "object",
+          "description": "Profile-only banner audio track metadata and data URI/HTTPS source."
         },
         "pinnedFavorites": {
           "type": "array",
@@ -671,6 +688,8 @@
         "mediaValue": { "type": "string" },
         "frameConfig": { "type": "object" },
         "effectConfig": { "type": "object" },
+        "placementConfig": { "type": "object" },
+        "bannerAudio": { "type": "object" },
         "active": { "type": "boolean" },
         "featured": { "type": "boolean" },
         "createdBy": { "type": "string" },
@@ -896,6 +915,78 @@
         "logId", "actorUid", "actorEmail", "action", "targetId",
         "summary", "createdAtMs", "createdAt", "updatedAt"
       ]
+    },
+    "EpisodeComment": {
+      "title": "EpisodeComment",
+      "description": "Public episode comment or single-level reply linked to the author's public profile.",
+      "type": "object",
+      "properties": {
+        "commentId": { "type": "string" },
+        "episodeKey": { "type": "string" },
+        "slug": { "type": "string" },
+        "episodeNumber": { "type": "integer" },
+        "parentCommentId": { "type": "string" },
+        "authorId": { "type": "string" },
+        "authorNameSnapshot": { "type": "string" },
+        "authorHandleSnapshot": { "type": "string" },
+        "body": { "type": "string" },
+        "spoiler": { "type": "boolean" },
+        "edited": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "likesCount": { "type": "integer" },
+        "repliesCount": { "type": "integer" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "commentId", "episodeKey", "slug", "episodeNumber", "parentCommentId",
+        "authorId", "authorNameSnapshot", "authorHandleSnapshot", "body",
+        "spoiler", "edited", "deleted", "likesCount", "repliesCount",
+        "createdAtMs", "createdAt", "updatedAt"
+      ]
+    },
+    "CommentLike": {
+      "title": "CommentLike",
+      "description": "Owner-scoped like marker for a comment or reply.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "createdAt"]
+    },
+    "CommentRateLimit": {
+      "title": "CommentRateLimit",
+      "description": "Per-user cooldown state enforcing a 10-second interval between posted comments.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "lastPostedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "lastPostedAt", "updatedAt"]
+    },
+    "CommentReport": {
+      "title": "CommentReport",
+      "description": "Moderation report filed against an episode comment using deterministic ID {commentId}_{reporterId}.",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string" },
+        "commentId": { "type": "string" },
+        "episodeKey": { "type": "string" },
+        "reporterId": { "type": "string" },
+        "reason": { "type": "string", "enum": ["SPAM", "SPOILER", "HARASSMENT", "INJECTION", "OTHER"] },
+        "details": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "REVIEWED", "DISMISSED"] },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "reportId", "commentId", "episodeKey", "reporterId", "reason",
+        "details", "status", "createdAtMs", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -974,6 +1065,22 @@
     "/admin_audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AdminAuditLogEntry" },
       "description": "Immutable admin audit log entries."
+    },
+    "/episode_comments/{commentId}": {
+      "schema": { "$ref": "#/entities/EpisodeComment" },
+      "description": "Public comments and single-level replies scoped by episodeKey."
+    },
+    "/episode_comments/{commentId}/likes/{uid}": {
+      "schema": { "$ref": "#/entities/CommentLike" },
+      "description": "Owner-only readable/writable like marker synchronized with parent likesCount."
+    },
+    "/comment_rate_limits/{userId}": {
+      "schema": { "$ref": "#/entities/CommentRateLimit" },
+      "description": "Owner-scoped 10-second comment posting cooldown document."
+    },
+    "/comment_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/CommentReport" },
+      "description": "Moderation reports readable by moderators and submitter; managed by moderators."
     }
   }
 }

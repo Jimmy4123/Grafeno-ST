@@ -97,6 +97,7 @@ import com.example.domain.model.WatchStatus
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.components.GlobalEventsBannerStrip
 import com.example.ui.components.ModularFramedAvatar
+import com.example.ui.components.ProfileBannerAudioPlayer
 import com.example.ui.components.ProfileBannerBackdrop
 import com.example.ui.components.ProfileGenreTasteSection
 import com.example.ui.components.ProfileHeroShowcaseCard
@@ -152,6 +153,7 @@ fun ProfileHubScreen(
     var pendingPurchaseItem by remember { mutableStateOf<StoreCosmeticItem?>(null) }
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
+    var isBannerAudioMuted by remember { mutableStateOf(false) }
 
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val supportsRealtimeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -175,6 +177,13 @@ fun ProfileHubScreen(
     val storeListState = rememberLazyListState()
     val inventoryListState = rememberLazyListState()
     val communityListState = rememberLazyListState()
+
+    val activeHubTab = ProfileHubTab.entries[selectedTab]
+    ProfileBannerAudioPlayer(
+        audioConfig = ownProfile.bannerAudio,
+        enabled = activeHubTab == ProfileHubTab.MY_PROFILE && !showEditSheet && pendingPurchaseItem == null,
+        muted = isBannerAudioMuted,
+    )
 
     Box(
         modifier = Modifier
@@ -266,6 +275,8 @@ fun ProfileHubScreen(
                                     },
                                     isConnectingGoogle = isSigningIn,
                                     authError = authError,
+                                    isAudioMuted = isBannerAudioMuted,
+                                    onToggleAudioMute = { isBannerAudioMuted = !isBannerAudioMuted },
                                     topInsetPadding = statusBarTopPadding + 74.dp,
                                 )
                             }
@@ -515,6 +526,10 @@ fun ProfileHubScreen(
                         onEquipOwned = viewModel::equipStoreItem,
                         onUnequipCategory = viewModel::unequipStoreCategory,
                         onApplyAdjustments = viewModel::saveCustomizationAdjustments,
+                        onImportAvatarMedia = viewModel::selectOrImportAvatar,
+                        onImportBannerMedia = viewModel::selectOrImportBanner,
+                        onImportFrameMedia = viewModel::importCustomFrameMedia,
+                        onUpdateBannerAudio = viewModel::updateBannerAudio,
                         isItemOwned = { item -> viewModel.isItemOwned(item, walletState) },
                         isItemEquipped = { item -> viewModel.isItemEquipped(item, ownProfile) },
                     )
@@ -945,6 +960,7 @@ private fun CommunityUserCard(
     onClick: () -> Unit,
 ) {
     val presetTheme = LocalArcticTheme.current
+    val placement = user.effectiveProfilePlacement
     val cleanBadges = remember(user.badges) {
         user.badges.filter { it.isNotBlank() && !it.equals("Otaku", ignoreCase = true) }.take(3)
     }
@@ -967,8 +983,9 @@ private fun CommunityUserCard(
                     bannerType = user.bannerType,
                     bannerValue = user.bannerValue,
                     effectConfig = user.activeEffect,
-                    bannerAlignX = user.bannerAlignX,
-                    bannerAlignY = user.bannerAlignY,
+                    bannerAlignX = placement.bannerAlignX,
+                    bannerAlignY = placement.bannerAlignY,
+                    bannerZoom = placement.bannerZoom,
                     animate = false,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -1016,7 +1033,11 @@ private fun CommunityUserCard(
                     username = user.username,
                     frameConfig = user.activeFrame,
                     size = 64.dp,
-                    frameScale = user.frameScale,
+                    frameScale = placement.profileScale,
+                    frameOffsetX = placement.profileOffsetX,
+                    frameOffsetY = placement.profileOffsetY,
+                    frameMediaType = user.frameMediaType,
+                    frameMediaValue = user.frameMediaValue,
                     animate = false,
                 )
                 Column(

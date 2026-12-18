@@ -1,5 +1,8 @@
 package com.example.ui.screens.profile
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,9 +28,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Stars
 import androidx.compose.material3.AlertDialog
@@ -35,6 +47,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -49,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,13 +70,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.local.ProfileAudioProcessor
+import com.example.data.local.ProfileImageKind
+import com.example.data.local.ProfileImageProcessor
+import com.example.domain.model.BannerAudioConfig
 import com.example.domain.model.BannerGradientConfig
 import com.example.domain.model.BannerGradientStyle
+import com.example.domain.model.CosmeticPlacementConfig
 import com.example.domain.model.EconomyConfig
+import com.example.domain.model.MediaSourceType
 import com.example.domain.model.PointsEconomySummary
 import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.StarterCosmeticsCatalog
@@ -71,12 +92,14 @@ import com.example.domain.model.StoreCosmeticItem
 import com.example.domain.model.StoreWalletState
 import com.example.ui.components.GlobalCommentIdentityHeader
 import com.example.ui.components.ModularFramedAvatar
+import com.example.ui.components.ProfileBannerAudioPlayer
 import com.example.ui.components.ProfileBannerBackdrop
 import com.example.ui.components.ProfileBannerGradientOverlay
 import com.example.ui.components.parseHexColorOrFallback
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalArcticTheme
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private enum class InventoryPreviewMode(val label: String) {
@@ -207,6 +230,10 @@ fun LazyListScope.inventoryHubItems(
     isStoreBusy: Boolean,
     onEquipOwned: (StoreCosmeticItem) -> Unit,
     onUnequipCategory: (StoreCategory) -> Unit = {},
+    onImportAvatarMedia: (MediaSourceType, String, String) -> Unit = { _, _, _ -> },
+    onImportBannerMedia: (MediaSourceType, String, String) -> Unit = { _, _, _ -> },
+    onImportFrameMedia: (MediaSourceType, String, String) -> Unit = { _, _, _ -> },
+    onUpdateBannerAudio: (BannerAudioConfig, String) -> Unit = { _, _ -> },
     onApplyAdjustments: (
         framePrimaryHex: String,
         frameSecondaryHex: String,
@@ -217,6 +244,8 @@ fun LazyListScope.inventoryHubItems(
         bannerAlignY: Float,
         frameScale: Float,
         bannerGradient: BannerGradientConfig,
+        placementConfig: CosmeticPlacementConfig,
+        bannerAudio: BannerAudioConfig,
     ) -> Unit,
     isItemOwned: (StoreCosmeticItem) -> Boolean,
     isItemEquipped: (StoreCosmeticItem) -> Boolean,
@@ -230,6 +259,10 @@ fun LazyListScope.inventoryHubItems(
             busy = isStoreBusy,
             onEquipOwned = onEquipOwned,
             onUnequipCategory = onUnequipCategory,
+            onImportAvatarMedia = onImportAvatarMedia,
+            onImportBannerMedia = onImportBannerMedia,
+            onImportFrameMedia = onImportFrameMedia,
+            onUpdateBannerAudio = onUpdateBannerAudio,
             onApplyAdjustments = onApplyAdjustments,
         )
     }
@@ -359,12 +392,15 @@ private fun StoreCatalogGridCard(
                     .border(1.dp, rarityColor.copy(alpha = 0.4f), RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center,
             ) {
+                val ownPlacement = ownProfile.effectiveProfilePlacement
+                val itemPlacement = item.placementConfig.clamped()
                 ProfileBannerBackdrop(
                     bannerType = if (item.category == StoreCategory.BANNER) item.mediaType else ownProfile.bannerType,
                     bannerValue = if (item.category == StoreCategory.BANNER) item.mediaValue else ownProfile.bannerValue,
                     effectConfig = if (item.category == StoreCategory.EFFECT) item.effectConfig else ownProfile.activeEffect,
-                    bannerAlignX = ownProfile.bannerAlignX,
-                    bannerAlignY = ownProfile.bannerAlignY,
+                    bannerAlignX = if (item.category == StoreCategory.BANNER) itemPlacement.bannerAlignX else ownPlacement.bannerAlignX,
+                    bannerAlignY = if (item.category == StoreCategory.BANNER) itemPlacement.bannerAlignY else ownPlacement.bannerAlignY,
+                    bannerZoom = if (item.category == StoreCategory.BANNER) itemPlacement.bannerZoom else ownPlacement.bannerZoom,
                     animate = item.category == StoreCategory.FRAME || item.category == StoreCategory.EFFECT,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -375,6 +411,11 @@ private fun StoreCatalogGridCard(
                         username = ownProfile.username,
                         frameConfig = if (item.category == StoreCategory.FRAME) item.frameConfig else ownProfile.activeFrame,
                         size = 62.dp,
+                        frameScale = if (item.category == StoreCategory.FRAME) itemPlacement.profileScale else ownPlacement.profileScale,
+                        frameOffsetX = if (item.category == StoreCategory.FRAME) itemPlacement.profileOffsetX else ownPlacement.profileOffsetX,
+                        frameOffsetY = if (item.category == StoreCategory.FRAME) itemPlacement.profileOffsetY else ownPlacement.profileOffsetY,
+                        frameMediaType = if (item.category == StoreCategory.FRAME) item.mediaType else ownProfile.frameMediaType,
+                        frameMediaValue = if (item.category == StoreCategory.FRAME) item.mediaValue else ownProfile.frameMediaValue,
                         animate = item.category == StoreCategory.FRAME,
                     )
                 }
@@ -395,6 +436,27 @@ private fun StoreCatalogGridCard(
                         maxLines = 1,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
+                }
+
+                // Audio indicator pill for Banner items with sound (top-end)
+                if (item.category == StoreCategory.BANNER && item.bannerAudio.hasAudio) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        color = presetTheme.bgBottom.copy(alpha = 0.84f),
+                        border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.6f)),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = "Incluye sonido en perfil",
+                            tint = presetTheme.primaryAccent,
+                            modifier = Modifier
+                                .padding(horizontal = 5.dp, vertical = 3.dp)
+                                .size(13.dp),
+                        )
+                    }
                 }
 
                 // Category chip (bottom-end)
@@ -584,6 +646,10 @@ private fun InventoryLiveCustomizerSection(
     busy: Boolean,
     onEquipOwned: (StoreCosmeticItem) -> Unit,
     onUnequipCategory: (StoreCategory) -> Unit,
+    onImportAvatarMedia: (MediaSourceType, String, String) -> Unit,
+    onImportBannerMedia: (MediaSourceType, String, String) -> Unit,
+    onImportFrameMedia: (MediaSourceType, String, String) -> Unit,
+    onUpdateBannerAudio: (BannerAudioConfig, String) -> Unit,
     onApplyAdjustments: (
         framePrimaryHex: String,
         frameSecondaryHex: String,
@@ -594,11 +660,18 @@ private fun InventoryLiveCustomizerSection(
         bannerAlignY: Float,
         frameScale: Float,
         bannerGradient: BannerGradientConfig,
+        placementConfig: CosmeticPlacementConfig,
+        bannerAudio: BannerAudioConfig,
     ) -> Unit,
 ) {
     val presetTheme = LocalArcticTheme.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var previewMode by remember { mutableStateOf(InventoryPreviewMode.PROFILE) }
     var selectedInventoryCat by remember { mutableStateOf(StoreCategory.FRAME) }
+    var isAudioPreviewPlaying by remember { mutableStateOf(false) }
+    var isImportingMedia by remember { mutableStateOf(false) }
+    var mediaImportError by remember { mutableStateOf<String?>(null) }
 
     var framePrimaryHex by remember(ownProfile.activeFrame.primaryColorHex) {
         mutableStateOf(ownProfile.activeFrame.primaryColorHex)
@@ -615,19 +688,86 @@ private fun InventoryLiveCustomizerSection(
     var effectSpeed by remember(ownProfile.activeEffect.speedMultiplier) {
         mutableFloatStateOf(ownProfile.activeEffect.speedMultiplier)
     }
-    var bannerAlignX by remember(ownProfile.bannerAlignX) {
-        mutableFloatStateOf(ownProfile.bannerAlignX)
+    var placementConfig by remember(
+        ownProfile.placementConfig,
+        ownProfile.frameScale,
+        ownProfile.bannerAlignX,
+        ownProfile.bannerAlignY,
+    ) {
+        mutableStateOf(ownProfile.effectiveProfilePlacement)
     }
-    var bannerAlignY by remember(ownProfile.bannerAlignY) {
-        mutableFloatStateOf(ownProfile.bannerAlignY)
-    }
-    var frameScale by remember(ownProfile.frameScale) {
-        mutableFloatStateOf(ownProfile.frameScale)
+    var bannerAudio by remember(ownProfile.bannerAudio) {
+        mutableStateOf(ownProfile.bannerAudio.clamped())
     }
     var bannerGradient by remember(ownProfile.bannerGradient) {
         mutableStateOf(ownProfile.bannerGradient.clamped())
     }
     var activeGradientSlot by remember { mutableStateOf(GradientColorSlot.ACCENT) }
+
+    fun importFileForKind(uri: android.net.Uri?, kind: ProfileImageKind) {
+        if (uri == null || isImportingMedia) return
+        scope.launch {
+            isImportingMedia = true
+            mediaImportError = null
+            ProfileImageProcessor.encodePickerUriToDataUri(context, uri, kind).fold(
+                onSuccess = { dataUri ->
+                    when (kind) {
+                        ProfileImageKind.AVATAR -> onImportAvatarMedia(MediaSourceType.DATA_URI, dataUri, "Avatar importado")
+                        ProfileImageKind.BANNER -> onImportBannerMedia(MediaSourceType.DATA_URI, dataUri, "Banner importado")
+                        ProfileImageKind.FRAME -> onImportFrameMedia(MediaSourceType.DATA_URI, dataUri, "Marco PNG/WebP importado")
+                    }
+                },
+                onFailure = { err ->
+                    mediaImportError = err.localizedMessage ?: "No se pudo importar la imagen."
+                },
+            )
+            isImportingMedia = false
+        }
+    }
+
+    val avatarGalleryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri -> importFileForKind(uri, ProfileImageKind.AVATAR) }
+
+    val bannerGalleryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri -> importFileForKind(uri, ProfileImageKind.BANNER) }
+
+    val frameDocLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri -> importFileForKind(uri, ProfileImageKind.FRAME) }
+
+    val audioDocLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null || isImportingMedia) return@rememberLauncherForActivityResult
+        scope.launch {
+            isImportingMedia = true
+            mediaImportError = null
+            ProfileAudioProcessor.encodePickerUriToBannerAudio(
+                context = context,
+                uri = uri,
+                volume = bannerAudio.volume.takeIf { it > 0f } ?: 0.72f,
+                loop = bannerAudio.loop,
+            ).fold(
+                onSuccess = { audioCfg ->
+                    bannerAudio = audioCfg
+                    onUpdateBannerAudio(audioCfg, "Audio \"${audioCfg.title}\" sincronizado.")
+                },
+                onFailure = { err ->
+                    mediaImportError = err.localizedMessage ?: "No se pudo importar el audio."
+                },
+            )
+            isImportingMedia = false
+        }
+    }
+
+    // Audio solo suena en Vista Perfil (nunca en Vista Comentario)
+    ProfileBannerAudioPlayer(
+        audioConfig = bannerAudio,
+        enabled = previewMode == InventoryPreviewMode.PROFILE && isAudioPreviewPlaying,
+        muted = false,
+    )
 
     val liveDraftProfile = remember(
         ownProfile,
@@ -636,15 +776,17 @@ private fun InventoryLiveCustomizerSection(
         effectAccentHex,
         effectIntensity,
         effectSpeed,
-        bannerAlignX,
-        bannerAlignY,
-        frameScale,
+        placementConfig,
+        bannerAudio,
         bannerGradient,
     ) {
+        val clampedPlacement = placementConfig.clamped()
         ownProfile.copy(
-            bannerAlignX = bannerAlignX,
-            bannerAlignY = bannerAlignY,
-            frameScale = frameScale,
+            bannerAlignX = clampedPlacement.bannerAlignX,
+            bannerAlignY = clampedPlacement.bannerAlignY,
+            frameScale = clampedPlacement.profileScale,
+            placementConfig = clampedPlacement,
+            bannerAudio = bannerAudio.clamped(),
             activeFrame = ownProfile.activeFrame.copy(
                 primaryColorHex = framePrimaryHex,
                 secondaryColorHex = frameSecondaryHex,
@@ -709,6 +851,7 @@ private fun InventoryLiveCustomizerSection(
 
                 when (previewMode) {
                     InventoryPreviewMode.PROFILE -> {
+                        val pPlacement = liveDraftProfile.effectiveProfilePlacement
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -721,8 +864,9 @@ private fun InventoryLiveCustomizerSection(
                                 bannerType = liveDraftProfile.bannerType,
                                 bannerValue = liveDraftProfile.bannerValue,
                                 effectConfig = liveDraftProfile.activeEffect,
-                                bannerAlignX = liveDraftProfile.bannerAlignX,
-                                bannerAlignY = liveDraftProfile.bannerAlignY,
+                                bannerAlignX = pPlacement.bannerAlignX,
+                                bannerAlignY = pPlacement.bannerAlignY,
+                                bannerZoom = pPlacement.bannerZoom,
                                 drawBottomScrim = false,
                                 seamlessEdgeFade = true,
                                 modifier = Modifier
@@ -735,6 +879,40 @@ private fun InventoryLiveCustomizerSection(
                                 transitionYFraction = 0.65f,
                                 modifier = Modifier.matchParentSize(),
                             )
+                            if (bannerAudio.hasAudio) {
+                                Surface(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(10.dp)
+                                        .heightIn(min = 48.dp)
+                                        .clip(CircleShape)
+                                        .clickable { isAudioPreviewPlaying = !isAudioPreviewPlaying },
+                                    shape = CircleShape,
+                                    color = presetTheme.glassSurfaceElevated.copy(alpha = 0.88f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isAudioPreviewPlaying) presetTheme.primaryAccent else presetTheme.glassBorder,
+                                    ),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isAudioPreviewPlaying) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                                            contentDescription = if (isAudioPreviewPlaying) "Detener sonido" else "Probar sonido",
+                                            tint = if (isAudioPreviewPlaying) presetTheme.primaryAccent else KoriPalette.TextSecondary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = if (isAudioPreviewPlaying) "Sonando" else "Probar audio",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isAudioPreviewPlaying) presetTheme.primaryAccent else KoriPalette.TextPrimary,
+                                        )
+                                    }
+                                }
+                            }
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -751,7 +929,11 @@ private fun InventoryLiveCustomizerSection(
                                         username = liveDraftProfile.username,
                                         frameConfig = liveDraftProfile.activeFrame,
                                         size = 74.dp,
-                                        frameScale = liveDraftProfile.frameScale,
+                                        frameScale = pPlacement.profileScale,
+                                        frameOffsetX = pPlacement.profileOffsetX,
+                                        frameOffsetY = pPlacement.profileOffsetY,
+                                        frameMediaType = liveDraftProfile.frameMediaType,
+                                        frameMediaValue = liveDraftProfile.frameMediaValue,
                                     )
                                     Column {
                                         Text(
@@ -790,7 +972,7 @@ private fun InventoryLiveCustomizerSection(
                                 subtitle = "Episodio 12 • Comentario destacado",
                             )
                             Text(
-                                text = "Así lucirán tu banner, marco, efecto e insignia en los comentarios de cada anime.",
+                                text = "Así lucirán tu banner, marco, efecto e insignia en comentarios (sin audio).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = KoriPalette.TextSecondary,
                             )
@@ -858,6 +1040,7 @@ private fun InventoryLiveCustomizerSection(
                         items(filteredOwned, key = { "inv_${it.itemId}" }) { item ->
                             val equipped = isItemEquipped(item)
                             val canUnequip = equipped && !item.isFreeStarter
+                            val itemPlacement = item.placementConfig.clamped()
                             Surface(
                                 modifier = Modifier
                                     .width(126.dp)
@@ -892,6 +1075,9 @@ private fun InventoryLiveCustomizerSection(
                                             bannerType = if (item.category == StoreCategory.BANNER) item.mediaType else ownProfile.bannerType,
                                             bannerValue = if (item.category == StoreCategory.BANNER) item.mediaValue else ownProfile.bannerValue,
                                             effectConfig = if (item.category == StoreCategory.EFFECT) item.effectConfig else ownProfile.activeEffect,
+                                            bannerAlignX = if (item.category == StoreCategory.BANNER) itemPlacement.bannerAlignX else 0f,
+                                            bannerAlignY = if (item.category == StoreCategory.BANNER) itemPlacement.bannerAlignY else 0f,
+                                            bannerZoom = if (item.category == StoreCategory.BANNER) itemPlacement.bannerZoom else 1f,
                                             animate = false,
                                             modifier = Modifier.fillMaxSize(),
                                         )
@@ -902,7 +1088,23 @@ private fun InventoryLiveCustomizerSection(
                                                 username = ownProfile.username,
                                                 frameConfig = if (item.category == StoreCategory.FRAME) item.frameConfig else ownProfile.activeFrame,
                                                 size = 48.dp,
+                                                frameScale = if (item.category == StoreCategory.FRAME) itemPlacement.profileScale else 1f,
+                                                frameOffsetX = if (item.category == StoreCategory.FRAME) itemPlacement.profileOffsetX else 0f,
+                                                frameOffsetY = if (item.category == StoreCategory.FRAME) itemPlacement.profileOffsetY else 0f,
+                                                frameMediaType = if (item.category == StoreCategory.FRAME) item.mediaType else ownProfile.frameMediaType,
+                                                frameMediaValue = if (item.category == StoreCategory.FRAME) item.mediaValue else ownProfile.frameMediaValue,
                                                 animate = false,
+                                            )
+                                        }
+                                        if (item.category == StoreCategory.BANNER && item.bannerAudio.hasAudio) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.MusicNote,
+                                                contentDescription = "Incluye sonido",
+                                                tint = presetTheme.primaryAccent,
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(3.dp)
+                                                    .size(13.dp),
                                             )
                                         }
                                     }
@@ -927,6 +1129,148 @@ private fun InventoryLiveCustomizerSection(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2b. Direct File Import (Avatar, Banner, Frame, Banner Audio)
+        GlassCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("inventory_direct_import_card"),
+            shape = RoundedCornerShape(22.dp),
+            contentPadding = PaddingValues(14.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Importar desde tus archivos (Firebase en vivo)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = KoriPalette.TextPrimary,
+                )
+                Text(
+                    text = "Sube directamente avatar, banner, marco PNG/WebP o audio ambiental para tu perfil.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = KoriPalette.TextSecondary,
+                )
+                if (isImportingMedia) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = presetTheme.primaryAccent,
+                        trackColor = presetTheme.glassSurfaceElevated,
+                    )
+                }
+                mediaImportError?.let { err ->
+                    Text(text = err, style = MaterialTheme.typography.labelSmall, color = KoriPalette.ErrorRed)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            avatarGalleryLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        enabled = !isImportingMedia && !busy,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("inv_import_avatar_btn"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.45f)),
+                    ) {
+                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(15.dp), tint = presetTheme.primaryAccent)
+                        Spacer(Modifier.width(5.dp))
+                        Text("Avatar", color = presetTheme.primaryAccent, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            bannerGalleryLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        enabled = !isImportingMedia && !busy,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("inv_import_banner_btn"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.45f)),
+                    ) {
+                        Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(15.dp), tint = presetTheme.primaryAccent)
+                        Spacer(Modifier.width(5.dp))
+                        Text("Banner", color = presetTheme.primaryAccent, maxLines = 1)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { frameDocLauncher.launch(arrayOf("image/png", "image/webp", "image/*")) },
+                        enabled = !isImportingMedia && !busy,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("inv_import_frame_btn"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, presetTheme.glassBorder),
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp), tint = KoriPalette.TextPrimary)
+                        Spacer(Modifier.width(5.dp))
+                        Text("Marco PNG", color = KoriPalette.TextPrimary, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { audioDocLauncher.launch(arrayOf("audio/*")) },
+                        enabled = !isImportingMedia && !busy,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("inv_import_audio_btn"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, presetTheme.glassBorder),
+                    ) {
+                        Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(15.dp), tint = KoriPalette.TextPrimary)
+                        Spacer(Modifier.width(5.dp))
+                        Text("Audio Banner", color = KoriPalette.TextPrimary, maxLines = 1)
+                    }
+                }
+                if (bannerAudio.hasAudio) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(presetTheme.glassSurfaceElevated)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = presetTheme.primaryAccent, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = bannerAudio.title.ifBlank { "Audio equipado" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = KoriPalette.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                isAudioPreviewPlaying = false
+                                bannerAudio = BannerAudioConfig()
+                                onUpdateBannerAudio(BannerAudioConfig(), "Sonido del banner eliminado.")
+                            },
+                            enabled = !isImportingMedia && !busy,
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Quitar audio", tint = KoriPalette.ErrorRed)
                         }
                     }
                 }
@@ -1184,7 +1528,7 @@ private fun InventoryLiveCustomizerSection(
             }
         }
 
-        // 4. Live Visual Adjustment Controls (Colors, Positions, Effects, Scale)
+        // 4. Live Visual Adjustment Controls (Colors, Independent Profile/Comment Positions, Effects, Audio)
         GlassCard(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1193,11 +1537,39 @@ private fun InventoryLiveCustomizerSection(
             contentPadding = PaddingValues(16.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "Ajustes finos de color, posición y efecto",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = KoriPalette.TextPrimary,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Ajustes finos (${previewMode.label})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = KoriPalette.TextPrimary,
+                    )
+                    if (previewMode == InventoryPreviewMode.COMMENT) {
+                        OutlinedButton(
+                            onClick = {
+                                placementConfig = placementConfig.copy(
+                                    commentScale = placementConfig.profileScale,
+                                    commentOffsetX = placementConfig.profileOffsetX,
+                                    commentOffsetY = placementConfig.profileOffsetY,
+                                    commentBannerAlignX = placementConfig.bannerAlignX,
+                                    commentBannerAlignY = placementConfig.bannerAlignY,
+                                    commentBannerZoom = placementConfig.bannerZoom,
+                                ).clamped()
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            border = BorderStroke(1.dp, presetTheme.glassBorder),
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp), tint = presetTheme.primaryAccent)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Copiar de Perfil", style = MaterialTheme.typography.labelSmall, color = presetTheme.primaryAccent)
+                        }
+                    }
+                }
 
                 ColorSwatchPickerRow(
                     label = "Color principal del marco",
@@ -1217,27 +1589,94 @@ private fun InventoryLiveCustomizerSection(
 
                 HorizontalDivider(color = KoriPalette.DividerSubtle)
 
-                LabeledSlider(
-                    label = "Posición horizontal del banner",
-                    valueText = "${(bannerAlignX * 100).roundToInt()}%",
-                    value = bannerAlignX,
-                    valueRange = -1f..1f,
-                    onValueChange = { bannerAlignX = it },
-                )
-                LabeledSlider(
-                    label = "Posición vertical del banner",
-                    valueText = "${(bannerAlignY * 100).roundToInt()}%",
-                    value = bannerAlignY,
-                    valueRange = -1f..1f,
-                    onValueChange = { bannerAlignY = it },
-                )
-                LabeledSlider(
-                    label = "Escala del marco",
-                    valueText = "${(frameScale * 100).roundToInt()}%",
-                    value = frameScale,
-                    valueRange = 0.85f..1.15f,
-                    onValueChange = { frameScale = it },
-                )
+                if (previewMode == InventoryPreviewMode.PROFILE) {
+                    LabeledSlider(
+                        label = "Escala del marco (Perfil)",
+                        valueText = "${(placementConfig.profileScale * 100).roundToInt()}%",
+                        value = placementConfig.profileScale,
+                        valueRange = 0.65f..1.65f,
+                        onValueChange = { placementConfig = placementConfig.copy(profileScale = it).clamped() },
+                    )
+                    LabeledSlider(
+                        label = "Posición marco X (Perfil)",
+                        valueText = "${(placementConfig.profileOffsetX * 100).roundToInt()}%",
+                        value = placementConfig.profileOffsetX,
+                        valueRange = -0.45f..0.45f,
+                        onValueChange = { placementConfig = placementConfig.copy(profileOffsetX = it).clamped() },
+                    )
+                    LabeledSlider(
+                        label = "Posición marco Y (Perfil)",
+                        valueText = "${(placementConfig.profileOffsetY * 100).roundToInt()}%",
+                        value = placementConfig.profileOffsetY,
+                        valueRange = -0.45f..0.45f,
+                        onValueChange = { placementConfig = placementConfig.copy(profileOffsetY = it).clamped() },
+                    )
+                    LabeledSlider(
+                        label = "Zoom del banner (Perfil)",
+                        valueText = "${String.format("%.2f", placementConfig.bannerZoom)}x",
+                        value = placementConfig.bannerZoom,
+                        valueRange = 1.0f..2.2f,
+                        onValueChange = { placementConfig = placementConfig.copy(bannerZoom = it).clamped() },
+                    )
+                    LabeledSlider(
+                        label = "Encuadre horizontal banner",
+                        valueText = "${(placementConfig.bannerAlignX * 100).roundToInt()}%",
+                        value = placementConfig.bannerAlignX,
+                        valueRange = -1f..1f,
+                        onValueChange = { placementConfig = placementConfig.copy(bannerAlignX = it).clamped() },
+                    )
+                    LabeledSlider(
+                        label = "Encuadre vertical banner",
+                        valueText = "${(placementConfig.bannerAlignY * 100).roundToInt()}%",
+                        value = placementConfig.bannerAlignY,
+                        valueRange = -1f..1f,
+                        onValueChange = { placementConfig = placementConfig.copy(bannerAlignY = it).clamped() },
+                    )
+                } else {
+                    LabeledSlider(
+                        label = "Escala del marco (Comentarios)",
+                        valueText = "${(placementConfig.commentScale * 100).roundToInt()}%",
+                        value = placementConfig.commentScale,
+                        valueRange = 0.65f..1.65f,
+                        onValueChange = { placementConfig = placementConfig.copy(commentScale = it).clamped() },
+                    )
+                    LabeledSlider(
+                        label = "Posición marco X (Comentarios)",
+                        valueText = "${(placementConfig.commentOffsetX * 100).roundToInt()}%",
+                        value = placementConfig.commentOffsetX,
+                        valueRange = -0.45f..0.45f,
+                        onValueChange = { placementConfig = placementConfig.copy(commentOffsetX = it).clamped() },
+                    )
+                    LabeledSlider(
+                        label = "Posición marco Y (Comentarios)",
+                        valueText = "${(placementConfig.commentOffsetY * 100).roundToInt()}%",
+                        value = placementConfig.commentOffsetY,
+                        valueRange = -0.45f..0.45f,
+                        onValueChange = { placementConfig = placementConfig.copy(commentOffsetY = it).clamped() },
+                    )
+                    LabeledSlider(
+                        label = "Zoom del banner (Comentarios)",
+                        valueText = "${String.format("%.2f", placementConfig.commentBannerZoom)}x",
+                        value = placementConfig.commentBannerZoom,
+                        valueRange = 1.0f..2.2f,
+                        onValueChange = { placementConfig = placementConfig.copy(commentBannerZoom = it).clamped() },
+                    )
+                    LabeledSlider(
+                        label = "Encuadre banner X (Comentarios)",
+                        valueText = "${(placementConfig.commentBannerAlignX * 100).roundToInt()}%",
+                        value = placementConfig.commentBannerAlignX,
+                        valueRange = -1f..1f,
+                        onValueChange = { placementConfig = placementConfig.copy(commentBannerAlignX = it).clamped() },
+                    )
+                    LabeledSlider(
+                        label = "Encuadre banner Y (Comentarios)",
+                        valueText = "${(placementConfig.commentBannerAlignY * 100).roundToInt()}%",
+                        value = placementConfig.commentBannerAlignY,
+                        valueRange = -1f..1f,
+                        onValueChange = { placementConfig = placementConfig.copy(commentBannerAlignY = it).clamped() },
+                    )
+                }
+
                 LabeledSlider(
                     label = "Intensidad del efecto",
                     valueText = "${(effectIntensity * 100).roundToInt()}%",
@@ -1253,15 +1692,46 @@ private fun InventoryLiveCustomizerSection(
                     onValueChange = { effectSpeed = it },
                 )
 
+                if (bannerAudio.hasAudio) {
+                    HorizontalDivider(color = KoriPalette.DividerSubtle)
+                    LabeledSlider(
+                        label = "Volumen del sonido de banner (Perfil)",
+                        valueText = "${(bannerAudio.volume * 100).roundToInt()}%",
+                        value = bannerAudio.volume,
+                        valueRange = 0.05f..1.0f,
+                        onValueChange = { bannerAudio = bannerAudio.copy(volume = it).clamped() },
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { bannerAudio = bannerAudio.copy(loop = !bannerAudio.loop) },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Reproducir en bucle (solo Perfil)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = KoriPalette.TextPrimary,
+                        )
+                        Switch(
+                            checked = bannerAudio.loop,
+                            onCheckedChange = { bannerAudio = bannerAudio.copy(loop = it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = presetTheme.onPrimaryAccent,
+                                checkedTrackColor = presetTheme.primaryAccent,
+                            ),
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     OutlinedButton(
                         onClick = {
-                            bannerAlignX = 0f
-                            bannerAlignY = 0f
-                            frameScale = 1.0f
+                            placementConfig = CosmeticPlacementConfig()
                             effectIntensity = 0.7f
                             effectSpeed = 1.0f
                             bannerGradient = BannerGradientConfig()
@@ -1276,16 +1746,19 @@ private fun InventoryLiveCustomizerSection(
                     }
                     Button(
                         onClick = {
+                            val clampedPlacement = placementConfig.clamped()
                             onApplyAdjustments(
                                 framePrimaryHex,
                                 frameSecondaryHex,
                                 effectAccentHex,
                                 effectIntensity,
                                 effectSpeed,
-                                bannerAlignX,
-                                bannerAlignY,
-                                frameScale,
+                                clampedPlacement.bannerAlignX,
+                                clampedPlacement.bannerAlignY,
+                                clampedPlacement.profileScale,
                                 bannerGradient.clamped(),
+                                clampedPlacement,
+                                bannerAudio.clamped(),
                             )
                         },
                         enabled = !busy,

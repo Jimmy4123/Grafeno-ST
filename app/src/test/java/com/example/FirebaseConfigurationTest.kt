@@ -24,7 +24,7 @@ import org.robolectric.annotation.Config
 class FirebaseConfigurationTest {
 
     @Test
-    fun `google services plugin generates valid resources for propane-forge-518020-q5`() {
+    fun `google services plugin generates valid resources for provisioned firebase project`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
 
         val projectId = context.getString(R.string.project_id)
@@ -34,15 +34,15 @@ class FirebaseConfigurationTest {
         val webClientId = context.getString(R.string.default_web_client_id)
         val firestoreDatabaseId = context.getString(R.string.firestore_database_id)
 
-        assertEquals("propane-forge-518020-q5", projectId)
-        assertEquals("803024824922", senderId)
-        assertEquals("ai-studio-android-grafenos-39f6365d-8449-4d95-a367-f3a4018f3269", firestoreDatabaseId)
+        assertEquals("gen-lang-client-0750337466", projectId)
+        assertEquals("86192717338", senderId)
+        assertEquals("ai-studio-android-platiun-31f4b40f-7cdb-40de-8dd2-c290c2786190", firestoreDatabaseId)
 
-        assertTrue("google_app_id debe pertenecer al proyecto 803024824922", googleAppId.startsWith("1:803024824922:android:"))
+        assertTrue("google_app_id debe pertenecer al proyecto 86192717338", googleAppId.startsWith("1:86192717338:android:"))
         assertTrue("google_api_key debe estar presente y no ser placeholder", googleApiKey.startsWith("AIza") && googleApiKey.length > 20)
         assertTrue(
             "default_web_client_id debe pertenecer al proyecto para Google Sign-In",
-            webClientId.startsWith("803024824922-") && webClientId.endsWith(".apps.googleusercontent.com"),
+            webClientId.startsWith("86192717338-") && webClientId.endsWith(".apps.googleusercontent.com"),
         )
         assertFalse(projectId.contains("remixed-project-id"))
         assertFalse(webClientId.contains("examplewebclientid"))
@@ -55,14 +55,14 @@ class FirebaseConfigurationTest {
         assertNotNull("FirebaseApp debe inicializarse correctamente", app)
 
         val options = app!!.options
-        assertEquals("propane-forge-518020-q5", options.projectId)
+        assertEquals("gen-lang-client-0750337466", options.projectId)
         assertEquals(context.getString(R.string.google_app_id), options.applicationId)
         assertEquals(context.getString(R.string.google_api_key), options.apiKey)
 
         val databaseId = context.getString(R.string.firestore_database_id)
         val firestore = FirebaseFirestore.getInstance(app, databaseId)
         assertNotNull("FirebaseFirestore debe inicializarse con el databaseId configurado", firestore)
-        assertEquals("propane-forge-518020-q5", firestore.app.options.projectId)
+        assertEquals("gen-lang-client-0750337466", firestore.app.options.projectId)
 
         val auth = FirebaseAuth.getInstance(app)
         assertNotNull("FirebaseAuth debe inicializarse", auth)
@@ -86,8 +86,8 @@ class FirebaseConfigurationTest {
 
         val root = Json.parseToJsonElement(gsFile!!.readText(Charsets.UTF_8)).jsonObject
         val projectInfo = root["project_info"]!!.jsonObject
-        assertEquals("propane-forge-518020-q5", projectInfo["project_id"]!!.jsonPrimitive.content)
-        assertEquals("803024824922", projectInfo["project_number"]!!.jsonPrimitive.content)
+        assertEquals("gen-lang-client-0750337466", projectInfo["project_id"]!!.jsonPrimitive.content)
+        assertEquals("86192717338", projectInfo["project_number"]!!.jsonPrimitive.content)
 
         val clients = root["client"]!!.jsonArray
         assertTrue("Debe haber al menos un cliente configurado", clients.isNotEmpty())

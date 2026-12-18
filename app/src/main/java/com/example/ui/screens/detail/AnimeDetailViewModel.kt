@@ -8,7 +8,9 @@ import com.example.data.local.SavedAnimeEntity
 import com.example.data.local.WatchHistoryEntity
 import com.example.data.repository.AnimeRepository
 import com.example.domain.model.AnimeDetail
+import com.example.domain.model.AudioTrackType
 import com.example.domain.model.EpisodeItem
+import com.example.domain.model.EpisodeSources
 import com.example.domain.model.WatchStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -16,17 +18,27 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+data class EpisodeDownloadsState(
+    val episodeNumber: Int,
+    val isLoading: Boolean = true,
+    val sources: EpisodeSources? = null,
+    val selectedAudio: AudioTrackType = AudioTrackType.SUB,
+    val errorMessage: String? = null,
+)
+
 data class AnimeDetailUiState(
     val isLoading: Boolean = true,
     val detail: AnimeDetail? = null,
     val errorMessage: String? = null,
     val selectedRangeIndex: Int = 0,
+    val downloadsState: EpisodeDownloadsState? = null,
 )
 
 class AnimeDetailViewModel(
@@ -38,6 +50,7 @@ class AnimeDetailViewModel(
     val uiState: StateFlow<AnimeDetailUiState> = _uiState.asStateFlow()
 
     private var detailJob: Job? = null
+    private var downloadsJob: Job? = null
 
     val savedEntry: StateFlow<SavedAnimeEntity?> = repository.observeSavedEntry(slug)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
@@ -109,12 +122,73 @@ class AnimeDetailViewModel(
         }
     }
 
-    fun toggleEpisodeWatched(episodeNumber: Int) {
-        val detail = _uiState.value.detail ?: return
-        val currentlyCompleted = episodeProgressMap.value[episodeNumber]?.completed == true
-        viewModelScope.launch {
-            repository.toggleEpisodeCompleted(detail, episodeNumber, !currentlyCompleted)
+    fun openEpisodeDownloads(episodeNumber: Int, bypassCache: Boolean = false) {
+        downloadsJob?.cancel()
+        downloadsJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    downloadsState = EpisodeDownloadsState(
+                        episodeNumber = episodeNumber,
+                        isLoading = true,
+                    ),
+                )
+            }
+            try {
+                val preferred = repository.settingsFlow.first().preferredAudio
+                val sources = repository.fetchEpisodeSources(
+                    slug = slug,
+                    episodeNumber = episodeNumber,
+                    bypassCache = bypassCache,
+                )
+                val defaultAudio = when {
+                    sources.downloadsFor(preferred).isNotEmpty() -> preferred
+                    sources.subDownloads.isNotEmpty() -> AudioTrackType.SUB
+                    sources.dubDownloads.isNotEmpty() -> AudioTrackType.DUB
+                    else -> preferred
+                }
+                _uiState.update {
+                    it.copy(
+                        downloadsState = EpisodeDownloadsState(
+                            episodeNumber = episodeNumber,
+                            isLoading = false,
+                            sources = sources,
+                            selectedAudio = defaultAudio,
+                            errorMessage = null,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        downloadsState = EpisodeDownloadsState(
+                            episodeNumber = episodeNumber,
+                            isLoading = false,
+                            errorMessage = err.message ?: "No se pudieron obtener los enlaces de descarga.",
+                        ),
+                    )
+                }
+            }
         }
+    }
+
+    fun retryEpisodeDownloads() {
+        val ep = _uiState.value.downloadsState?.episodeNumber ?: return
+        openEpisodeDownloads(ep, bypassCache = true)
+    }
+
+    fun selectDownloadAudio(audio: AudioTrackType) {
+        _uiState.update { st ->
+            val current = st.downloadsState ?: return@update st
+            st.copy(downloadsState = current.copy(selectedAudio = audio))
+        }
+    }
+
+    fun dismissEpisodeDownloads() {
+        downloadsJob?.cancel()
+        downloadsJob = null
+        _uiState.update { it.copy(downloadsState = null) }
     }
 
     fun computeRecommendedEpisode(
