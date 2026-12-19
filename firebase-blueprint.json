@@ -995,6 +995,156 @@
         "reportId", "commentId", "episodeKey", "reporterId", "reason",
         "details", "status", "createdAtMs", "createdAt", "updatedAt"
       ]
+    },
+    "ModerationReport": {
+      "title": "ModerationReport",
+      "description": "Unified moderation and support report covering comments, profiles, episodes, and support tickets.",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string" },
+        "reportType": { "type": "string", "enum": ["COMMENT", "PROFILE", "EPISODE", "SUPPORT"] },
+        "targetId": { "type": "string" },
+        "targetLabel": { "type": "string" },
+        "targetUserId": { "type": "string" },
+        "episodeKey": { "type": "string" },
+        "serverName": { "type": "string" },
+        "reporterId": { "type": "string" },
+        "reporterHandle": { "type": "string" },
+        "reason": { "type": "string" },
+        "details": { "type": "string" },
+        "priority": { "type": "string", "enum": ["LOW", "NORMAL", "HIGH", "URGENT"] },
+        "status": { "type": "string", "enum": ["OPEN", "IN_REVIEW", "RESOLVED", "DISMISSED"] },
+        "resolutionNote": { "type": "string" },
+        "resolvedBy": { "type": "string" },
+        "resolvedAtMs": { "type": "integer" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "reportId", "reportType", "targetId", "reporterId",
+        "reason", "details", "priority", "status",
+        "createdAtMs", "createdAt", "updatedAt"
+      ]
+    },
+    "AdminRoleTemplate": {
+      "title": "AdminRoleTemplate",
+      "description": "Reusable role template defining granular capability toggles for delegated staff.",
+      "type": "object",
+      "properties": {
+        "templateId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "accentColorHex": { "type": "string" },
+        "canManageCatalog": { "type": "boolean" },
+        "canManageEvents": { "type": "boolean" },
+        "canManageEconomy": { "type": "boolean" },
+        "canGrantRewards": { "type": "boolean" },
+        "canModerateUsers": { "type": "boolean" },
+        "canManageReports": { "type": "boolean" },
+        "canCustomizeIdentity": { "type": "boolean" },
+        "canViewAuditLogs": { "type": "boolean" },
+        "updatedBy": { "type": "string" },
+        "updatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "templateId", "name", "description", "accentColorHex",
+        "canManageCatalog", "canManageEvents", "canManageEconomy",
+        "canGrantRewards", "canModerateUsers", "canManageReports",
+        "canCustomizeIdentity", "canViewAuditLogs",
+        "updatedBy", "updatedAtMs", "createdAt", "updatedAt"
+      ]
+    },
+    "UserWarningRecord": {
+      "title": "UserWarningRecord",
+      "description": "Formal user warning or internal moderator note attached to an account dossier.",
+      "type": "object",
+      "properties": {
+        "warningId": { "type": "string" },
+        "targetUserId": { "type": "string" },
+        "kind": { "type": "string", "enum": ["WARNING", "INTERNAL_NOTE"] },
+        "severity": { "type": "string", "enum": ["LOW", "NORMAL", "HIGH"] },
+        "message": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "warningId", "targetUserId", "kind", "severity", "message",
+        "createdBy", "active", "createdAtMs", "createdAt", "updatedAt"
+      ]
+    },
+    "RedeemCode": {
+      "title": "RedeemCode",
+      "description": "Promotional code granting bonus points and/or cosmetic items.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "label": { "type": "string" },
+        "bonusPoints": { "type": "integer" },
+        "itemIds": { "type": "array", "items": { "type": "string" } },
+        "maxUses": { "type": "integer" },
+        "usedCount": { "type": "integer" },
+        "expiresAtMs": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string" },
+        "updatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "code", "label", "bonusPoints", "itemIds", "maxUses",
+        "usedCount", "expiresAtMs", "active", "createdBy",
+        "updatedAtMs", "createdAt", "updatedAt"
+      ]
+    },
+    "CodeRedemption": {
+      "title": "CodeRedemption",
+      "description": "Immutable per-user redemption receipt preventing duplicate redeem code use.",
+      "type": "object",
+      "properties": {
+        "redemptionId": { "type": "string" },
+        "code": { "type": "string" },
+        "userId": { "type": "string" },
+        "userHandle": { "type": "string" },
+        "bonusPoints": { "type": "integer" },
+        "itemIds": { "type": "array", "items": { "type": "string" } },
+        "redeemedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "redemptionId", "code", "userId", "bonusPoints", "itemIds",
+        "redeemedAtMs", "createdAt", "updatedAt"
+      ]
+    },
+    "AdminSecurityAlert": {
+      "title": "AdminSecurityAlert",
+      "description": "Internal security and anomaly alerts visible to administrators with audit log permission.",
+      "type": "object",
+      "properties": {
+        "alertId": { "type": "string" },
+        "category": { "type": "string" },
+        "severity": { "type": "string", "enum": ["INFO", "WARNING", "CRITICAL"] },
+        "title": { "type": "string" },
+        "summary": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "targetId": { "type": "string" },
+        "acknowledged": { "type": "boolean" },
+        "acknowledgedBy": { "type": "string" },
+        "acknowledgedAtMs": { "type": "integer" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "alertId", "category", "severity", "title", "summary",
+        "actorUid", "acknowledged", "createdAtMs", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1088,7 +1238,31 @@
     },
     "/comment_reports/{reportId}": {
       "schema": { "$ref": "#/entities/CommentReport" },
-      "description": "Moderation reports readable by moderators and submitter; managed by moderators."
+      "description": "Legacy moderation reports readable by moderators and submitter; managed by moderators."
+    },
+    "/moderation_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ModerationReport" },
+      "description": "Unified moderation reports and support tickets inbox."
+    },
+    "/admin_role_templates/{templateId}": {
+      "schema": { "$ref": "#/entities/AdminRoleTemplate" },
+      "description": "Reusable delegated role templates managed by Super Admin."
+    },
+    "/user_warnings/{warningId}": {
+      "schema": { "$ref": "#/entities/UserWarningRecord" },
+      "description": "Formal user warnings and internal staff notes."
+    },
+    "/redeem_codes/{code}": {
+      "schema": { "$ref": "#/entities/RedeemCode" },
+      "description": "Promotional gift codes redeemable atomically once per user."
+    },
+    "/code_redemptions/{redemptionId}": {
+      "schema": { "$ref": "#/entities/CodeRedemption" },
+      "description": "Immutable one-per-user redemption receipts."
+    },
+    "/admin_security_alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/AdminSecurityAlert" },
+      "description": "Internal security and anomaly alerts for audit administrators."
     }
   }
 }

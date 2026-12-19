@@ -536,6 +536,7 @@ class CommunityProfileRepository(
         claimsState: PointClaimsState,
         economyConfig: EconomyConfig,
         adminGrant: UserAdminGrant?,
+        redeemedBonusPoints: Int = 0,
     ): Result<StoreWalletState> {
         var path = "users/store_wallet/$WALLET_DOC_ID"
         return try {
@@ -557,6 +558,7 @@ class CommunityProfileRepository(
                 economy = economyConfig,
                 bonusPoints = adminGrant?.bonusPoints ?: 0,
                 spentPoints = 0,
+                redeemedBonusPoints = redeemedBonusPoints,
             )
             val totalEarned = summaryBase.totalEarned
 

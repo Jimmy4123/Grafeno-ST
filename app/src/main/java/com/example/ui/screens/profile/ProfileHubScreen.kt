@@ -3,6 +3,8 @@ package com.example.ui.screens.profile
 import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -13,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -42,6 +45,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Lock
@@ -56,6 +60,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -69,19 +74,31 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -90,6 +107,8 @@ import com.example.R
 import com.example.core.network.UrlSecurity
 import com.example.data.local.SavedAnimeEntity
 import com.example.data.remote.firebase.CommunityLoadState
+import com.example.domain.model.EventCtaType
+import com.example.domain.model.GlobalEventAnnouncement
 import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.StoreCategory
 import com.example.domain.model.StoreCosmeticItem
@@ -97,6 +116,7 @@ import com.example.domain.model.WatchStatus
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.components.GlobalEventsBannerStrip
 import com.example.ui.components.ModularFramedAvatar
+import com.example.ui.components.PointsProgressDialog
 import com.example.ui.components.ProfileBannerAudioPlayer
 import com.example.ui.components.ProfileBannerBackdrop
 import com.example.ui.components.ProfileGenreTasteSection
@@ -124,6 +144,7 @@ fun ProfileHubScreen(
     onOpenPublicProfile: (String) -> Unit,
     onOpenAnime: (String) -> Unit,
     onOpenStats: () -> Unit = {},
+    onEventCtaClick: ((GlobalEventAnnouncement) -> Unit)? = null,
     contentBottomPadding: Dp,
 ) {
     val presetTheme = LocalArcticTheme.current
@@ -150,10 +171,20 @@ fun ProfileHubScreen(
     var selectedLibraryStatus by remember { mutableStateOf<WatchStatus?>(null) }
 
     var showEditSheet by remember { mutableStateOf(false) }
+    var showPointsPopup by remember { mutableStateOf(false) }
     var pendingPurchaseItem by remember { mutableStateOf<StoreCosmeticItem?>(null) }
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
     var isBannerAudioMuted by remember { mutableStateOf(false) }
+
+    val handleEventCtaLocally: (GlobalEventAnnouncement) -> Unit = { event ->
+        when (event.ctaType) {
+            EventCtaType.STORE -> selectedTab = ProfileHubTab.STORE.ordinal
+            EventCtaType.PROFILE -> selectedTab = ProfileHubTab.MY_PROFILE.ordinal
+            EventCtaType.ANIME -> onEventCtaClick?.invoke(event)
+            EventCtaType.NONE -> Unit
+        }
+    }
 
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val supportsRealtimeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -179,6 +210,40 @@ fun ProfileHubScreen(
     val communityListState = rememberLazyListState()
 
     val activeHubTab = ProfileHubTab.entries[selectedTab]
+    val haptics = LocalHapticFeedback.current
+    var isHeaderDocked by remember { mutableStateOf(false) }
+    var interactionNonce by remember { mutableIntStateOf(0) }
+    val canAutoDock = activeHubTab == ProfileHubTab.MY_PROFILE &&
+        !showEditSheet &&
+        !showPointsPopup &&
+        pendingPurchaseItem == null
+    val isProfileScrolling = profileListState.isScrollInProgress
+
+    // Immediately restore top bar when leaving MY_PROFILE or opening a dialog/sheet
+    LaunchedEffect(canAutoDock) {
+        if (!canAutoDock) {
+            isHeaderDocked = false
+        }
+    }
+
+    // Slide tab pill and points badge into the right-edge panel after 3s without touch/scroll
+    LaunchedEffect(canAutoDock, isHeaderDocked, isProfileScrolling, interactionNonce) {
+        if (canAutoDock && !isHeaderDocked && !isProfileScrolling) {
+            delay(3000L)
+            isHeaderDocked = true
+        }
+    }
+
+    val dockProgress by animateFloatAsState(
+        targetValue = if (isHeaderDocked) 1f else 0f,
+        animationSpec = if (isHeaderDocked) {
+            tween(durationMillis = 740, easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f))
+        } else {
+            tween(durationMillis = 560, easing = CubicBezierEasing(0.18f, 0.92f, 0.28f, 1.0f))
+        },
+        label = "profile_header_dock_progress",
+    )
+
     ProfileBannerAudioPlayer(
         audioConfig = ownProfile.bannerAudio,
         enabled = activeHubTab == ProfileHubTab.MY_PROFILE && !showEditSheet && pendingPurchaseItem == null,
@@ -188,7 +253,22 @@ fun ProfileHubScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .onGloballyPositioned { rootOriginInWindow = it.positionInWindow() },
+            .onGloballyPositioned { rootOriginInWindow = it.positionInWindow() }
+            .pointerInput(canAutoDock, isHeaderDocked) {
+                if (canAutoDock && !isHeaderDocked) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            if (event.changes.any {
+                                    it.changedToDownIgnoreConsumed() || it.changedToUpIgnoreConsumed()
+                                }
+                            ) {
+                                interactionNonce++
+                            }
+                        }
+                    }
+                }
+            },
     ) {
         // Scrollable content fills the entire screen so items glide underneath the floating top bar
         Box(
@@ -286,6 +366,8 @@ fun ProfileHubScreen(
                                 item(key = "own_global_events") {
                                     GlobalEventsBannerStrip(
                                         events = activeGlobalEvents,
+                                        isSignedIn = !viewModel.isGuest,
+                                        onEventCtaClick = handleEventCtaLocally,
                                         modifier = Modifier.padding(horizontal = 16.dp),
                                     )
                                 }
@@ -455,7 +537,11 @@ fun ProfileHubScreen(
                 ProfileHubTab.STORE -> {
                     if (activeGlobalEvents.isNotEmpty()) {
                         item(key = "store_global_events") {
-                            GlobalEventsBannerStrip(events = activeGlobalEvents)
+                            GlobalEventsBannerStrip(
+                                events = activeGlobalEvents,
+                                isSignedIn = !viewModel.isGuest,
+                                onEventCtaClick = handleEventCtaLocally,
+                            )
                         }
                     }
                     val grant = ownAdminGrant
@@ -527,16 +613,6 @@ fun ProfileHubScreen(
                         onEquipOwned = viewModel::equipStoreItem,
                         onUnequipCategory = viewModel::unequipStoreCategory,
                         onApplyAdjustments = viewModel::saveCustomizationAdjustments,
-                        onImportAvatarMedia = { type, value, label, placement ->
-                            viewModel.selectOrImportAvatar(type, value, label, placement)
-                        },
-                        onImportBannerMedia = { type, value, label, placement ->
-                            viewModel.selectOrImportBanner(type, value, label, placement)
-                        },
-                        onImportFrameMedia = { type, value, label, placement ->
-                            viewModel.importCustomFrameMedia(type, value, label, placement)
-                        },
-                        onUpdateBannerAudio = viewModel::updateBannerAudio,
                         isItemOwned = { item -> viewModel.isItemOwned(item, walletState) },
                         isItemEquipped = { item -> viewModel.isItemEquipped(item, ownProfile) },
                     )
@@ -547,7 +623,13 @@ fun ProfileHubScreen(
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = viewModel::updateSearchQuery,
-                            placeholder = { Text("Buscar por nombre, @usuario, estado o insignias…") },
+                            placeholder = {
+                                Text(
+                                    text = "Buscar usuarios…",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Rounded.Search,
@@ -572,21 +654,30 @@ fun ProfileHubScreen(
                     }
 
                     item(key = "community_header") {
+                        val memberCount = (communityUsersState as? CommunityLoadState.Success)?.data?.size
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 2.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Directorio de Comunidad",
+                                text = "Comunidad",
                                 style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
                                 color = KoriPalette.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
-                                text = "Toca para ver perfil completo",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = KoriPalette.TextSecondary,
-                            )
+                            if (memberCount != null && memberCount > 0) {
+                                Text(
+                                    text = if (memberCount == 1) "1 miembro" else "$memberCount miembros",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = KoriPalette.TextSecondary,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
 
@@ -659,7 +750,8 @@ fun ProfileHubScreen(
         }
         }
 
-        // Floating Translucent Blurred Top Bar Overlay
+        // Floating Translucent Blurred Top Bar Overlay (smoothly glides into the right-edge panel)
+        val headerInteractive = dockProgress < 0.35f
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -669,6 +761,14 @@ fun ProfileHubScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        translationX = size.width * 0.96f * dockProgress
+                        translationY = 12.dp.toPx() * dockProgress
+                        scaleX = 1f - 0.16f * dockProgress
+                        scaleY = 1f - 0.24f * dockProgress
+                        transformOrigin = TransformOrigin(1f, 0.5f)
+                        alpha = (1f - ((dockProgress - 0.35f) / 0.62f).coerceIn(0f, 1f))
+                    }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -716,7 +816,7 @@ fun ProfileHubScreen(
                                     .fillMaxHeight()
                                     .clip(CircleShape)
                                     .background(pillBg)
-                                    .clickable { selectedTab = idx }
+                                    .clickable(enabled = headerInteractive) { selectedTab = idx }
                                     .padding(horizontal = 11.dp)
                                     .testTag("profile_hub_tab_${tab.name.lowercase()}"),
                                 contentAlignment = Alignment.Center,
@@ -757,6 +857,7 @@ fun ProfileHubScreen(
                         )
                         IconButton(
                             onClick = onOpenAdminConsole,
+                            enabled = headerInteractive,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .testTag("header_admin_button"),
@@ -785,10 +886,14 @@ fun ProfileHubScreen(
                 Box(
                     modifier = Modifier
                         .size(48.dp)
+                        .graphicsLayer {
+                            // Leads slightly ahead of the pill so the motion feels chained & physical
+                            translationX = 20.dp.toPx() * dockProgress
+                        }
                         .onGloballyPositioned { pointsOriginInWindow = it.positionInWindow() }
                         .clip(CircleShape)
-                        .clickable {
-                            selectedTab = ProfileHubTab.STORE.ordinal
+                        .clickable(enabled = headerInteractive) {
+                            showPointsPopup = true
                         }
                         .testTag("header_points_pill"),
                     contentAlignment = Alignment.Center,
@@ -843,6 +948,95 @@ fun ProfileHubScreen(
         }
     }
 
+    // Semi-transparent right-edge handle emerging where the pill & points badge dock
+    if (activeHubTab == ProfileHubTab.MY_PROFILE && dockProgress > 0.02f) {
+        val edgeReveal = ((dockProgress - 0.28f) / 0.72f).coerceIn(0f, 1f)
+        val edgeShape = RoundedCornerShape(
+            topStart = 20.dp,
+            bottomStart = 20.dp,
+            topEnd = 0.dp,
+            bottomEnd = 0.dp,
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(top = 8.dp)
+                .width(48.dp)
+                .height(76.dp)
+                .graphicsLayer {
+                    translationX = 36.dp.toPx() * (1f - edgeReveal)
+                    alpha = edgeReveal
+                }
+                .semantics {
+                    contentDescription = "Mostrar barra de perfil y puntos"
+                }
+                .clickable(
+                    enabled = dockProgress > 0.5f,
+                    role = Role.Button,
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        isHeaderDocked = false
+                        interactionNonce++
+                    },
+                )
+                .testTag("profile_edge_panel_handle"),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(26.dp)
+                    .height(68.dp)
+                    .clip(edgeShape)
+                    .background(Color.Black.copy(alpha = 0.34f))
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.30f),
+                                presetTheme.primaryAccent.copy(alpha = 0.42f),
+                                Color.White.copy(alpha = 0.16f),
+                            ),
+                        ),
+                        shape = edgeShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.90f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(KoriPalette.BadgeAmber.copy(alpha = 0.92f)),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(2.5.dp)
+                                .height(20.dp)
+                                .clip(CircleShape)
+                                .background(presetTheme.primaryAccent.copy(alpha = 0.85f)),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     pendingPurchaseItem?.let { itemToConfirm ->
         StorePurchaseConfirmationDialog(
             item = itemToConfirm,
@@ -863,6 +1057,20 @@ fun ProfileHubScreen(
             isSaving = isSavingProfile,
             viewModel = viewModel,
             onDismiss = { showEditSheet = false },
+        )
+    }
+
+    if (showPointsPopup) {
+        PointsProgressDialog(
+            economy = economySummary,
+            economyConfig = economyConfig,
+            ownedCount = storeCatalog.count { viewModel.isItemOwned(it, walletState) },
+            totalCount = storeCatalog.size,
+            onDismiss = { showPointsPopup = false },
+            onOpenStore = {
+                showPointsPopup = false
+                selectedTab = ProfileHubTab.STORE.ordinal
+            },
         )
     }
 }
@@ -960,7 +1168,6 @@ private fun CompactSavedAnimeCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CommunityUserCard(
     user: PublicUserProfile,
@@ -968,8 +1175,24 @@ private fun CommunityUserCard(
 ) {
     val presetTheme = LocalArcticTheme.current
     val placement = user.effectiveProfilePlacement
-    val cleanBadges = remember(user.badges) {
-        user.badges.filter { it.isNotBlank() && !it.equals("Otaku", ignoreCase = true) }.take(3)
+    val userIdentity = remember(user) {
+        com.example.domain.model.AdminIdentityCatalog.resolveEffective(user)
+    }
+    val handleText = remember(user.formattedHandle, user.username) {
+        user.formattedHandle.ifBlank {
+            "@" + user.username.trim().lowercase().replace(Regex("\\s+"), "_")
+        }
+    }
+    val hasStaffTag = userIdentity.staffTitle.isNotBlank()
+    val maxBadgeTags = if (hasStaffTag) 1 else 2
+    val extraBadges = remember(user.badges, userIdentity.staffTitle) {
+        user.badges
+            .filter {
+                it.isNotBlank() &&
+                    !it.equals("Otaku", ignoreCase = true) &&
+                    !it.equals(userIdentity.staffTitle, ignoreCase = true)
+            }
+            .take(maxBadgeTags)
     }
 
     GlassCard(
@@ -977,59 +1200,45 @@ private fun CommunityUserCard(
             .fillMaxWidth()
             .testTag("community_user_${user.userId}"),
         shape = RoundedCornerShape(22.dp),
+        borderColor = presetTheme.glassBorder,
         onClick = onClick,
         contentPadding = PaddingValues(0.dp),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(128.dp),
+        ) {
+            ProfileBannerBackdrop(
+                bannerType = user.bannerType,
+                bannerValue = user.bannerValue,
+                effectConfig = user.activeEffect,
+                bannerAlignX = placement.bannerAlignX,
+                bannerAlignY = placement.bannerAlignY,
+                bannerZoom = placement.bannerZoom,
+                drawBottomScrim = false,
+                animate = false,
+                playVideo = false,
+                modifier = Modifier.fillMaxSize(),
+            )
+            // Soft bottom scrim only for legibility of avatar, @handle, verified mark & tags
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(92.dp),
-            ) {
-                ProfileBannerBackdrop(
-                    bannerType = user.bannerType,
-                    bannerValue = user.bannerValue,
-                    effectConfig = user.activeEffect,
-                    bannerAlignX = placement.bannerAlignX,
-                    bannerAlignY = placement.bannerAlignY,
-                    bannerZoom = placement.bannerZoom,
-                    animate = false,
-                    playVideo = false,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                if (user.currentStatus.isNotBlank()) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(10.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        color = presetTheme.bgBottom.copy(alpha = 0.8f),
-                        border = BorderStroke(1.dp, presetTheme.glassBorder),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(KoriPalette.BadgeEmerald),
-                            )
-                            Text(
-                                text = user.currentStatus,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = KoriPalette.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Transparent,
+                                0.36f to Color.Black.copy(alpha = 0.08f),
+                                0.72f to Color.Black.copy(alpha = 0.56f),
+                                1.0f to Color.Black.copy(alpha = 0.84f),
+                            ),
+                        ),
+                    ),
+            )
             Row(
                 modifier = Modifier
+                    .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1040,7 +1249,7 @@ private fun CommunityUserCard(
                     avatarValue = user.avatarValue,
                     username = user.username,
                     frameConfig = user.activeFrame,
-                    size = 64.dp,
+                    size = 54.dp,
                     frameScale = placement.profileScale,
                     frameOffsetX = placement.profileOffsetX,
                     frameOffsetY = placement.profileOffsetY,
@@ -1048,88 +1257,53 @@ private fun CommunityUserCard(
                     frameMediaValue = user.frameMediaValue,
                     animate = false,
                 )
-                val userIdentity = remember(user) {
-                    com.example.domain.model.AdminIdentityCatalog.resolveEffective(user)
-                }
-                val handleColor = remember(userIdentity.handleAccentHex, presetTheme.primaryAccent) {
-                    if (userIdentity.handleAccentHex.isNotBlank()) {
-                        com.example.ui.components.parseIdentityHex(userIdentity.handleAccentHex, presetTheme.primaryAccent)
-                    } else {
-                        presetTheme.primaryAccent
-                    }
-                }
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     com.example.ui.components.VerifiedIdentityName(
-                        text = user.username,
+                        text = handleText,
                         profile = user,
                         styleOverride = userIdentity,
                         textStyle = MaterialTheme.typography.titleMedium,
-                        defaultColor = KoriPalette.TextPrimary,
+                        defaultColor = Color.White,
                         fontWeight = FontWeight.Bold,
-                        badgeSize = 16.dp,
+                        badgeSize = 18.dp,
+                        badgeSpacing = 6.dp,
                         animateBadge = false,
-                        showPresenceDot = true,
+                        showPresenceDot = false,
                     )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (user.formattedHandle.isNotBlank()) {
-                            Text(
-                                text = user.formattedHandle,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = handleColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (userIdentity.staffTitle.isNotBlank()) {
-                            com.example.ui.components.AdminStaffTitleChip(style = userIdentity)
-                        }
-                    }
-                    if (user.bio.isNotBlank()) {
-                        Text(
-                            text = user.bio,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = KoriPalette.TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (cleanBadges.isNotEmpty()) {
-                        FlowRow(
+                    if (hasStaffTag || extraBadges.isNotEmpty()) {
+                        Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            cleanBadges.forEach { badge ->
+                            if (hasStaffTag) {
+                                com.example.ui.components.AdminStaffTitleChip(style = userIdentity)
+                            }
+                            extraBadges.forEach { badge ->
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = presetTheme.activePillBg,
+                                    color = Color.Black.copy(alpha = 0.45f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        presetTheme.primaryAccent.copy(alpha = 0.45f),
+                                    ),
                                 ) {
                                     Text(
                                         text = badge,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = presetTheme.primaryAccent,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                     )
                                 }
                             }
                         }
                     }
-                    Text(
-                        text = "${user.savedCount} títulos • ${user.completedCount} completados • ${user.watchedEpisodesCount} eps",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = KoriPalette.TextMuted,
-                    )
                 }
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = "Abrir perfil",
-                    tint = KoriPalette.TextMuted,
-                )
             }
         }
     }

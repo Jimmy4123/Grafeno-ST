@@ -5,16 +5,27 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.core.concurrency.AppDispatchers
 import com.example.data.remote.firebase.AdminControlRepository
+import com.example.data.remote.firebase.AdminExtendedRepository
 import com.example.data.remote.firebase.CommunityLoadState
 import com.example.data.remote.firebase.CommunityProfileRepository
+import com.example.data.remote.firebase.ModerationReportsRepository
+import com.example.domain.model.AccountPointsBreakdown
 import com.example.domain.model.AdminAccessState
 import com.example.domain.model.AdminAuditLogEntry
 import com.example.domain.model.AdminBatchCatalogFactory
 import com.example.domain.model.AdminRoleRecord
+import com.example.domain.model.AdminRoleTemplate
+import com.example.domain.model.AdminSecurityAlert
 import com.example.domain.model.BanDurationOption
+import com.example.domain.model.CodeRedemption
 import com.example.domain.model.EconomyConfig
 import com.example.domain.model.GlobalEventAnnouncement
+import com.example.domain.model.ModerationNoteKind
+import com.example.domain.model.ModerationReport
 import com.example.domain.model.PublicUserProfile
+import com.example.domain.model.RedeemCode
+import com.example.domain.model.ReportPriority
+import com.example.domain.model.ReportStatus
 import com.example.domain.model.StarterCosmeticsCatalog
 import com.example.domain.model.StoreCatalogConfig
 import com.example.domain.model.StoreCategory
@@ -22,6 +33,8 @@ import com.example.domain.model.StoreCosmeticItem
 import com.example.domain.model.StoreItemRarity
 import com.example.domain.model.UserAdminGrant
 import com.example.domain.model.UserBanRecord
+import com.example.domain.model.UserWarningRecord
+import com.example.domain.model.WarningSeverity
 import com.example.ui.components.AppNotificationHub
 import com.example.ui.components.NotificationSeverity
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -41,6 +54,8 @@ import kotlinx.coroutines.launch
 class AdminConsoleViewModel(
     private val communityRepo: CommunityProfileRepository,
     private val adminRepo: AdminControlRepository,
+    private val adminExtRepo: AdminExtendedRepository,
+    private val reportsRepo: ModerationReportsRepository,
     private val notificationHub: AppNotificationHub,
     private val currentUserId: String,
 ) : ViewModel() {
@@ -100,8 +115,8 @@ class AdminConsoleViewModel(
 
     val allGrants: StateFlow<Map<String, UserAdminGrant>> = adminAccess
         .flatMapLatest { access ->
-            if (access.canGrantRewards) {
-                adminRepo.observeAllAdminGrants(limitCount = 120L)
+            if (access.canGrantRewards || access.canModerateUsers) {
+                adminRepo.observeAllAdminGrants(limitCount = 150L)
                     .map { state ->
                         (state as? CommunityLoadState.Success)?.data.orEmpty().associateBy { it.userId }
                     }
@@ -114,8 +129,8 @@ class AdminConsoleViewModel(
 
     val allBans: StateFlow<Map<String, UserBanRecord>> = adminAccess
         .flatMapLatest { access ->
-            if (access.canModerateUsers) {
-                adminRepo.observeAllBanRecords(limitCount = 120L)
+            if (access.canModerateUsers || access.canManageReports) {
+                adminRepo.observeAllBanRecords(limitCount = 150L)
                     .map { state ->
                         (state as? CommunityLoadState.Success)?.data.orEmpty().associateBy { it.userId }
                     }
@@ -138,10 +153,21 @@ class AdminConsoleViewModel(
         .flowOn(AppDispatchers.compute)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val roleTemplates: StateFlow<List<AdminRoleTemplate>> = adminAccess
+        .flatMapLatest { access ->
+            if (access.canManageRoles) {
+                adminExtRepo.observeRoleTemplates()
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .flowOn(AppDispatchers.compute)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val auditLogs: StateFlow<List<AdminAuditLogEntry>> = adminAccess
         .flatMapLatest { access ->
-            if (access.hasAnyAccess) {
-                adminRepo.observeAuditLogs(limitCount = 80L)
+            if (access.canViewAuditLogs) {
+                adminRepo.observeAuditLogs(limitCount = 120L)
                     .map { (it as? CommunityLoadState.Success)?.data.orEmpty() }
             } else {
                 flowOf(emptyList())
@@ -149,6 +175,72 @@ class AdminConsoleViewModel(
         }
         .flowOn(AppDispatchers.compute)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val securityAlerts: StateFlow<List<AdminSecurityAlert>> = adminAccess
+        .flatMapLatest { access ->
+            if (access.canViewAuditLogs) {
+                adminExtRepo.observeSecurityAlerts()
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .flowOn(AppDispatchers.compute)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val moderationReports: StateFlow<List<ModerationReport>> = adminAccess
+        .flatMapLatest { access ->
+            if (access.canManageReports) {
+                reportsRepo.observeUnifiedReports()
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .flowOn(AppDispatchers.compute)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val userWarnings: StateFlow<List<UserWarningRecord>> = adminAccess
+        .flatMapLatest { access ->
+            if (access.canModerateUsers) {
+                adminExtRepo.observeAllUserWarnings()
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .flowOn(AppDispatchers.compute)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val redeemCodes: StateFlow<List<RedeemCode>> = adminAccess
+        .flatMapLatest { access ->
+            if (access.canGrantRewards) {
+                adminExtRepo.observeRedeemCodes()
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .flowOn(AppDispatchers.compute)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val recentRedemptions: StateFlow<List<CodeRedemption>> = adminAccess
+        .flatMapLatest { access ->
+            if (access.canGrantRewards) {
+                adminExtRepo.observeRecentRedemptions()
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .flowOn(AppDispatchers.compute)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _selectedUserBreakdown = MutableStateFlow<Map<String, AccountPointsBreakdown>>(emptyMap())
+    val selectedUserBreakdowns: StateFlow<Map<String, AccountPointsBreakdown>> = _selectedUserBreakdown.asStateFlow()
+
+    val openReportsCount: StateFlow<Int> = moderationReports
+        .map { list -> list.count { it.status == ReportStatus.OPEN || it.status == ReportStatus.IN_REVIEW } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    val unackedAlertsCount: StateFlow<Int> = securityAlerts
+        .map { list -> list.count { !it.acknowledged } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
     private fun postNotice(
         message: String,
@@ -468,6 +560,7 @@ class AdminConsoleViewModel(
         pointsDelta: Int,
         addItemIds: Set<String>,
         note: String,
+        targetUidsOverride: Set<String>? = null,
     ) {
         if (!requireCap({ it.canGrantRewards }, "Sin permisos para enviar recompensas masivas.")) return
         viewModelScope.launch {
@@ -476,18 +569,221 @@ class AdminConsoleViewModel(
                 pointsDelta = pointsDelta,
                 addItemIds = addItemIds,
                 note = note,
+                targetUidsOverride = targetUidsOverride,
             )
             if (res.isSuccess) {
                 postNotice(
-                    message = "Recompensa entregada a ${res.getOrDefault(0)} cuentas de Comunidad.",
+                    message = "Recompensa entregada a ${res.getOrDefault(0)} cuentas.",
                     severity = NotificationSeverity.SUCCESS,
                     dedupKey = "admin_gift_all",
                 )
             } else {
                 postNotice(
-                    message = res.exceptionOrNull()?.localizedMessage ?: "No se pudo enviar recompensa global.",
+                    message = res.exceptionOrNull()?.localizedMessage ?: "No se pudo enviar recompensa.",
                     severity = NotificationSeverity.ERROR,
                 )
+            }
+            _busy.value = false
+        }
+    }
+
+    fun loadAccountPointsBreakdown(targetUserId: String, forceRefresh: Boolean = false) {
+        if (!adminAccess.value.canReadUserBalances || targetUserId.isBlank() || targetUserId == "guest") return
+        val existing = _selectedUserBreakdown.value[targetUserId]
+        if (!forceRefresh && existing != null && !existing.isLoading && existing.errorMessage == null) return
+        viewModelScope.launch {
+            _selectedUserBreakdown.value = _selectedUserBreakdown.value + (
+                targetUserId to AccountPointsBreakdown(userId = targetUserId, isLoading = true)
+            )
+            val result = adminExtRepo.fetchAccountPointsBreakdown(targetUserId, economyConfig.value)
+            _selectedUserBreakdown.value = _selectedUserBreakdown.value + (targetUserId to result)
+        }
+    }
+
+    fun revokeGiftedItem(targetUserId: String, itemId: String) {
+        if (!requireCap({ it.canGrantRewards }, "Sin permisos para revocar regalos.")) return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = adminRepo.grantUserCoinsAndItems(
+                targetUserId = targetUserId,
+                pointsDelta = 0,
+                removeItemIds = setOf(itemId),
+                note = "Cosmético revocado",
+            )
+            if (res.isSuccess) {
+                postNotice("Cosmético revocado correctamente.", NotificationSeverity.SUCCESS)
+                loadAccountPointsBreakdown(targetUserId, forceRefresh = true)
+            } else {
+                postNotice(res.exceptionOrNull()?.localizedMessage ?: "No se pudo revocar.", NotificationSeverity.ERROR)
+            }
+            _busy.value = false
+        }
+    }
+
+    // --- Reports Inbox ---
+
+    fun updateReportStatus(
+        report: ModerationReport,
+        newStatus: ReportStatus,
+        newPriority: ReportPriority = report.priority,
+        resolutionNote: String = "",
+    ) {
+        if (!requireCap({ it.canManageReports }, "Sin permisos para gestionar reportes.")) return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = reportsRepo.updateReportStatus(report, newStatus, newPriority, resolutionNote)
+            if (res.isSuccess) {
+                postNotice("Reporte marcado como ${newStatus.label}.", NotificationSeverity.SUCCESS)
+            } else {
+                postNotice(res.exceptionOrNull()?.localizedMessage ?: "No se pudo actualizar reporte.", NotificationSeverity.ERROR)
+            }
+            _busy.value = false
+        }
+    }
+
+    fun deleteReportedComment(report: ModerationReport) {
+        if (!requireCap({ it.canManageReports }, "Sin permisos para eliminar comentarios.")) return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = reportsRepo.softDeleteReportedComment(report.targetId)
+            if (res.isSuccess) {
+                reportsRepo.updateReportStatus(report, ReportStatus.RESOLVED, report.priority, "Comentario eliminado")
+                postNotice("Comentario eliminado y reporte resuelto.", NotificationSeverity.SUCCESS)
+            } else {
+                postNotice(res.exceptionOrNull()?.localizedMessage ?: "No se pudo eliminar comentario.", NotificationSeverity.ERROR)
+            }
+            _busy.value = false
+        }
+    }
+
+    fun deleteReport(report: ModerationReport) {
+        if (!requireCap({ it.canManageReports }, "Sin permisos para borrar reportes.")) return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = reportsRepo.deleteReport(report)
+            if (res.isSuccess) {
+                postNotice("Reporte eliminado de la bandeja.", NotificationSeverity.INFO)
+            } else {
+                postNotice(res.exceptionOrNull()?.localizedMessage ?: "No se pudo eliminar reporte.", NotificationSeverity.ERROR)
+            }
+            _busy.value = false
+        }
+    }
+
+    // --- Warnings & Internal Notes ---
+
+    fun addUserWarningOrNote(
+        targetUserId: String,
+        kind: ModerationNoteKind,
+        severity: WarningSeverity,
+        message: String,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (!requireCap({ it.canModerateUsers }, "Sin permisos para registrar advertencias.")) return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = adminExtRepo.createUserWarningOrNote(targetUserId, kind, severity, message)
+            if (res.isSuccess) {
+                postNotice("${kind.label} registrada.", NotificationSeverity.SUCCESS)
+                onSuccess()
+            } else {
+                postNotice(res.exceptionOrNull()?.localizedMessage ?: "Error al guardar registro.", NotificationSeverity.ERROR)
+            }
+            _busy.value = false
+        }
+    }
+
+    fun toggleWarningActive(warningId: String, active: Boolean) {
+        if (!requireCap({ it.canModerateUsers })) return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = adminExtRepo.setWarningActive(warningId, active)
+            if (res.isSuccess) {
+                postNotice(if (active) "Registro reactivado." else "Registro archivado.", NotificationSeverity.INFO)
+            } else {
+                postNotice(res.exceptionOrNull()?.localizedMessage ?: "No se pudo actualizar.", NotificationSeverity.ERROR)
+            }
+            _busy.value = false
+        }
+    }
+
+    // --- Redeem Codes ---
+
+    fun saveRedeemCode(code: RedeemCode, onSuccess: () -> Unit = {}) {
+        if (!requireCap({ it.canGrantRewards }, "Sin permisos para gestionar códigos.")) return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = adminExtRepo.upsertRedeemCode(code)
+            if (res.isSuccess) {
+                postNotice("Código ${res.getOrThrow().code} guardado.", NotificationSeverity.SUCCESS)
+                onSuccess()
+            } else {
+                postNotice(res.exceptionOrNull()?.localizedMessage ?: "Error al guardar código.", NotificationSeverity.ERROR)
+            }
+            _busy.value = false
+        }
+    }
+
+    fun toggleRedeemCodeActive(code: RedeemCode) {
+        saveRedeemCode(code.copy(active = !code.active))
+    }
+
+    fun deleteRedeemCode(code: String) {
+        if (!requireCap({ it.canGrantRewards })) return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = adminExtRepo.deleteRedeemCode(code)
+            if (res.isSuccess) {
+                postNotice("Código $code eliminado.", NotificationSeverity.INFO)
+            } else {
+                postNotice(res.exceptionOrNull()?.localizedMessage ?: "No se pudo eliminar código.", NotificationSeverity.ERROR)
+            }
+            _busy.value = false
+        }
+    }
+
+    // --- Role Templates ---
+
+    fun saveRoleTemplate(template: AdminRoleTemplate, onSuccess: () -> Unit = {}) {
+        if (!requireCap({ it.canManageRoles }, "Solo el Super Admin gestiona plantillas.")) return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = adminExtRepo.upsertRoleTemplate(template)
+            if (res.isSuccess) {
+                postNotice("Plantilla '${res.getOrThrow().name}' guardada.", NotificationSeverity.SUCCESS)
+                onSuccess()
+            } else {
+                postNotice(res.exceptionOrNull()?.localizedMessage ?: "Error al guardar plantilla.", NotificationSeverity.ERROR)
+            }
+            _busy.value = false
+        }
+    }
+
+    fun deleteRoleTemplate(templateId: String) {
+        if (!requireCap({ it.canManageRoles })) return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = adminExtRepo.deleteRoleTemplate(templateId)
+            if (res.isSuccess) {
+                postNotice("Plantilla eliminada.", NotificationSeverity.INFO)
+            } else {
+                postNotice(res.exceptionOrNull()?.localizedMessage ?: "Error al eliminar plantilla.", NotificationSeverity.ERROR)
+            }
+            _busy.value = false
+        }
+    }
+
+    // --- Security Alerts ---
+
+    fun acknowledgeSecurityAlert(alertId: String, acknowledged: Boolean = true) {
+        if (!requireCap({ it.canViewAuditLogs }, "Sin permisos para atender alertas.")) return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = adminExtRepo.acknowledgeSecurityAlert(alertId, acknowledged)
+            if (res.isSuccess) {
+                postNotice(if (acknowledged) "Alerta marcada como revisada." else "Alerta reabierta.", NotificationSeverity.INFO)
+            } else {
+                postNotice(res.exceptionOrNull()?.localizedMessage ?: "Error al actualizar alerta.", NotificationSeverity.ERROR)
             }
             _busy.value = false
         }
@@ -639,6 +935,8 @@ class AdminConsoleViewModel(
         fun factory(
             communityRepo: CommunityProfileRepository,
             adminRepo: AdminControlRepository,
+            adminExtRepo: AdminExtendedRepository,
+            reportsRepo: ModerationReportsRepository,
             notificationHub: AppNotificationHub,
             currentUserId: String,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
@@ -647,6 +945,8 @@ class AdminConsoleViewModel(
                 return AdminConsoleViewModel(
                     communityRepo = communityRepo,
                     adminRepo = adminRepo,
+                    adminExtRepo = adminExtRepo,
+                    reportsRepo = reportsRepo,
                     notificationHub = notificationHub,
                     currentUserId = currentUserId,
                 ) as T

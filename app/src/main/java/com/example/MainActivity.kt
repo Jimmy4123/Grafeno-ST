@@ -11,7 +11,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -25,12 +28,19 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.domain.model.AppSettings
+import com.example.domain.model.EventCtaType
+import com.example.domain.model.GlobalEventAnnouncement
+import com.example.domain.model.ReportType
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.BannedAccountScreen
 import com.example.ui.auth.CloudSessionViewModel
 import com.example.ui.auth.HandleCollisionDialog
 import com.example.ui.auth.authStateFlow
 import com.example.ui.components.NotificationPillOverlay
+import com.example.ui.components.NotificationSeverity
+import com.example.ui.components.RedeemCodeDialog
+import com.example.ui.components.ReportRequest
+import com.example.ui.components.SubmitReportDialog
 import com.example.ui.navigation.AdminConsoleRoute
 import com.example.ui.navigation.AnimeDetailRoute
 import com.example.ui.navigation.CollectionRoute
@@ -181,6 +191,7 @@ private fun KoriAnimeRoot(
             preferences = app.container.preferencesRepository,
             communityRepo = app.container.communityProfileRepository,
             adminRepo = app.container.adminControlRepository,
+            adminExtRepo = app.container.adminExtendedRepository,
             notificationHub = app.container.notificationHub,
             currentUserId = currentUserId,
         ),
@@ -189,9 +200,13 @@ private fun KoriAnimeRoot(
     val ownBanRecord by profileViewModel.ownBanRecord.collectAsStateWithLifecycle()
     val adminAccess by profileViewModel.adminAccess.collectAsStateWithLifecycle()
     val activeGlobalEvents by profileViewModel.activeGlobalEvents.collectAsStateWithLifecycle()
+    val isStoreBusy by profileViewModel.isStoreBusy.collectAsStateWithLifecycle()
     val pendingCollision by app.container.firestoreSyncCoordinator.pendingHandleCollision.collectAsStateWithLifecycle()
     val rootScope = rememberCoroutineScope()
     val dockReservedPadding = 92.dp
+    var pendingReportRequest by remember { mutableStateOf<ReportRequest?>(null) }
+    var isSubmittingReport by remember { mutableStateOf(false) }
+    var showRedeemDialog by remember { mutableStateOf(false) }
 
     val activeBan = ownBanRecord?.takeIf { it.isActiveAt() }
     if (activeBan != null && !adminAccess.isSuperAdmin) {
@@ -214,6 +229,35 @@ private fun KoriAnimeRoot(
             popUpTo(HomeRoute) { saveState = true }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    fun requestReport(req: ReportRequest) {
+        if (currentUserId == "guest") {
+            rootScope.launch {
+                app.container.notificationHub.post(
+                    message = "Conecta Google para enviar reportes.",
+                    severity = NotificationSeverity.WARNING,
+                    dedupKey = "report_guest",
+                )
+            }
+            return
+        }
+        pendingReportRequest = req
+    }
+
+    val handleEventCta: (GlobalEventAnnouncement) -> Unit = { event ->
+        when (event.ctaType) {
+            EventCtaType.STORE, EventCtaType.PROFILE -> navigateTopTab(ProfileRoute)
+            EventCtaType.ANIME -> {
+                val slug = event.ctaTarget.trim()
+                if (slug.isNotEmpty()) {
+                    navController.navigate(AnimeDetailRoute(slug)) {
+                        launchSingleTop = true
+                    }
+                }
+            }
+            EventCtaType.NONE -> Unit
         }
     }
 
@@ -243,6 +287,8 @@ private fun KoriAnimeRoot(
                         contentBottomPadding = dockReservedPadding,
                         profilePreview = ownProfile,
                         activeGlobalEvents = activeGlobalEvents,
+                        isSignedIn = currentUserId != "guest",
+                        onEventCtaClick = handleEventCta,
                         onOpenProfile = { navigateTopTab(ProfileRoute) },
                     )
                 }
@@ -306,6 +352,7 @@ private fun KoriAnimeRoot(
                         onOpenPublicProfile = { uid -> navController.navigate(PublicProfileRoute(uid)) },
                         onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
                         onOpenStats = { navigateTopTab(StatsRoute) },
+                        onEventCtaClick = handleEventCta,
                         contentBottomPadding = dockReservedPadding,
                     )
                 }
@@ -316,6 +363,8 @@ private fun KoriAnimeRoot(
                         factory = AdminConsoleViewModel.factory(
                             communityRepo = app.container.communityProfileRepository,
                             adminRepo = app.container.adminControlRepository,
+                            adminExtRepo = app.container.adminExtendedRepository,
+                            reportsRepo = app.container.moderationReportsRepository,
                             notificationHub = app.container.notificationHub,
                             currentUserId = currentUserId,
                         ),
@@ -334,6 +383,23 @@ private fun KoriAnimeRoot(
                         viewModel = profileViewModel,
                         onBack = { navController.popBackStack() },
                         onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
+                        isOwnProfile = route.userId == currentUserId,
+                        onReportProfile = { targetProfile ->
+                            val label = buildString {
+                                append(targetProfile.username.ifBlank { "Perfil" })
+                                if (targetProfile.formattedHandle.isNotBlank()) {
+                                    append(" (${targetProfile.formattedHandle})")
+                                }
+                            }
+                            requestReport(
+                                ReportRequest(
+                                    reportType = ReportType.PROFILE,
+                                    targetId = targetProfile.userId,
+                                    targetLabel = label,
+                                    targetUserId = targetProfile.userId,
+                                ),
+                            )
+                        },
                     )
                 }
 
@@ -349,6 +415,29 @@ private fun KoriAnimeRoot(
                         viewModel = settingsViewModel,
                         contentBottomPadding = 24.dp,
                         onBack = { navController.popBackStack() },
+                        onOpenRedeemCode = {
+                            if (currentUserId == "guest") {
+                                rootScope.launch {
+                                    app.container.notificationHub.post(
+                                        message = "Conecta Google para canjear códigos en tu cuenta.",
+                                        severity = NotificationSeverity.WARNING,
+                                        dedupKey = "redeem_guest",
+                                    )
+                                }
+                            } else {
+                                showRedeemDialog = true
+                            }
+                        },
+                        onOpenSupportReport = {
+                            requestReport(
+                                ReportRequest(
+                                    reportType = ReportType.SUPPORT,
+                                    targetId = "app_support_$currentUserId",
+                                    targetLabel = "Soporte de cuenta o fallo técnico",
+                                    targetUserId = currentUserId,
+                                ),
+                            )
+                        },
                     )
                 }
 
@@ -401,6 +490,19 @@ private fun KoriAnimeRoot(
                         animeTitle = route.animeTitle,
                         viewModel = playerVm,
                         onBack = { navController.popBackStack() },
+                        onReportEpisode = { epNum, serverName ->
+                            val epKey = "${route.slug}__ep_$epNum"
+                            val srvSuffix = serverName.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
+                            requestReport(
+                                ReportRequest(
+                                    reportType = ReportType.EPISODE,
+                                    targetId = epKey,
+                                    targetLabel = "${route.animeTitle} • Ep. $epNum$srvSuffix",
+                                    episodeKey = epKey,
+                                    serverName = serverName,
+                                ),
+                            )
+                        },
                         commentsContent = { activeEpisodeNumber ->
                             EpisodeCommentsSection(
                                 slug = route.slug,
@@ -445,6 +547,67 @@ private fun KoriAnimeRoot(
                 pending = collision,
                 syncCoordinator = app.container.firestoreSyncCoordinator,
                 notificationHub = app.container.notificationHub,
+            )
+        }
+
+        pendingReportRequest?.let { req ->
+            SubmitReportDialog(
+                reportType = req.reportType,
+                targetLabel = req.targetLabel,
+                busy = isSubmittingReport,
+                onDismiss = { if (!isSubmittingReport) pendingReportRequest = null },
+                onSubmit = { reason, details ->
+                    if (isSubmittingReport) return@SubmitReportDialog
+                    isSubmittingReport = true
+                    rootScope.launch {
+                        try {
+                            val res = app.container.moderationReportsRepository.submitReport(
+                                reportType = req.reportType,
+                                targetId = req.targetId,
+                                targetLabel = req.targetLabel,
+                                targetUserId = req.targetUserId,
+                                episodeKey = req.episodeKey,
+                                serverName = req.serverName,
+                                reporterHandle = ownProfile.formattedHandle,
+                                reason = reason,
+                                details = details,
+                            )
+                            res.fold(
+                                onSuccess = {
+                                    pendingReportRequest = null
+                                    app.container.notificationHub.post(
+                                        message = "Reporte enviado. Gracias por avisar.",
+                                        severity = NotificationSeverity.SUCCESS,
+                                        dedupKey = "report_sent",
+                                    )
+                                },
+                                onFailure = { err ->
+                                    app.container.notificationHub.post(
+                                        message = err.localizedMessage ?: "No se pudo enviar el reporte.",
+                                        severity = NotificationSeverity.ERROR,
+                                        dedupKey = "report_error",
+                                    )
+                                },
+                            )
+                        } finally {
+                            isSubmittingReport = false
+                        }
+                    }
+                },
+            )
+        }
+
+        if (showRedeemDialog) {
+            RedeemCodeDialog(
+                busy = isStoreBusy,
+                isGuest = currentUserId == "guest",
+                onDismiss = { if (!isStoreBusy) showRedeemDialog = false },
+                onSubmit = { code ->
+                    profileViewModel.redeemCode(
+                        rawCode = code,
+                        onSuccess = { showRedeemDialog = false },
+                    )
+                },
             )
         }
     }

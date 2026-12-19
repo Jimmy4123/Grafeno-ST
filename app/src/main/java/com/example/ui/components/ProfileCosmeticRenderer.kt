@@ -1045,31 +1045,6 @@ fun ProfileBannerBackdrop(
     }
 }
 
-private data class BloodDripSeed(
-    val xFraction: Float,
-    val lengthFactor: Float,
-    val widthFactor: Float,
-    val hasDroplet: Boolean,
-    val phaseOffset: Float,
-)
-
-private val DeterministicBloodDrips = listOf(
-    BloodDripSeed(0.04f, 0.46f, 0.85f, false, 0.1f),
-    BloodDripSeed(0.11f, 0.92f, 1.15f, true, 0.35f),
-    BloodDripSeed(0.18f, 0.54f, 0.78f, false, 0.62f),
-    BloodDripSeed(0.25f, 1.12f, 1.22f, true, 0.18f),
-    BloodDripSeed(0.32f, 0.64f, 0.90f, false, 0.80f),
-    BloodDripSeed(0.39f, 0.42f, 0.75f, false, 0.44f),
-    BloodDripSeed(0.46f, 0.98f, 1.10f, true, 0.71f),
-    BloodDripSeed(0.54f, 0.58f, 0.88f, false, 0.25f),
-    BloodDripSeed(0.61f, 0.84f, 1.05f, false, 0.53f),
-    BloodDripSeed(0.68f, 1.18f, 1.25f, true, 0.88f),
-    BloodDripSeed(0.76f, 0.50f, 0.82f, false, 0.14f),
-    BloodDripSeed(0.83f, 0.90f, 1.08f, true, 0.67f),
-    BloodDripSeed(0.90f, 0.62f, 0.92f, false, 0.41f),
-    BloodDripSeed(0.96f, 0.44f, 0.80f, false, 0.93f),
-)
-
 @Composable
 fun ProfileBannerGradientOverlay(
     config: BannerGradientConfig,
@@ -1077,8 +1052,9 @@ fun ProfileBannerGradientOverlay(
     transitionYFraction: Float = 0.54f,
     animate: Boolean = true,
 ) {
-    val presetTheme = LocalArcticTheme.current
     val safe = remember(config) { config.clamped() }
+    if (!safe.enabled) return
+    val presetTheme = LocalArcticTheme.current
     val topColor = parseHexColorOrFallback(safe.topColorHex, presetTheme.bgTop)
     val midColor = parseHexColorOrFallback(safe.midColorHex, presetTheme.bgMid)
     val bottomColor = parseHexColorOrFallback(safe.bottomColorHex, presetTheme.bgBottom)
@@ -1104,357 +1080,68 @@ fun ProfileBannerGradientOverlay(
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
 
-        val intensity = safe.intensity
-        val coverage = safe.coverage
-        val scale = safe.patternScale
-        val phase = phaseState.value
-        val anchor = transitionYFraction.coerceIn(0.24f, 0.78f)
-
-        // Base multi-stop seamless gradient blending banner -> bio -> transparent background
-        val topAlpha = (0.28f * intensity).coerceIn(0.04f, 0.58f)
-        val seamStop = (anchor * (1.06f - 0.36f * coverage)).coerceIn(0.14f, 0.72f)
-        val peakStop = (anchor + 0.05f).coerceIn(seamStop + 0.06f, 0.78f)
-        val fadeStop = (peakStop + 0.16f * coverage).coerceIn(peakStop + 0.05f, 0.93f)
-
-        drawRect(
-            brush = Brush.verticalGradient(
-                colorStops = arrayOf(
-                    0.0f to topColor.copy(alpha = topAlpha),
-                    seamStop to midColor.copy(alpha = (0.64f * intensity).coerceIn(0.12f, 0.90f)),
-                    peakStop to bottomColor.copy(alpha = (0.94f * intensity).coerceIn(0.22f, 0.98f)),
-                    fadeStop to bottomColor.copy(alpha = (0.66f * intensity).coerceIn(0.12f, 0.84f)),
-                    1.0f to Color.Transparent,
-                ),
-            ),
+        drawBannerGradientBackdrop(
+            safe = safe,
+            topColor = topColor,
+            midColor = midColor,
+            bottomColor = bottomColor,
+            accentColor = accentColor,
+            phase = phaseState.value,
+            anchor = transitionYFraction.coerceIn(0.24f, 0.78f),
         )
+    }
+}
 
-        when (safe.style) {
-            BannerGradientStyle.SOFT_FADE -> {
-                val glowCy = h * anchor
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            accentColor.copy(alpha = (0.16f * intensity).coerceIn(0f, 0.28f)),
-                            Color.Transparent,
-                        ),
-                        center = Offset(w * 0.28f, glowCy),
-                        radius = (w * 0.75f * scale).coerceAtLeast(48f),
-                    ),
-                )
-            }
+/**
+ * Foreground depth pass rendered strictly ABOVE foreground profile content
+ * (buttons, badges, bio text) so realistic liquid drips, frost shards, molten
+ * embers, ink splatters, and smoke physically overlap and stain UI elements.
+ *
+ * Strictly non-clickable so touch targets and ripple feedback underneath remain
+ * 100% responsive.
+ */
+@Composable
+fun ProfileBannerForegroundOverlay(
+    config: BannerGradientConfig,
+    modifier: Modifier = Modifier,
+    transitionYFraction: Float = 0.54f,
+    animate: Boolean = true,
+) {
+    val safe = remember(config) { config.clamped() }
+    if (!safe.enabled || !safe.foregroundOverlay) return
+    val presetTheme = LocalArcticTheme.current
+    val midColor = parseHexColorOrFallback(safe.midColorHex, presetTheme.bgMid)
+    val bottomColor = parseHexColorOrFallback(safe.bottomColorHex, presetTheme.bgBottom)
+    val accentColor = parseHexColorOrFallback(safe.accentColorHex, presetTheme.primaryAccent)
 
-            BannerGradientStyle.BLOOD_DRIPS -> {
-                val crestY = h * (anchor - 0.08f * coverage).coerceIn(0.14f, 0.65f)
-                val maxDripReach = h * (0.20f + 0.18f * coverage) * (0.68f + 0.32f * scale)
-                val dripCount = (10 + (scale * 4f).toInt()).coerceIn(8, DeterministicBloodDrips.size)
-                val drips = DeterministicBloodDrips.take(dripCount)
-                val stepW = w / drips.size.toFloat()
+    val phaseState: State<Float> = if (animate && safe.animated) {
+        val transition = rememberInfiniteTransition(label = "banner_gradient_fg_anim")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 5200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "gradient_fg_phase",
+        )
+    } else {
+        remember { mutableFloatStateOf(0.28f) }
+    }
 
-                // Soft viscous bleed band behind drips
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            accentColor.copy(alpha = 0.22f * intensity),
-                            midColor.copy(alpha = 0.42f * intensity),
-                            Color.Transparent,
-                        ),
-                        startY = (crestY - h * 0.12f).coerceAtLeast(0f),
-                        endY = (crestY + maxDripReach * 0.9f).coerceAtMost(h * 0.95f),
-                    ),
-                )
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
 
-                val dripPath = Path().apply {
-                    moveTo(0f, (crestY - h * 0.06f).coerceAtLeast(0f))
-                    lineTo(0f, crestY)
-                    drips.forEachIndexed { idx, seed ->
-                        val cx = (idx + 0.5f) * stepW
-                        val pulse = if (safe.animated) {
-                            1f + 0.08f * sin((phase * 2.0 * PI) + seed.phaseOffset * 6.28).toFloat()
-                        } else {
-                            1f
-                        }
-                        val dripBottom = (crestY + maxDripReach * seed.lengthFactor * pulse)
-                            .coerceAtMost(h * 0.94f)
-                        val neckHalf = (stepW * 0.26f * seed.widthFactor).coerceIn(4.dp.toPx(), stepW * 0.46f)
-                        val startX = (cx - neckHalf).coerceAtLeast(idx * stepW)
-                        val endX = (cx + neckHalf).coerceAtMost((idx + 1) * stepW)
-                        val valleyY = crestY + (4.dp.toPx() * (idx % 2))
-
-                        lineTo(startX, valleyY)
-                        cubicTo(
-                            startX + neckHalf * 0.12f,
-                            crestY + (dripBottom - crestY) * 0.55f,
-                            cx - neckHalf * 0.85f,
-                            dripBottom,
-                            cx,
-                            dripBottom,
-                        )
-                        cubicTo(
-                            cx + neckHalf * 0.85f,
-                            dripBottom,
-                            endX - neckHalf * 0.12f,
-                            crestY + (dripBottom - crestY) * 0.55f,
-                            endX,
-                            valleyY,
-                        )
-                    }
-                    lineTo(w, crestY)
-                    lineTo(w, (crestY - h * 0.06f).coerceAtLeast(0f))
-                    close()
-                }
-
-                drawPath(
-                    path = dripPath,
-                    brush = Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.0f to midColor.copy(alpha = (0.35f * intensity).coerceIn(0f, 0.7f)),
-                            0.42f to accentColor.copy(alpha = (0.86f * intensity).coerceIn(0f, 0.95f)),
-                            0.85f to accentColor.copy(alpha = (0.68f * intensity).coerceIn(0f, 0.85f)),
-                            1.0f to bottomColor.copy(alpha = (0.12f * intensity).coerceIn(0f, 0.35f)),
-                        ),
-                        startY = (crestY - h * 0.06f).coerceAtLeast(0f),
-                        endY = (crestY + maxDripReach).coerceAtMost(h * 0.96f),
-                    ),
-                )
-
-                // Glossy droplets & falling beads
-                drips.forEachIndexed { idx, seed ->
-                    val cx = (idx + 0.5f) * stepW
-                    val pulse = if (safe.animated) {
-                        1f + 0.08f * sin((phase * 2.0 * PI) + seed.phaseOffset * 6.28).toFloat()
-                    } else {
-                        1f
-                    }
-                    val tipY = (crestY + maxDripReach * seed.lengthFactor * pulse).coerceAtMost(h * 0.93f)
-                    val tipRadius = (stepW * 0.16f * seed.widthFactor).coerceIn(3.dp.toPx(), 10.dp.toPx())
-                    // Specular gloss on bulb
-                    drawCircle(
-                        color = Color.White.copy(alpha = (0.28f * intensity).coerceIn(0f, 0.45f)),
-                        radius = tipRadius * 0.42f,
-                        center = Offset(cx - tipRadius * 0.25f, tipY - tipRadius * 0.45f),
-                    )
-                    if (seed.hasDroplet) {
-                        val dropFall = if (safe.animated) ((phase + seed.phaseOffset) % 1f) else 0.4f
-                        val dropY = (tipY + (8.dp.toPx() + 18.dp.toPx() * dropFall)).coerceAtMost(h * 0.95f)
-                        val dropAlpha = ((1f - dropFall * 0.65f) * intensity * 0.85f).coerceIn(0f, 0.9f)
-                        val dropR = (tipRadius * 0.58f).coerceAtLeast(2.2.dp.toPx())
-                        drawCircle(
-                            color = accentColor.copy(alpha = dropAlpha),
-                            radius = dropR,
-                            center = Offset(cx, dropY),
-                        )
-                        drawCircle(
-                            color = Color.White.copy(alpha = dropAlpha * 0.4f),
-                            radius = dropR * 0.35f,
-                            center = Offset(cx - dropR * 0.25f, dropY - dropR * 0.25f),
-                        )
-                    }
-                }
-            }
-
-            BannerGradientStyle.CYBERPUNK_GRID -> {
-                val horizonY = h * anchor
-                val gridBottomY = (horizonY + h * (0.24f + 0.18f * coverage)).coerceAtMost(h * 0.95f)
-                val gridHeight = (gridBottomY - horizonY).coerceAtLeast(24f)
-
-                // Perspective neon grid fading cleanly downward
-                val colCount = (10 + (scale * 6f).toInt()).coerceIn(8, 22)
-                for (i in 0..colCount) {
-                    val t = i.toFloat() / colCount.toFloat()
-                    val topX = w * (0.12f + 0.76f * t)
-                    val bottomX = w * (-0.35f + 1.70f * t)
-                    drawLine(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                accentColor.copy(alpha = 0.55f * intensity),
-                                midColor.copy(alpha = 0.25f * intensity),
-                                Color.Transparent,
-                            ),
-                            startY = horizonY,
-                            endY = gridBottomY,
-                        ),
-                        start = Offset(topX, horizonY),
-                        end = Offset(bottomX, gridBottomY),
-                        strokeWidth = 1.dp.toPx(),
-                    )
-                }
-
-                // Horizontal perspective scan lines
-                val rowCount = (4 + (scale * 3f).toInt()).coerceIn(3, 9)
-                for (r in 1..rowCount) {
-                    val frac = r.toFloat() / rowCount.toFloat()
-                    val eased = frac * frac
-                    val y = horizonY + gridHeight * eased
-                    val lineAlpha = ((1f - frac * 0.85f) * 0.52f * intensity).coerceIn(0f, 0.75f)
-                    drawLine(
-                        color = accentColor.copy(alpha = lineAlpha),
-                        start = Offset(0f, y),
-                        end = Offset(w, y),
-                        strokeWidth = 1.dp.toPx(),
-                    )
-                }
-
-                // Laser horizon glow + core line
-                val bandH = 26.dp.toPx() * scale.coerceIn(0.7f, 1.4f)
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            accentColor.copy(alpha = 0.42f * intensity),
-                            Color.Transparent,
-                        ),
-                        startY = horizonY - bandH / 2f,
-                        endY = horizonY + bandH / 2f,
-                    ),
-                    topLeft = Offset(0f, horizonY - bandH / 2f),
-                    size = Size(w, bandH),
-                )
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            accentColor.copy(alpha = 0.92f * intensity),
-                            Color.White.copy(alpha = 0.75f * intensity),
-                            accentColor.copy(alpha = 0.92f * intensity),
-                            Color.Transparent,
-                        ),
-                    ),
-                    start = Offset(0f, horizonY),
-                    end = Offset(w, horizonY),
-                    strokeWidth = 1.8.dp.toPx(),
-                )
-                if (safe.animated) {
-                    val pulseX = w * phase
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.85f * intensity),
-                                accentColor.copy(alpha = 0.45f * intensity),
-                                Color.Transparent,
-                            ),
-                            center = Offset(pulseX, horizonY),
-                            radius = 22.dp.toPx(),
-                        ),
-                        radius = 22.dp.toPx(),
-                        center = Offset(pulseX, horizonY),
-                    )
-                }
-            }
-
-            BannerGradientStyle.AURORA_WAVE -> {
-                val baseLineY = h * anchor
-                val waveSpan = h * (0.10f + 0.08f * coverage)
-                val shift = if (safe.animated) phase * 2f * PI.toFloat() else 1.2f
-                val segments = 24
-                for (layer in 0..1) {
-                    val layerColor = if (layer == 0) accentColor else midColor
-                    val layerAlpha = if (layer == 0) 0.46f * intensity else 0.34f * intensity
-                    val offsetFactor = if (layer == 0) 0f else 1.6f
-                    val ribbonPath = Path().apply {
-                        moveTo(0f, h * 0.94f)
-                        for (s in 0..segments) {
-                            val t = s.toFloat() / segments.toFloat()
-                            val x = w * t
-                            val wave = sin(t * 2.5f * PI.toFloat() * scale + shift + offsetFactor)
-                            val y = baseLineY + wave * waveSpan * 0.45f - (layer * 8.dp.toPx())
-                            lineTo(x, y)
-                        }
-                        lineTo(w, h * 0.94f)
-                        close()
-                    }
-                    drawPath(
-                        path = ribbonPath,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                layerColor.copy(alpha = layerAlpha),
-                                bottomColor.copy(alpha = 0.25f * intensity),
-                                Color.Transparent,
-                            ),
-                            startY = baseLineY - waveSpan,
-                            endY = (baseLineY + h * 0.36f).coerceAtMost(h * 0.96f),
-                        ),
-                    )
-                }
-            }
-
-            BannerGradientStyle.INK_SPLASH -> {
-                val splashCenterY = h * anchor
-                val inkBand = Path().apply {
-                    moveTo(0f, splashCenterY)
-                    val lobes = (6 + (scale * 3f).toInt()).coerceIn(5, 12)
-                    val segW = w / lobes.toFloat()
-                    for (i in 0 until lobes) {
-                        val x1 = i * segW + segW * 0.35f
-                        val x2 = i * segW + segW * 0.72f
-                        val xEnd = (i + 1) * segW
-                        val arch = ((if (i % 2 == 0) -1f else 1f) * 18.dp.toPx() * scale)
-                        cubicTo(
-                            x1, splashCenterY + arch,
-                            x2, splashCenterY - arch * 0.7f,
-                            xEnd, splashCenterY + (arch * 0.25f),
-                        )
-                    }
-                    lineTo(w, (splashCenterY + h * 0.32f).coerceAtMost(h * 0.94f))
-                    lineTo(0f, (splashCenterY + h * 0.32f).coerceAtMost(h * 0.94f))
-                    close()
-                }
-                drawPath(
-                    path = inkBand,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            accentColor.copy(alpha = 0.44f * intensity),
-                            midColor.copy(alpha = 0.32f * intensity),
-                            Color.Transparent,
-                        ),
-                        startY = splashCenterY - 24.dp.toPx(),
-                        endY = (splashCenterY + h * 0.34f).coerceAtMost(h * 0.95f),
-                    ),
-                )
-                DeterministicBloodDrips.take(10).forEachIndexed { idx, seed ->
-                    val drift = if (safe.animated) sin((phase * 2.0 * PI) + idx).toFloat() * 4.dp.toPx() else 0f
-                    val sx = w * seed.xFraction
-                    val sy = (splashCenterY + ((idx % 3) - 1) * 16.dp.toPx() * scale + drift).coerceIn(h * 0.15f, h * 0.88f)
-                    val sr = (4.dp.toPx() + (idx % 4) * 2.4.dp.toPx()) * scale * 0.78f
-                    drawCircle(
-                        color = (if (idx % 2 == 0) accentColor else midColor).copy(alpha = 0.55f * intensity),
-                        radius = sr,
-                        center = Offset(sx, sy),
-                    )
-                }
-            }
-
-            BannerGradientStyle.RADIAL_HALO -> {
-                val pulse = if (safe.animated) (0.90f + 0.12f * sin(phase * 2.0 * PI).toFloat()) else 1f
-                val r1 = (w * 0.62f * scale * (0.7f + 0.3f * coverage)) * pulse
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            accentColor.copy(alpha = 0.44f * intensity),
-                            midColor.copy(alpha = 0.22f * intensity),
-                            Color.Transparent,
-                        ),
-                        center = Offset(w * 0.22f, h * anchor),
-                        radius = r1.coerceAtLeast(32f),
-                    ),
-                    radius = r1.coerceAtLeast(32f),
-                    center = Offset(w * 0.22f, h * anchor),
-                )
-                val r2 = (w * 0.48f * scale) * (2f - pulse)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            midColor.copy(alpha = 0.34f * intensity),
-                            Color.Transparent,
-                        ),
-                        center = Offset(w * 0.84f, h * (anchor * 0.72f)),
-                        radius = r2.coerceAtLeast(24f),
-                    ),
-                    radius = r2.coerceAtLeast(24f),
-                    center = Offset(w * 0.84f, h * (anchor * 0.72f)),
-                )
-            }
-        }
+        drawBannerGradientForeground(
+            safe = safe,
+            midColor = midColor,
+            bottomColor = bottomColor,
+            accentColor = accentColor,
+            phase = phaseState.value,
+            anchor = transitionYFraction.coerceIn(0.24f, 0.78f),
+        )
     }
 }
 

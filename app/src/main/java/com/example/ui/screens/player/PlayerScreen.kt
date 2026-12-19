@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Refresh
@@ -114,6 +115,7 @@ fun PlayerScreen(
     animeTitle: String,
     viewModel: PlayerViewModel,
     onBack: () -> Unit,
+    onReportEpisode: ((episodeNumber: Int, serverName: String) -> Unit)? = null,
     commentsContent: (@Composable (episodeNumber: Int) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -531,6 +533,9 @@ fun PlayerScreen(
                         onOpenEpisodesSheet = { activeSheet = PlayerModalSheet.EPISODES },
                         onOpenAudioServersSheet = { activeSheet = PlayerModalSheet.AUDIO_AND_SERVERS },
                         onToggleAspectRatio = { useCropScale = !useCropScale },
+                        onReportEpisode = onReportEpisode?.let { cb ->
+                            { cb(state.episodeNumber, state.selectedSource?.server.orEmpty()) }
+                        },
                     )
                     HorizontalDivider(color = PlayerBorder)
 
@@ -585,6 +590,7 @@ private fun PortraitPlayerActionStrip(
     onOpenEpisodesSheet: () -> Unit,
     onOpenAudioServersSheet: () -> Unit,
     onToggleAspectRatio: () -> Unit,
+    onReportEpisode: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
@@ -631,6 +637,15 @@ private fun PortraitPlayerActionStrip(
             onClick = onToggleAspectRatio,
             modifier = Modifier.testTag("portrait_aspect_button"),
         )
+        if (onReportEpisode != null) {
+            PortraitActionChip(
+                icon = Icons.Rounded.Flag,
+                label = "Reportar enlace",
+                enabled = !isLocked,
+                onClick = onReportEpisode,
+                modifier = Modifier.testTag("portrait_report_button"),
+            )
+        }
     }
 }
 

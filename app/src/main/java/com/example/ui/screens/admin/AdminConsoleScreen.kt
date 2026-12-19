@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CardGiftcard
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Savings
@@ -95,6 +96,7 @@ private enum class AdminConsoleTab(
     val label: String,
     val icon: ImageVector,
 ) {
+    REPORTS("Reportes", Icons.Rounded.Flag),
     CATALOG("Catálogo", Icons.Rounded.Storefront),
     EVENTS("Eventos", Icons.Rounded.Campaign),
     GIFTS("Regalos", Icons.Rounded.CardGiftcard),
@@ -124,25 +126,13 @@ fun AdminConsoleScreen(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            GlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(24.dp),
-            ) {
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(24.dp)) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = null,
-                        tint = KoriPalette.ErrorRed,
-                        modifier = Modifier.size(40.dp),
-                    )
-                    Text(
-                        text = "Acceso restringido",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = KoriPalette.TextPrimary,
-                    )
+                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = KoriPalette.ErrorRed, modifier = Modifier.size(40.dp))
+                    Text("Acceso restringido", style = MaterialTheme.typography.titleLarge, color = KoriPalette.TextPrimary)
                     Text(
                         text = "Este panel solo está disponible para el Super Admin o cuentas con rol delegado activo.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -152,10 +142,7 @@ fun AdminConsoleScreen(
                         onClick = onBack,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = presetTheme.primaryAccent,
-                            contentColor = presetTheme.onPrimaryAccent,
-                        ),
+                        colors = ButtonDefaults.buttonColors(containerColor = presetTheme.primaryAccent, contentColor = presetTheme.onPrimaryAccent),
                     ) {
                         Text("Volver")
                     }
@@ -167,6 +154,7 @@ fun AdminConsoleScreen(
 
     val availableTabs = remember(adminAccess) {
         buildList {
+            if (adminAccess.canManageReports) add(AdminConsoleTab.REPORTS)
             if (adminAccess.canManageCatalog) add(AdminConsoleTab.CATALOG)
             if (adminAccess.canManageEvents) add(AdminConsoleTab.EVENTS)
             if (adminAccess.canGrantRewards) add(AdminConsoleTab.GIFTS)
@@ -174,7 +162,7 @@ fun AdminConsoleScreen(
             if (adminAccess.canManageEconomy) add(AdminConsoleTab.ECONOMY)
             if (adminAccess.canManageRoles) add(AdminConsoleTab.ROLES)
             if (adminAccess.canCustomizeIdentity) add(AdminConsoleTab.CUSTOMIZE)
-            if (adminAccess.hasAnyAccess) add(AdminConsoleTab.AUDIT)
+            if (adminAccess.canViewAuditLogs) add(AdminConsoleTab.AUDIT)
         }
     }
 
@@ -186,11 +174,20 @@ fun AdminConsoleScreen(
     val allBans by viewModel.allBans.collectAsStateWithLifecycle()
     val economyConfig by viewModel.economyConfig.collectAsStateWithLifecycle()
     val allAdminRoles by viewModel.allAdminRoles.collectAsStateWithLifecycle()
+    val roleTemplates by viewModel.roleTemplates.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
+    val securityAlerts by viewModel.securityAlerts.collectAsStateWithLifecycle()
+    val moderationReports by viewModel.moderationReports.collectAsStateWithLifecycle()
+    val userWarnings by viewModel.userWarnings.collectAsStateWithLifecycle()
+    val redeemCodes by viewModel.redeemCodes.collectAsStateWithLifecycle()
+    val recentRedemptions by viewModel.recentRedemptions.collectAsStateWithLifecycle()
+    val breakdowns by viewModel.selectedUserBreakdowns.collectAsStateWithLifecycle()
+    val openReportsCount by viewModel.openReportsCount.collectAsStateWithLifecycle()
+    val unackedAlertsCount by viewModel.unackedAlertsCount.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
 
     var selectedTab by remember(availableTabs) {
-        mutableStateOf(availableTabs.firstOrNull() ?: AdminConsoleTab.AUDIT)
+        mutableStateOf(availableTabs.firstOrNull() ?: AdminConsoleTab.CATALOG)
     }
     LaunchedEffect(availableTabs) {
         if (selectedTab !in availableTabs && availableTabs.isNotEmpty()) {
@@ -201,6 +198,10 @@ fun AdminConsoleScreen(
     var showCatalogEditor by remember { mutableStateOf(false) }
     var editingStoreItem by remember { mutableStateOf<StoreCosmeticItem?>(null) }
     var editingEvent by remember { mutableStateOf<GlobalEventAnnouncement?>(null) }
+    var reportsFilter by remember { mutableStateOf(AdminReportsFilterState()) }
+    var giftsSubTab by remember { mutableStateOf(GiftsSubTab.GIFTS) }
+    var pendingGiftUid by remember { mutableStateOf("") }
+    var pendingInspectUid by remember { mutableStateOf("") }
 
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -212,25 +213,18 @@ fun AdminConsoleScreen(
     var logoOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
     var bottomPillOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
 
-    val glassTint = presetTheme.glassSurfaceElevated.copy(
-        alpha = if (supportsRealtimeBlur) 0.46f else 0.86f,
-    )
+    val glassTint = presetTheme.glassSurfaceElevated.copy(alpha = if (supportsRealtimeBlur) 0.46f else 0.86f)
     val glassBorderBrush = Brush.verticalGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.24f),
-            presetTheme.glassBorder.copy(alpha = 0.55f),
-        ),
+        colors = listOf(Color.White.copy(alpha = 0.24f), presetTheme.glassBorder.copy(alpha = 0.55f)),
     )
 
     AnimatedContent(
         targetState = showCatalogEditor,
         transitionSpec = {
             if (targetState) {
-                (slideInHorizontally { it / 6 } + fadeIn(tween(220))) togetherWith
-                    fadeOut(tween(160))
+                (slideInHorizontally { it / 6 } + fadeIn(tween(220))) togetherWith fadeOut(tween(160))
             } else {
-                fadeIn(tween(200)) togetherWith
-                    (slideOutHorizontally { it / 6 } + fadeOut(tween(160)))
+                fadeIn(tween(200)) togetherWith (slideOutHorizontally { it / 6 } + fadeOut(tween(160)))
             }
         },
         label = "admin_editor_mode_transition",
@@ -259,36 +253,27 @@ fun AdminConsoleScreen(
                 .fillMaxSize()
                 .onGloballyPositioned { rootOriginInWindow = it.positionInWindow() },
         ) {
-            // Scrollable per-section content fills the screen underneath top & bottom floating pills
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
                         if (backdropLayer != null) {
                             Modifier.drawWithContent {
-                                backdropLayer.record {
-                                    this@drawWithContent.drawContent()
-                                }
+                                backdropLayer.record { this@drawWithContent.drawContent() }
                                 drawLayer(backdropLayer)
                             }
-                        } else {
-                            Modifier
-                        },
+                        } else Modifier,
                     ),
             ) {
                 AnimatedContent(
                     targetState = selectedTab,
-                    transitionSpec = {
-                        fadeIn(tween(180)) togetherWith fadeOut(tween(140))
-                    },
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
                     label = "admin_section_transition",
                 ) { activeTab ->
                     val tabListState = rememberLazyListState()
                     LazyColumn(
                         state = tabListState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("admin_console_list_${activeTab.name.lowercase()}"),
+                        modifier = Modifier.fillMaxSize().testTag("admin_console_list_${activeTab.name.lowercase()}"),
                         contentPadding = PaddingValues(
                             start = 16.dp,
                             end = 16.dp,
@@ -302,20 +287,32 @@ fun AdminConsoleScreen(
                         }
 
                         when (activeTab) {
+                            AdminConsoleTab.REPORTS -> {
+                                adminReportsTabItems(
+                                    reports = moderationReports,
+                                    busy = busy,
+                                    filterState = reportsFilter,
+                                    onFilterChange = { reportsFilter = it },
+                                    onUpdateStatus = viewModel::updateReportStatus,
+                                    onDeleteComment = viewModel::deleteReportedComment,
+                                    onDeleteReport = viewModel::deleteReport,
+                                    onInspectAccount = { uid ->
+                                        pendingInspectUid = uid
+                                        if (AdminConsoleTab.MODERATION in availableTabs) {
+                                            selectedTab = AdminConsoleTab.MODERATION
+                                        }
+                                    },
+                                )
+                            }
+
                             AdminConsoleTab.CATALOG -> {
                                 adminCatalogTabItems(
                                     catalogItems = catalogItems,
                                     deletedStarters = deletedStarters,
                                     ownProfile = ownProfile,
                                     busy = busy,
-                                    onOpenCreate = {
-                                        editingStoreItem = null
-                                        showCatalogEditor = true
-                                    },
-                                    onEditItem = { item ->
-                                        editingStoreItem = item
-                                        showCatalogEditor = true
-                                    },
+                                    onOpenCreate = { editingStoreItem = null; showCatalogEditor = true },
+                                    onEditItem = { item -> editingStoreItem = item; showCatalogEditor = true },
                                     onToggleActive = viewModel::toggleItemActive,
                                     onDeleteAnyItem = viewModel::deleteAnyStoreItem,
                                     onRestoreStarter = viewModel::restoreStarterItem,
@@ -331,9 +328,7 @@ fun AdminConsoleScreen(
                                     editingEvent = editingEvent,
                                     onEditEvent = { editingEvent = it },
                                     onSaveEvent = { evt ->
-                                        viewModel.saveGlobalEvent(evt) {
-                                            editingEvent = null
-                                        }
+                                        viewModel.saveGlobalEvent(evt) { editingEvent = null }
                                     },
                                     onPublishCollection = viewModel::publishEventCollection,
                                     onToggleActive = viewModel::toggleEventActive,
@@ -347,7 +342,17 @@ fun AdminConsoleScreen(
                                     users = communityUsers,
                                     catalogItems = catalogItems,
                                     grantsByUser = allGrants,
+                                    staffRoles = allAdminRoles,
+                                    breakdowns = breakdowns,
+                                    redeemCodes = redeemCodes,
+                                    recentRedemptions = recentRedemptions,
+                                    activeSubTab = giftsSubTab,
+                                    onSubTabChange = { giftsSubTab = it },
+                                    initialTargetUid = pendingGiftUid,
+                                    delegatedGiftCap = economyConfig.delegatedMaxSingleGift,
+                                    isSuperAdmin = adminAccess.isSuperAdmin,
                                     busy = busy,
+                                    onRequestBreakdown = viewModel::loadAccountPointsBreakdown,
                                     onGiftUser = { targetUid, pointsDelta, resetBonusPoints, addItemIds, note ->
                                         viewModel.giftUserCoinsAndItems(
                                             targetUserId = targetUid,
@@ -357,7 +362,18 @@ fun AdminConsoleScreen(
                                             note = note,
                                         )
                                     },
-                                    onGiftAllUsers = viewModel::giftAllCommunityUsers,
+                                    onRevokeGiftedItem = viewModel::revokeGiftedItem,
+                                    onGiftTargets = { delta, itemIds, note, overrideUids ->
+                                        viewModel.giftAllCommunityUsers(
+                                            pointsDelta = delta,
+                                            addItemIds = itemIds,
+                                            note = note,
+                                            targetUidsOverride = overrideUids,
+                                        )
+                                    },
+                                    onSaveCode = viewModel::saveRedeemCode,
+                                    onToggleCodeActive = viewModel::toggleRedeemCodeActive,
+                                    onDeleteCode = viewModel::deleteRedeemCode,
                                 )
                             }
 
@@ -365,7 +381,23 @@ fun AdminConsoleScreen(
                                 adminModerationTabItems(
                                     users = communityUsers,
                                     bansByUser = allBans,
+                                    grantsByUser = allGrants,
+                                    staffRoles = allAdminRoles,
+                                    reports = moderationReports,
+                                    warnings = userWarnings,
+                                    breakdowns = breakdowns,
+                                    initialInspectUid = pendingInspectUid,
                                     busy = busy,
+                                    onRequestBreakdown = viewModel::loadAccountPointsBreakdown,
+                                    onAddWarningOrNote = viewModel::addUserWarningOrNote,
+                                    onToggleWarningActive = viewModel::toggleWarningActive,
+                                    onQuickGiftUser = { uid ->
+                                        pendingGiftUid = uid
+                                        giftsSubTab = GiftsSubTab.GIFTS
+                                        if (AdminConsoleTab.GIFTS in availableTabs) {
+                                            selectedTab = AdminConsoleTab.GIFTS
+                                        }
+                                    },
                                     onSetBanStatus = viewModel::setUserBanStatus,
                                     onForceRenameHandle = viewModel::forceRenameUserHandle,
                                 )
@@ -382,10 +414,13 @@ fun AdminConsoleScreen(
                             AdminConsoleTab.ROLES -> {
                                 adminRolesTabItems(
                                     roles = allAdminRoles,
+                                    templates = roleTemplates,
                                     users = communityUsers,
                                     busy = busy,
                                     onUpsertRole = viewModel::upsertAdminRole,
                                     onRevokeRole = viewModel::revokeAdminRole,
+                                    onSaveTemplate = viewModel::saveRoleTemplate,
+                                    onDeleteTemplate = viewModel::deleteRoleTemplate,
                                 )
                             }
 
@@ -400,7 +435,12 @@ fun AdminConsoleScreen(
                             }
 
                             AdminConsoleTab.AUDIT -> {
-                                adminAuditTabItems(logs = auditLogs)
+                                adminAuditTabItems(
+                                    logs = auditLogs,
+                                    alerts = securityAlerts,
+                                    busy = busy,
+                                    onAcknowledgeAlert = viewModel::acknowledgeSecurityAlert,
+                                )
                             }
                         }
 
@@ -409,267 +449,157 @@ fun AdminConsoleScreen(
                 }
             }
 
-        // Slim top progress indicator overlaid without shifting floating controls
-        if (busy) {
-            LinearProgressIndicator(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .height(2.5.dp),
-                color = KoriPalette.BadgeAmber,
-                trackColor = Color.Transparent,
-            )
-        }
+            if (busy) {
+                LinearProgressIndicator(
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().height(2.5.dp),
+                    color = KoriPalette.BadgeAmber,
+                    trackColor = Color.Transparent,
+                )
+            }
 
-        // Top Floating Blurred Overlay: Circular Back + Compressed KPI Pill + Admin Logo
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Row(
-                modifier = Modifier
-                    .widthIn(max = 680.dp)
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            // Top Floating Blurred Overlay
+            Box(
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                // Left: Semi-transparent blurred circular Exit button
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .onGloballyPositioned { backOriginInWindow = it.positionInWindow() }
-                        .clip(CircleShape),
-                    contentAlignment = Alignment.Center,
+                Row(
+                    modifier = Modifier.widthIn(max = 680.dp).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FrostedBackdropOverlay(
-                        backdropLayer = backdropLayer,
-                        rootOriginInWindow = rootOriginInWindow,
-                        targetOriginInWindow = backOriginInWindow,
-                        tintColor = glassTint,
-                        borderBrush = glassBorderBrush,
-                    )
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("admin_console_back"),
+                    Box(
+                        modifier = Modifier.size(48.dp).onGloballyPositioned { backOriginInWindow = it.positionInWindow() }.clip(CircleShape),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.common_back),
-                            tint = KoriPalette.TextPrimary,
-                            modifier = Modifier.size(20.dp),
+                        FrostedBackdropOverlay(backdropLayer, rootOriginInWindow, backOriginInWindow, glassTint, glassBorderBrush)
+                        IconButton(onClick = onBack, modifier = Modifier.fillMaxSize().testTag("admin_console_back")) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = KoriPalette.TextPrimary, modifier = Modifier.size(20.dp))
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .onGloballyPositioned { kpiOriginInWindow = it.positionInWindow() }
+                            .clip(CircleShape)
+                            .testTag("admin_kpi_pill"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        FrostedBackdropOverlay(backdropLayer, rootOriginInWindow, kpiOriginInWindow, glassTint, glassBorderBrush)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CompactAdminStatItem("Reportes", "$openReportsCount", if (openReportsCount > 0) KoriPalette.ErrorRed else presetTheme.primaryAccent, Modifier.weight(1f))
+                            StatPillDivider()
+                            CompactAdminStatItem("Alertas", "$unackedAlertsCount", if (unackedAlertsCount > 0) KoriPalette.BadgeAmber else KoriPalette.BadgeEmerald, Modifier.weight(1f))
+                            StatPillDivider()
+                            CompactAdminStatItem("Tienda", "${catalogItems.size}", presetTheme.primaryAccent, Modifier.weight(1f))
+                            StatPillDivider()
+                            CompactAdminStatItem("Baneos", "${allBans.values.count { it.isActiveAt() }}", KoriPalette.ErrorRed, Modifier.weight(1f))
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier.size(48.dp).onGloballyPositioned { logoOriginInWindow = it.positionInWindow() }.clip(CircleShape).testTag("admin_console_logo"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        FrostedBackdropOverlay(
+                            backdropLayer = backdropLayer,
+                            rootOriginInWindow = rootOriginInWindow,
+                            targetOriginInWindow = logoOriginInWindow,
+                            tintColor = glassTint,
+                            borderBrush = Brush.verticalGradient(listOf(KoriPalette.BadgeAmber.copy(alpha = 0.72f), KoriPalette.BadgeAmber.copy(alpha = 0.30f))),
+                            extraOverlay = Brush.radialGradient(listOf(KoriPalette.BadgeAmber.copy(alpha = 0.22f), Color.Transparent)),
                         )
+                        Icon(Icons.Rounded.AdminPanelSettings, contentDescription = stringResource(R.string.admin_store_title), tint = KoriPalette.BadgeAmber, modifier = Modifier.size(22.dp))
                     }
                 }
+            }
 
-                // Center: Compressed Floating Blurred KPI Pill
+            // Bottom Floating Blurred Navigation Pill
+            Box(
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 14.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .onGloballyPositioned { kpiOriginInWindow = it.positionInWindow() }
+                        .widthIn(max = 620.dp)
+                        .fillMaxWidth()
+                        .heightIn(min = 58.dp)
+                        .onGloballyPositioned { bottomPillOriginInWindow = it.positionInWindow() }
                         .clip(CircleShape)
-                        .testTag("admin_kpi_pill"),
+                        .testTag("admin_bottom_nav_pill"),
                     contentAlignment = Alignment.Center,
                 ) {
-                    FrostedBackdropOverlay(
-                        backdropLayer = backdropLayer,
-                        rootOriginInWindow = rootOriginInWindow,
-                        targetOriginInWindow = kpiOriginInWindow,
-                        tintColor = glassTint,
-                        borderBrush = glassBorderBrush,
-                    )
+                    FrostedBackdropOverlay(backdropLayer, rootOriginInWindow, bottomPillOriginInWindow, glassTint, glassBorderBrush, shape = CircleShape)
+
+                    val useEqualWeights = availableTabs.size <= 4
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                            .then(if (useEqualWeights) Modifier else Modifier.horizontalScroll(rememberScrollState()))
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CompactAdminStatItem(
-                            label = "Tienda",
-                            value = "${catalogItems.size}",
-                            accent = presetTheme.primaryAccent,
-                            modifier = Modifier.weight(1f),
-                        )
-                        StatPillDivider()
-                        CompactAdminStatItem(
-                            label = "Eventos",
-                            value = "${allEvents.count { it.active }}",
-                            accent = KoriPalette.BadgeEmerald,
-                            modifier = Modifier.weight(1f),
-                        )
-                        StatPillDivider()
-                        CompactAdminStatItem(
-                            label = "Regalos",
-                            value = "${allGrants.values.count { it.bonusPoints > 0 || it.giftedItemIds.isNotEmpty() }}",
-                            accent = KoriPalette.BadgeAmber,
-                            modifier = Modifier.weight(1f),
-                        )
-                        StatPillDivider()
-                        CompactAdminStatItem(
-                            label = "Baneos",
-                            value = "${allBans.values.count { it.isActiveAt() }}",
-                            accent = KoriPalette.ErrorRed,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
+                        availableTabs.forEach { tab ->
+                            val active = selectedTab == tab
+                            val tabBg by animateColorAsState(
+                                targetValue = if (active) KoriPalette.BadgeAmber.copy(alpha = 0.94f) else Color.Transparent,
+                                animationSpec = tween(durationMillis = 190),
+                                label = "admin_tab_bg",
+                            )
+                            val contentColor by animateColorAsState(
+                                targetValue = if (active) presetTheme.onPrimaryAccent else KoriPalette.TextPrimary.copy(alpha = 0.78f),
+                                animationSpec = tween(durationMillis = 190),
+                                label = "admin_tab_fg",
+                            )
+                            val badgeCount = when (tab) {
+                                AdminConsoleTab.REPORTS -> openReportsCount
+                                AdminConsoleTab.AUDIT -> unackedAlertsCount
+                                else -> 0
+                            }
 
-                // Right: Admin Logo emblem (replaces text header)
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .onGloballyPositioned { logoOriginInWindow = it.positionInWindow() }
-                        .clip(CircleShape)
-                        .testTag("admin_console_logo"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    FrostedBackdropOverlay(
-                        backdropLayer = backdropLayer,
-                        rootOriginInWindow = rootOriginInWindow,
-                        targetOriginInWindow = logoOriginInWindow,
-                        tintColor = glassTint,
-                        borderBrush = Brush.verticalGradient(
-                            colors = listOf(
-                                KoriPalette.BadgeAmber.copy(alpha = 0.72f),
-                                KoriPalette.BadgeAmber.copy(alpha = 0.30f),
-                            ),
-                        ),
-                        extraOverlay = Brush.radialGradient(
-                            colors = listOf(
-                                KoriPalette.BadgeAmber.copy(alpha = 0.22f),
-                                Color.Transparent,
-                            ),
-                        ),
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.AdminPanelSettings,
-                        contentDescription = stringResource(R.string.admin_store_title),
-                        tint = KoriPalette.BadgeAmber,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-            }
-        }
-
-        // Bottom Floating Blurred Navigation Pill
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                modifier = Modifier
-                    .widthIn(max = 580.dp)
-                    .fillMaxWidth()
-                    .heightIn(min = 58.dp)
-                    .onGloballyPositioned { bottomPillOriginInWindow = it.positionInWindow() }
-                    .clip(CircleShape)
-                    .testTag("admin_bottom_nav_pill"),
-                contentAlignment = Alignment.Center,
-            ) {
-                FrostedBackdropOverlay(
-                    backdropLayer = backdropLayer,
-                    rootOriginInWindow = rootOriginInWindow,
-                    targetOriginInWindow = bottomPillOriginInWindow,
-                    tintColor = glassTint,
-                    borderBrush = glassBorderBrush,
-                    shape = CircleShape,
-                )
-
-                val useEqualWeights = availableTabs.size <= 4
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (useEqualWeights) {
-                                Modifier
-                            } else {
-                                Modifier.horizontalScroll(rememberScrollState())
-                            },
-                        )
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    availableTabs.forEach { tab ->
-                        val active = selectedTab == tab
-                        val tabBg by animateColorAsState(
-                            targetValue = if (active) {
-                                KoriPalette.BadgeAmber.copy(alpha = 0.94f)
-                            } else {
-                                Color.Transparent
-                            },
-                            animationSpec = tween(durationMillis = 190),
-                            label = "admin_tab_bg",
-                        )
-                        val contentColor by animateColorAsState(
-                            targetValue = if (active) {
-                                presetTheme.onPrimaryAccent
-                            } else {
-                                KoriPalette.TextPrimary.copy(alpha = 0.78f)
-                            },
-                            animationSpec = tween(durationMillis = 190),
-                            label = "admin_tab_fg",
-                        )
-
-                        Box(
-                            modifier = Modifier
-                                .then(
-                                    if (useEqualWeights) {
-                                        Modifier.weight(1f)
-                                    } else {
-                                        Modifier.widthIn(min = 68.dp)
-                                    },
-                                )
-                                .heightIn(min = 50.dp)
-                                .clip(CircleShape)
-                                .background(tabBg)
-                                .then(
-                                    if (active) {
-                                        Modifier.border(
-                                            width = 1.dp,
-                                            color = Color.White.copy(alpha = 0.25f),
-                                            shape = CircleShape,
-                                        )
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .clickable { selectedTab = tab }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .testTag("admin_tab_${tab.name.lowercase()}"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            Box(
+                                modifier = Modifier
+                                    .then(if (useEqualWeights) Modifier.weight(1f) else Modifier.widthIn(min = 70.dp))
+                                    .heightIn(min = 50.dp)
+                                    .clip(CircleShape)
+                                    .background(tabBg)
+                                    .then(
+                                        if (active) Modifier.border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape) else Modifier,
+                                    )
+                                    .clickable { selectedTab = tab }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .testTag("admin_tab_${tab.name.lowercase()}"),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = tab.label,
-                                    tint = contentColor,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                                Text(
-                                    text = tab.label,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    color = contentColor,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Box {
+                                        Icon(tab.icon, contentDescription = tab.label, tint = contentColor, modifier = Modifier.size(17.dp))
+                                        if (badgeCount > 0 && !active) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(KoriPalette.ErrorRed),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = if (badgeCount > 0) "${tab.label} ($badgeCount)" else tab.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        color = contentColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
@@ -677,57 +607,36 @@ fun AdminConsoleScreen(
             }
         }
     }
-    }
 }
 
 @Composable
 private fun AdminSectionIdentityHeader(tab: AdminConsoleTab) {
     val presetTheme = LocalArcticTheme.current
     val subtitle = when (tab) {
+        AdminConsoleTab.REPORTS -> "Bandeja unificada de comentarios, perfiles, enlaces y soporte."
         AdminConsoleTab.CATALOG -> "Publica, importa y calibra artículos de perfil y comentarios."
-        AdminConsoleTab.EVENTS -> "Anuncios globales fijados y lanzamientos activos."
-        AdminConsoleTab.GIFTS -> "Entrega de puntos y cosméticos a usuarios o comunidad."
-        AdminConsoleTab.MODERATION -> "Suspensiones temporales, permanentes y limpieza de alias."
-        AdminConsoleTab.ECONOMY -> "Reglas globales de recompensas y límites diarios."
-        AdminConsoleTab.ROLES -> "Delegación granular de permisos administrativos."
+        AdminConsoleTab.EVENTS -> "Anuncios programados, audiencias, prioridad y botón CTA."
+        AdminConsoleTab.GIFTS -> "Saldos reales, envíos segmentados, paquetes y códigos de canje."
+        AdminConsoleTab.MODERATION -> "Expedientes completos, advertencias, notas internas y suspensiones."
+        AdminConsoleTab.ECONOMY -> "Reglas globales, multiplicador, límites y simulador."
+        AdminConsoleTab.ROLES -> "Plantillas reutilizables, delegación granular y matriz de acceso."
         AdminConsoleTab.CUSTOMIZE -> "Emblemas, animaciones, estilos de nombre, marcos y sellos exclusivos."
-        AdminConsoleTab.AUDIT -> "Registro cronológico de acciones administrativas."
+        AdminConsoleTab.AUDIT -> "Alertas de seguridad y registro cronológico filtrable."
     }
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 2.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(presetTheme.primaryAccent.copy(alpha = 0.16f)),
+            modifier = Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(presetTheme.primaryAccent.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = tab.icon,
-                contentDescription = null,
-                tint = presetTheme.primaryAccent,
-                modifier = Modifier.size(18.dp),
-            )
+            Icon(tab.icon, contentDescription = null, tint = presetTheme.primaryAccent, modifier = Modifier.size(18.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = tab.label,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = KoriPalette.TextPrimary,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = KoriPalette.TextSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Text(tab.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = KoriPalette.TextPrimary)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = KoriPalette.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -739,42 +648,13 @@ private fun CompactAdminStatItem(
     accent: Color,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = modifier.padding(horizontal = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelLarge.copy(
-                fontSize = 13.sp,
-                lineHeight = 14.sp,
-            ),
-            fontWeight = FontWeight.ExtraBold,
-            color = accent,
-            maxLines = 1,
-            softWrap = false,
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 9.5.sp,
-                lineHeight = 11.sp,
-            ),
-            color = KoriPalette.TextSecondary,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
+    Column(modifier = modifier.padding(horizontal = 2.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Text(value, style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, lineHeight = 14.sp), fontWeight = FontWeight.ExtraBold, color = accent, maxLines = 1, softWrap = false)
+        Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 11.sp), color = KoriPalette.TextSecondary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
 private fun StatPillDivider() {
-    Box(
-        modifier = Modifier
-            .width(1.dp)
-            .height(20.dp)
-            .background(Color.White.copy(alpha = 0.12f)),
-    )
+    Box(modifier = Modifier.width(1.dp).height(20.dp).background(Color.White.copy(alpha = 0.12f)))
 }

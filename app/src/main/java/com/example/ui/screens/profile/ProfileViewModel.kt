@@ -9,6 +9,7 @@ import com.example.data.local.SavedAnimeEntity
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.local.WatchHistoryEntity
 import com.example.data.remote.firebase.AdminControlRepository
+import com.example.data.remote.firebase.AdminExtendedRepository
 import com.example.data.remote.firebase.CommunityLoadState
 import com.example.data.remote.firebase.CommunityProfileRepository
 import com.example.data.remote.firebase.HandleAlreadyTakenException
@@ -17,6 +18,7 @@ import com.example.domain.model.AdminAccessState
 import com.example.domain.model.BannerAudioConfig
 import com.example.domain.model.BannerAudioSourceType
 import com.example.domain.model.BannerGradientConfig
+import com.example.domain.model.CodeRedemption
 import com.example.domain.model.CosmeticPlacementConfig
 import com.example.domain.model.EconomyConfig
 import com.example.domain.model.GenreStatEntry
@@ -73,6 +75,7 @@ class ProfileViewModel(
     private val preferences: UserPreferencesRepository,
     private val communityRepo: CommunityProfileRepository,
     private val adminRepo: AdminControlRepository,
+    private val adminExtRepo: AdminExtendedRepository,
     private val notificationHub: AppNotificationHub,
     val currentUserId: String,
 ) : ViewModel() {
@@ -149,13 +152,21 @@ class ProfileViewModel(
                 .map { (it as? CommunityLoadState.Success)?.data }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    val ownRedemptions: StateFlow<List<CodeRedemption>> =
+        if (isGuest) {
+            flowOf(emptyList())
+        } else {
+            adminExtRepo.observeOwnRedemptions(currentUserId)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val activeGlobalEvents: StateFlow<List<GlobalEventAnnouncement>> =
         adminRepo.observeGlobalEvents(limitCount = 30L)
             .map { state ->
                 val list = (state as? CommunityLoadState.Success)?.data.orEmpty()
-                list.filter { it.active }
+                list.filter { it.isVisibleToUser(isSignedIn = !isGuest) }
                     .sortedWith(
-                        compareByDescending<GlobalEventAnnouncement> { it.pinned }
+                        compareByDescending<GlobalEventAnnouncement> { it.priority }
+                            .thenByDescending { it.pinned }
                             .thenByDescending { it.updatedAtMs },
                     )
             }
@@ -322,12 +333,14 @@ class ProfileViewModel(
         economyConfig,
         walletState,
         ownAdminGrant,
-    ) { claims, eco, wallet, grant ->
+        ownRedemptions,
+    ) { claims, eco, wallet, grant, redemptions ->
         PointsEconomySummary.fromClaimsAndEconomy(
             claims = claims,
             economy = eco,
             bonusPoints = grant?.bonusPoints ?: 0,
             spentPoints = wallet.spentPoints,
+            redeemedBonusPoints = redemptions.sumOf { it.bonusPoints },
         )
     }
         .flowOn(AppDispatchers.compute)
@@ -630,6 +643,7 @@ class ProfileViewModel(
                         claimsState = pointClaimsState.value,
                         economyConfig = economyConfig.value,
                         adminGrant = ownAdminGrant.value,
+                        redeemedBonusPoints = ownRedemptions.value.sumOf { it.bonusPoints },
                     )
                     if (txRes.isFailure) {
                         postNotice(
@@ -649,6 +663,66 @@ class ProfileViewModel(
                     preferences.saveLocalStoreWalletFor("guest", nextWallet)
                 }
                 equipStoreItemInternal(item, customBannerMessage = "\"${item.title}\" desbloqueado y equipado.")
+            } finally {
+                _isStoreBusy.value = false
+            }
+        }
+    }
+
+    fun redeemCode(
+        rawCode: String,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (_isStoreBusy.value) return
+        if (isGuest) {
+            postNotice(
+                "Conecta Google para canjear códigos en tu cuenta.",
+                NotificationSeverity.WARNING,
+                dedupKey = "redeem_guest",
+            )
+            return
+        }
+        val cleanCode = rawCode.trim()
+        if (cleanCode.length < 4) {
+            postNotice(
+                "Ingresa un código válido (mínimo 4 caracteres).",
+                NotificationSeverity.WARNING,
+                dedupKey = "redeem_invalid",
+            )
+            return
+        }
+        _isStoreBusy.value = true
+        viewModelScope.launch {
+            try {
+                val res = adminExtRepo.redeemCodeTransaction(
+                    rawCode = cleanCode,
+                    userHandle = ownProfile.value.formattedHandle,
+                )
+                res.fold(
+                    onSuccess = { redemption ->
+                        val rewardText = buildString {
+                            if (redemption.bonusPoints > 0) append("+${redemption.bonusPoints} pts")
+                            if (redemption.bonusPoints > 0 && redemption.itemIds.isNotEmpty()) append(" y ")
+                            if (redemption.itemIds.isNotEmpty()) {
+                                append("${redemption.itemIds.size} cosmético(s)")
+                            }
+                            if (isEmpty()) append("recompensa aplicada")
+                        }
+                        postNotice(
+                            "Código ${redemption.code} canjeado: $rewardText.",
+                            NotificationSeverity.SUCCESS,
+                            dedupKey = "redeem_ok",
+                        )
+                        onSuccess()
+                    },
+                    onFailure = { err ->
+                        postNotice(
+                            err.localizedMessage ?: "No se pudo canjear el código.",
+                            NotificationSeverity.ERROR,
+                            dedupKey = "redeem_err",
+                        )
+                    },
+                )
             } finally {
                 _isStoreBusy.value = false
             }
@@ -1065,6 +1139,7 @@ class ProfileViewModel(
             preferences: UserPreferencesRepository,
             communityRepo: CommunityProfileRepository,
             adminRepo: AdminControlRepository,
+            adminExtRepo: AdminExtendedRepository,
             notificationHub: AppNotificationHub,
             currentUserId: String,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
@@ -1075,6 +1150,7 @@ class ProfileViewModel(
                     preferences = preferences,
                     communityRepo = communityRepo,
                     adminRepo = adminRepo,
+                    adminExtRepo = adminExtRepo,
                     notificationHub = notificationHub,
                     currentUserId = currentUserId,
                 ) as T

@@ -43,7 +43,6 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircleOutline
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Verified
@@ -179,47 +178,6 @@ fun ProfileHeroShowcaseCard(
                     .fillMaxWidth()
                     .height(bannerHeight),
             ) {
-                // Top status pill positioned cleanly below top overlay bar
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(
-                            top = topInsetPadding + 12.dp,
-                            start = 16.dp,
-                            end = 16.dp,
-                        ),
-                    shape = CircleShape,
-                    color = presetTheme.glassSurfaceElevated.copy(alpha = 0.80f),
-                    border = BorderStroke(1.dp, presetTheme.glassBorder),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Public,
-                            contentDescription = null,
-                            tint = when {
-                                isOwnProfile && isGuest -> KoriPalette.BadgeAmber
-                                profile.showPublicLibrary -> KoriPalette.BadgeEmerald
-                                else -> KoriPalette.TextSecondary
-                            },
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = when {
-                                isOwnProfile && isGuest -> "Perfil Local"
-                                profile.showPublicLibrary -> "Perfil público"
-                                else -> "Lista privada"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = KoriPalette.TextPrimary,
-                        )
-                    }
-                }
-
                 if (profile.hasBannerAudioOrVideo && onToggleAudioMute != null) {
                     Surface(
                         modifier = Modifier
@@ -570,6 +528,14 @@ fun ProfileHeroShowcaseCard(
                 }
             }
         }
+
+        // 4. Non-interactive foreground depth pass (drips, splatters, frost, embers,
+        //    smoke) drawn strictly over buttons and badges so they physically stain UI.
+        ProfileBannerForegroundOverlay(
+            config = profile.bannerGradient,
+            transitionYFraction = transitionYFraction,
+            modifier = Modifier.matchParentSize(),
+        )
     }
 }
 

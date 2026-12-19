@@ -327,11 +327,16 @@ data class WatchStats(
     val categoryBreakdown: Map<String, Int> = emptyMap(),
 )
 
-enum class StatsTimeRange(val label: String, val daysBack: Int?) {
-    TODAY("Hoy", 1),
-    SEVEN_DAYS("7D", 7),
-    THIRTY_DAYS("30D", 30),
-    ALL("Todo", null),
+enum class StatsTimeRange(
+    val label: String,
+    val daysBack: Int?,
+    val fullLabel: String,
+    val comparisonLabel: String?,
+) {
+    TODAY("Hoy", 1, "Hoy", "vs ayer"),
+    SEVEN_DAYS("7D", 7, "Últimos 7 días", "vs 7d ant."),
+    THIRTY_DAYS("30D", 30, "Últimos 30 días", "vs 30d ant."),
+    ALL("Todo", null, "Total histórico", null),
 }
 
 enum class TelemetryCategory(val label: String, val shortLabel: String) {
@@ -377,6 +382,9 @@ data class DailyActivityBar(
     val moviesMs: Long,
     val seriesMs: Long,
     val ovasMs: Long,
+    val rangeHint: String = "",
+    val sessionsCount: Int = 0,
+    val isHighlighted: Boolean = false,
 ) {
     val totalMs: Long get() = moviesMs + seriesMs + ovasMs
 }
@@ -384,6 +392,8 @@ data class DailyActivityBar(
 data class TimeSlotMetric(
     val slot: DayPeriodSlot,
     val watchedMs: Long,
+    val percentage: Int = 0,
+    val sessionsCount: Int = 0,
 )
 
 data class TopTitleMetric(
@@ -394,4 +404,7 @@ data class TopTitleMetric(
     val categoryId: Int,
     val watchedMs: Long,
     val lastEpisodeNumber: Int,
+    val completedEpisodes: Int = 0,
+    val sessionsCount: Int = 0,
+    val sharePercent: Int = 0,
 )

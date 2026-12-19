@@ -1,5 +1,10 @@
 package com.example.ui.screens.profile
 
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,29 +41,38 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import kotlin.math.sqrt
 import com.example.R
 import com.example.core.network.UrlSecurity
 import com.example.data.remote.firebase.CommunityLoadState
 import com.example.domain.model.PublicLibraryItem
+import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.WatchStatus
 import com.example.ui.components.ProfileBannerAudioPlayer
 import com.example.ui.components.ProfileGenreTasteSection
@@ -76,6 +90,8 @@ fun PublicProfileScreen(
     viewModel: ProfileViewModel,
     onBack: () -> Unit,
     onOpenAnime: (String) -> Unit,
+    isOwnProfile: Boolean = false,
+    onReportProfile: ((PublicUserProfile) -> Unit)? = null,
 ) {
     val presetTheme = LocalArcticTheme.current
     val profileFlow = remember(userId) { viewModel.observePublicUser(userId) }
@@ -311,51 +327,109 @@ fun PublicProfileScreen(
             }
         }
 
-        // Floating Translucent Top Back Bar
+        // Floating Subtle Translucent Back Button Only
         Surface(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             shape = CircleShape,
-            color = presetTheme.glassSurfaceElevated.copy(alpha = 0.72f),
-            border = BorderStroke(1.dp, presetTheme.glassBorder),
+            color = Color.Black.copy(alpha = 0.28f),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
         ) {
-            Row(
-                modifier = Modifier.padding(end = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.testTag("public_profile_back_button"),
             ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.testTag("public_profile_back_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = stringResource(R.string.common_back),
-                        tint = presetTheme.primaryAccent,
-                    )
-                }
-                val headerProfile = (profileState as? CommunityLoadState.Success)?.data
-                Column {
-                    Text(
-                        text = headerProfile?.username ?: stringResource(R.string.public_profile_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = KoriPalette.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (headerProfile != null && headerProfile.formattedHandle.isNotBlank()) {
-                        Text(
-                            text = headerProfile.formattedHandle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = presetTheme.primaryAccent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = stringResource(R.string.common_back),
+                    tint = Color.White.copy(alpha = 0.92f),
+                )
+            }
+        }
+
+        // Open report dialog by shaking the device (no top-right button blocking the banner)
+        val reportableProfile = (profileState as? CommunityLoadState.Success)?.data
+        if (!isOwnProfile && reportableProfile != null && onReportProfile != null) {
+            ShakeToReportEffect(
+                onShake = { onReportProfile(reportableProfile) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShakeToReportEffect(
+    onShake: () -> Unit,
+    shakeThresholdG: Float = 2.35f,
+    cooldownMs: Long = 1800L,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val haptics = LocalHapticFeedback.current
+    val currentOnShake by rememberUpdatedState(onShake)
+
+    DisposableEffect(context, lifecycleOwner) {
+        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (sensorManager == null || accelerometer == null) {
+            return@DisposableEffect onDispose {}
+        }
+
+        var lastShakeAtMs = 0L
+        var isRegistered = false
+
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                if (event.sensor.type != Sensor.TYPE_ACCELEROMETER || event.values.size < 3) return
+                val gx = event.values[0] / SensorManager.GRAVITY_EARTH
+                val gy = event.values[1] / SensorManager.GRAVITY_EARTH
+                val gz = event.values[2] / SensorManager.GRAVITY_EARTH
+                val gForce = sqrt(gx * gx + gy * gy + gz * gz)
+                if (gForce > shakeThresholdG) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastShakeAtMs > cooldownMs) {
+                        lastShakeAtMs = now
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        currentOnShake()
                     }
                 }
             }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        }
+
+        fun register() {
+            if (!isRegistered) {
+                sensorManager.registerListener(listener, accelerometer, SensorManager.SENSOR_DELAY_UI)
+                isRegistered = true
+            }
+        }
+
+        fun unregister() {
+            if (isRegistered) {
+                sensorManager.unregisterListener(listener)
+                isRegistered = false
+            }
+        }
+
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> register()
+                Lifecycle.Event.ON_PAUSE -> unregister()
+                else -> Unit
+            }
+        }
+
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            register()
+        }
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            unregister()
         }
     }
 }

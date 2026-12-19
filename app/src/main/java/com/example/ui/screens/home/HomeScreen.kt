@@ -110,6 +110,8 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
     profilePreview: PublicUserProfile? = null,
     activeGlobalEvents: List<GlobalEventAnnouncement> = emptyList(),
+    isSignedIn: Boolean = true,
+    onEventCtaClick: ((GlobalEventAnnouncement) -> Unit)? = null,
     onOpenProfile: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -219,6 +221,8 @@ fun HomeScreen(
                                 GlobalEventsBannerStrip(
                                     events = activeGlobalEvents,
                                     maxItems = 2,
+                                    isSignedIn = isSignedIn,
+                                    onEventCtaClick = onEventCtaClick,
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 )
                             }

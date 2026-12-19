@@ -20,9 +20,35 @@ data class GlobalEventAnnouncement(
     val bonusPointsHint: Int = 0,
     val active: Boolean = true,
     val pinned: Boolean = false,
+    val startsAtMs: Long = 0L,
+    val endsAtMs: Long = 0L,
+    val priority: Int = 0,
+    val targetAudience: EventTargetAudience = EventTargetAudience.ALL,
+    val ctaType: EventCtaType = EventCtaType.NONE,
+    val ctaTarget: String = "",
     val createdBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
     val updatedAtMs: Long = 0L,
-)
+) {
+    fun operationalStatusAt(nowMs: Long = System.currentTimeMillis()): EventOperationalStatus = when {
+        !active -> EventOperationalStatus.PAUSED
+        endsAtMs > 0L && nowMs >= endsAtMs -> EventOperationalStatus.EXPIRED
+        startsAtMs > 0L && nowMs < startsAtMs -> EventOperationalStatus.SCHEDULED
+        else -> EventOperationalStatus.ACTIVE_NOW
+    }
+
+    fun isVisibleToUser(
+        nowMs: Long = System.currentTimeMillis(),
+        isSignedIn: Boolean,
+        isNewUser: Boolean = false,
+    ): Boolean {
+        if (operationalStatusAt(nowMs) != EventOperationalStatus.ACTIVE_NOW) return false
+        return when (targetAudience) {
+            EventTargetAudience.ALL -> true
+            EventTargetAudience.SIGNED_IN -> isSignedIn
+            EventTargetAudience.NEW_USERS -> isNewUser || !isSignedIn
+        }
+    }
+}
 
 data class UserAdminGrant(
     val userId: String = "",
@@ -62,7 +88,11 @@ data class AdminRoleRecord(
     val canManageEconomy: Boolean = false,
     val canGrantRewards: Boolean = false,
     val canModerateUsers: Boolean = false,
+    val canManageReports: Boolean = false,
     val canCustomizeIdentity: Boolean = false,
+    val canViewAuditLogs: Boolean = false,
+    val templateId: String = "",
+    val templateName: String = "",
     val active: Boolean = true,
     val grantedBy: String = "",
     val updatedAtMs: Long = 0L,
@@ -74,8 +104,22 @@ data class AdminRoleRecord(
                 canManageEconomy ||
                 canGrantRewards ||
                 canModerateUsers ||
-                canCustomizeIdentity
+                canManageReports ||
+                canCustomizeIdentity ||
+                canViewAuditLogs
             )
+
+    val activeCapabilitiesCount: Int
+        get() = listOf(
+            canManageCatalog,
+            canManageEvents,
+            canManageEconomy,
+            canGrantRewards,
+            canModerateUsers,
+            canManageReports,
+            canCustomizeIdentity,
+            canViewAuditLogs,
+        ).count { it }
 }
 
 data class AdminAccessState(
@@ -98,8 +142,17 @@ data class AdminAccessState(
     val canModerateUsers: Boolean
         get() = isSuperAdmin || (delegatedRole?.active == true && delegatedRole.canModerateUsers)
 
+    val canManageReports: Boolean
+        get() = isSuperAdmin || (delegatedRole?.active == true && (delegatedRole.canManageReports || delegatedRole.canModerateUsers))
+
     val canCustomizeIdentity: Boolean
         get() = isSuperAdmin || (delegatedRole?.active == true && delegatedRole.canCustomizeIdentity)
+
+    val canViewAuditLogs: Boolean
+        get() = isSuperAdmin || (delegatedRole?.active == true && delegatedRole.canViewAuditLogs)
+
+    val canReadUserBalances: Boolean
+        get() = isSuperAdmin || canGrantRewards || canModerateUsers
 
     val canManageRoles: Boolean get() = isSuperAdmin
 
@@ -109,7 +162,9 @@ data class AdminAccessState(
     val roleLabel: String
         get() = when {
             isSuperAdmin -> "Super Admin"
-            delegatedRole?.hasAnyCapability == true -> delegatedRole.displayLabel.ifBlank { "Admin Delegado" }
+            delegatedRole?.hasAnyCapability == true -> delegatedRole.displayLabel.ifBlank {
+                delegatedRole.templateName.ifBlank { "Admin Delegado" }
+            }
             else -> "Sin permisos"
         }
 }

@@ -564,6 +564,7 @@ class AnimeRepository(
                 )
             }.getOrNull()
             if (syncToCloud) {
+                val resolvedCategoryId = dao.getSavedEntry(slug)?.categoryId ?: categoryId
                 val cal = Calendar.getInstance().apply { timeInMillis = startedAtMs }
                 val dayKey = cal.get(Calendar.YEAR) * 10000 +
                     (cal.get(Calendar.MONTH) + 1) * 100 +
@@ -575,7 +576,7 @@ class AnimeRepository(
                         slug = slug,
                         animeTitle = animeTitle,
                         posterUrl = posterUrl,
-                        categoryId = categoryId,
+                        categoryId = resolvedCategoryId,
                         episodeNumber = episodeNumber,
                         startedAtMs = startedAtMs,
                         endedAtMs = endedAtMs,

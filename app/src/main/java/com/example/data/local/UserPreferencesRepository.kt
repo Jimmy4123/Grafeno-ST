@@ -626,6 +626,7 @@ class UserPreferencesRepository(private val context: Context) {
     private fun encodeBannerGradientJson(g: com.example.domain.model.BannerGradientConfig): org.json.JSONObject =
         org.json.JSONObject().apply {
             val c = g.clamped()
+            put("enabled", c.enabled)
             put("style", c.style.name)
             put("topColorHex", c.topColorHex)
             put("midColorHex", c.midColorHex)
@@ -635,20 +636,23 @@ class UserPreferencesRepository(private val context: Context) {
             put("intensity", c.intensity.toDouble())
             put("patternScale", c.patternScale.toDouble())
             put("animated", c.animated)
+            put("foregroundOverlay", c.foregroundOverlay)
         }
 
     private fun decodeBannerGradientJson(obj: org.json.JSONObject?): com.example.domain.model.BannerGradientConfig {
         if (obj == null) return com.example.domain.model.BannerGradientConfig()
         return com.example.domain.model.BannerGradientConfig(
+            enabled = obj.optBoolean("enabled", false),
             style = com.example.domain.model.BannerGradientStyle.fromName(obj.optString("style")),
             topColorHex = obj.optString("topColorHex", "#060E1F"),
             midColorHex = obj.optString("midColorHex", "#0A1A36"),
             bottomColorHex = obj.optString("bottomColorHex", "#060B16"),
             accentColorHex = obj.optString("accentColorHex", "#38BDF8"),
-            coverage = obj.optDouble("coverage", 0.72).toFloat(),
-            intensity = obj.optDouble("intensity", 0.92).toFloat(),
-            patternScale = obj.optDouble("patternScale", 1.0).toFloat(),
+            coverage = obj.optDouble("coverage", 0.56).toFloat(),
+            intensity = obj.optDouble("intensity", 0.68).toFloat(),
+            patternScale = obj.optDouble("patternScale", 0.92).toFloat(),
             animated = obj.optBoolean("animated", true),
+            foregroundOverlay = obj.optBoolean("foregroundOverlay", false),
         ).clamped()
     }
 

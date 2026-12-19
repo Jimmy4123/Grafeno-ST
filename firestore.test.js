@@ -1863,7 +1863,7 @@ test("episode_comments: public read, auth/anti-injection/rate-limit/ban enforcem
       canGrantRewards: false,
       canModerateUsers: true,
       active: true,
-      grantedBy: "superadmin",
+      grantedBy: "saoblood77@gmail.com",
       updatedAtMs: Date.now(),
       createdAt: pastDate(5000),
       updatedAt: pastDate(5000),
@@ -2477,3 +2477,280 @@ test("AdminIdentity: regular users cannot forge adminIdentity; Super Admin and c
     })
   );
 });
+
+test("Hardened admin rules: reports, templates, warnings, redeem codes, alerts, caps, and wallet reads", async () => {
+  const ADMIN_EMAIL = "saoblood77@gmail.com";
+  const adminDb = testEnv
+    .authenticatedContext("super_admin_id", { email: ADMIN_EMAIL, email_verified: true })
+    .firestore();
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true })
+    .firestore();
+  const bobDb = testEnv
+    .authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true })
+    .firestore();
+  const repUid = "reports_admin_uid";
+  const repDb = testEnv
+    .authenticatedContext(repUid, { email: "reports@example.com", email_verified: true })
+    .firestore();
+  const rewUid = "rewards_admin_uid";
+  const rewDb = testEnv
+    .authenticatedContext(rewUid, { email: "rewards@example.com", email_verified: true })
+    .firestore();
+  const audUid = "audit_admin_uid";
+  const audDb = testEnv
+    .authenticatedContext(audUid, { email: "audit@example.com", email_verified: true })
+    .firestore();
+  const now = pastDate(100);
+  const nowMs = Date.now() - 100;
+
+  // Seed delegated roles and economy cap
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("app_config").doc("economy").set({
+      docId: "economy",
+      welcomeBonus: 120,
+      pointsPerEpisode: 20,
+      pointsPerCompletedTitle: 60,
+      pointsPerSavedTitle: 10,
+      dailyEarnedCap: 400,
+      delegatedMaxSingleGift: 500,
+      globalMultiplier: 1.5,
+      multiplierActive: true,
+      pointsPerComment: 5,
+      dailyCommentRewardCap: 50,
+      streak3DayBonus: 40,
+      streak7DayBonus: 120,
+      minWatchMinutesForReward: 5,
+      handleChangeCost: 200,
+      updatedBy: ADMIN_EMAIL,
+      updatedAtMs: nowMs,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const baseRole = {
+      canManageCatalog: false,
+      canManageEvents: false,
+      canManageEconomy: false,
+      canGrantRewards: false,
+      canModerateUsers: false,
+      canManageReports: false,
+      canCustomizeIdentity: false,
+      canViewAuditLogs: false,
+      active: true,
+      grantedBy: ADMIN_EMAIL,
+      updatedAtMs: nowMs,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.collection("admin_roles").doc(repUid).set({
+      ...baseRole, userId: repUid, email: "reports@example.com", displayLabel: "Reportes", canManageReports: true,
+    });
+    await db.collection("admin_roles").doc(rewUid).set({
+      ...baseRole, userId: rewUid, email: "rewards@example.com", displayLabel: "Recompensas", canGrantRewards: true,
+    });
+    await db.collection("admin_roles").doc(audUid).set({
+      ...baseRole, userId: audUid, email: "audit@example.com", displayLabel: "Auditoria", canViewAuditLogs: true,
+    });
+    await db.collection("users").doc(ALICE_UID).collection("store_wallet").doc("state").set({
+      userId: ALICE_UID, ownedItemIds: ["item_a"], spentPoints: 100, updatedAtMs: nowMs, createdAt: now, updatedAt: now,
+    });
+    await db.collection("users").doc(ALICE_UID).collection("point_claims").doc("state").set({
+      userId: ALICE_UID,
+      claimedEpisodeKeys: ["ep_1"],
+      claimedCompletedSlugs: [],
+      claimedSavedSlugs: [],
+      dailyDateKey: "2026-12-18",
+      dailyEarnedPoints: 20,
+      lifetimeEarnedPoints: 120,
+      updatedAtMs: nowMs,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  // 1. Authorized admin can read wallet & point_claims; Bob cannot
+  await assertSucceeds(rewDb.collection("users").doc(ALICE_UID).collection("store_wallet").doc("state").get());
+  await assertSucceeds(rewDb.collection("users").doc(ALICE_UID).collection("point_claims").doc("state").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("store_wallet").doc("state").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("point_claims").doc("state").get());
+
+  // 2. Delegated rewards admin cannot self-gift or exceed delegatedMaxSingleGift (500)
+  await assertFails(
+    rewDb.collection("admin_grants").doc(rewUid).set({
+      userId: rewUid, bonusPoints: 100, giftedItemIds: [], lastGiftNote: "self",
+      updatedBy: "rewards@example.com", updatedAtMs: nowMs, createdAt: now, updatedAt: now,
+    })
+  );
+  await assertFails(
+    rewDb.collection("admin_grants").doc(ALICE_UID).set({
+      userId: ALICE_UID, bonusPoints: 800, giftedItemIds: [], lastGiftNote: "too big",
+      updatedBy: "rewards@example.com", updatedAtMs: nowMs, createdAt: now, updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    rewDb.collection("admin_grants").doc(ALICE_UID).set({
+      userId: ALICE_UID, bonusPoints: 300, giftedItemIds: [], lastGiftNote: "ok",
+      updatedBy: "rewards@example.com", updatedAtMs: nowMs, createdAt: now, updatedAt: now,
+    })
+  );
+  // Spoofed updatedBy fails
+  await assertFails(
+    rewDb.collection("admin_grants").doc(BOB_UID).set({
+      userId: BOB_UID, bonusPoints: 100, giftedItemIds: [], lastGiftNote: "spoof",
+      updatedBy: ADMIN_EMAIL, updatedAtMs: nowMs, createdAt: now, updatedAt: now,
+    })
+  );
+
+  // 3. Audit log read gated by canViewAuditLogs; actorEmail spoofing and future timestamps denied
+  await assertSucceeds(
+    rewDb.collection("admin_audit_logs").doc("log_valid_01").set({
+      logId: "log_valid_01", actorUid: rewUid, actorEmail: "rewards@example.com",
+      action: "GRANT_COINS", targetId: ALICE_UID, summary: "+300 puntos",
+      createdAtMs: nowMs, createdAt: now, updatedAt: now,
+    })
+  );
+  await assertFails(rewDb.collection("admin_audit_logs").doc("log_valid_01").get());
+  await assertSucceeds(audDb.collection("admin_audit_logs").doc("log_valid_01").get());
+  await assertFails(
+    rewDb.collection("admin_audit_logs").doc("log_future_01").set({
+      logId: "log_future_01", actorUid: rewUid, actorEmail: "rewards@example.com",
+      action: "GRANT_COINS", targetId: ALICE_UID, summary: "future",
+      createdAtMs: Date.now() + 86400000, createdAt: now, updatedAt: now,
+    })
+  );
+
+  // 4. Unified moderation_reports
+  await assertSucceeds(
+    aliceDb.collection("moderation_reports").doc("rep_ep_01").set({
+      reportId: "rep_ep_01", reportType: "EPISODE", targetId: "naruto_ep_1",
+      targetLabel: "Naruto Ep 1", episodeKey: "naruto_ep_1", serverName: "Servidor A",
+      reporterId: ALICE_UID, reporterHandle: "alice_test", reason: "BROKEN_LINK",
+      details: "El video no carga.", priority: "NORMAL", status: "OPEN",
+      createdAtMs: nowMs, createdAt: now, updatedAt: now,
+    })
+  );
+  await assertFails(bobDb.collection("moderation_reports").doc("rep_ep_01").get());
+  await assertSucceeds(repDb.collection("moderation_reports").doc("rep_ep_01").get());
+  await assertSucceeds(
+    repDb.collection("moderation_reports").doc("rep_ep_01").update({
+      status: "RESOLVED", priority: "HIGH", resolutionNote: "Reemplazado",
+      resolvedBy: "reports@example.com", resolvedAtMs: nowMs, updatedAt: now,
+    })
+  );
+
+  // 5. Role templates (Super Admin only)
+  await assertFails(
+    repDb.collection("admin_role_templates").doc("tpl_mod").set({
+      templateId: "tpl_mod", name: "Mod Base", description: "Moderacion", accentColorHex: "#7C8BFF",
+      canManageCatalog: false, canManageEvents: false, canManageEconomy: false,
+      canGrantRewards: false, canModerateUsers: true, canManageReports: true,
+      canCustomizeIdentity: false, canViewAuditLogs: false,
+      updatedBy: "reports@example.com", updatedAtMs: nowMs, createdAt: now, updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("admin_role_templates").doc("tpl_mod").set({
+      templateId: "tpl_mod", name: "Mod Base", description: "Moderacion", accentColorHex: "#7C8BFF",
+      canManageCatalog: false, canManageEvents: false, canManageEconomy: false,
+      canGrantRewards: false, canModerateUsers: true, canManageReports: true,
+      canCustomizeIdentity: false, canViewAuditLogs: false,
+      updatedBy: ADMIN_EMAIL, updatedAtMs: nowMs, createdAt: now, updatedAt: now,
+    })
+  );
+
+  // 6. User warnings & internal notes (delegate cannot read internal notes or warn staff)
+  await assertSucceeds(
+    adminDb.collection("user_warnings").doc("warn_01").set({
+      warningId: "warn_01", targetUserId: ALICE_UID, kind: "WARNING", severity: "NORMAL",
+      message: "Evita spoilers sin etiqueta.", createdBy: ADMIN_EMAIL, active: true,
+      createdAtMs: nowMs, createdAt: now, updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("user_warnings").doc("note_01").set({
+      warningId: "note_01", targetUserId: ALICE_UID, kind: "INTERNAL_NOTE", severity: "LOW",
+      message: "Revisado por reporte.", createdBy: ADMIN_EMAIL, active: true,
+      createdAtMs: nowMs, createdAt: now, updatedAt: now,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("user_warnings").doc("warn_01").get());
+  await assertFails(aliceDb.collection("user_warnings").doc("note_01").get());
+
+  // 7. Redeem codes atomic single-use transaction & double-use denial
+  await assertSucceeds(
+    rewDb.collection("redeem_codes").doc("KORI2026").set({
+      code: "KORI2026", label: "Codigo Lanzamiento", bonusPoints: 150, itemIds: ["item_gift_1"],
+      maxUses: 5, usedCount: 0, expiresAtMs: 0, active: true,
+      createdBy: "rewards@example.com", updatedAtMs: nowMs, createdAt: now, updatedAt: now,
+    })
+  );
+  const redeemBatch = aliceDb.batch();
+  redeemBatch.set(aliceDb.collection("code_redemptions").doc(`KORI2026_${ALICE_UID}`), {
+    redemptionId: `KORI2026_${ALICE_UID}`, code: "KORI2026", userId: ALICE_UID, userHandle: "alice",
+    bonusPoints: 150, itemIds: ["item_gift_1"], redeemedAtMs: nowMs, createdAt: now, updatedAt: now,
+  });
+  redeemBatch.update(aliceDb.collection("redeem_codes").doc("KORI2026"), {
+    usedCount: 1, updatedAt: now,
+  });
+  await assertSucceeds(redeemBatch.commit());
+  // Double redemption fails
+  const dupBatch = aliceDb.batch();
+  dupBatch.set(aliceDb.collection("code_redemptions").doc(`KORI2026_${ALICE_UID}`), {
+    redemptionId: `KORI2026_${ALICE_UID}`, code: "KORI2026", userId: ALICE_UID,
+    bonusPoints: 150, itemIds: ["item_gift_1"], redeemedAtMs: nowMs, createdAt: now, updatedAt: now,
+  });
+  dupBatch.update(aliceDb.collection("redeem_codes").doc("KORI2026"), {
+    usedCount: 2, updatedAt: now,
+  });
+  await assertFails(dupBatch.commit());
+  // Fake bonus points fail
+  const fakeBatch = bobDb.batch();
+  fakeBatch.set(bobDb.collection("code_redemptions").doc(`KORI2026_${BOB_UID}`), {
+    redemptionId: `KORI2026_${BOB_UID}`, code: "KORI2026", userId: BOB_UID,
+    bonusPoints: 99999, itemIds: ["item_gift_1"], redeemedAtMs: nowMs, createdAt: now, updatedAt: now,
+  });
+  fakeBatch.update(bobDb.collection("redeem_codes").doc("KORI2026"), {
+    usedCount: 2, updatedAt: now,
+  });
+  await assertFails(fakeBatch.commit());
+
+  // 8. Reserved handle and reserved staff badge on public_profiles
+  await assertFails(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).set({
+      userId: ALICE_UID, username: "Alice", handle: "admin", handleLower: "admin",
+      bio: "", avatarType: "PRESET", avatarValue: "neon", bannerType: "PRESET", bannerValue: "aurora",
+      frameScale: 1.0, showPublicLibrary: true, visibleStatuses: [], badges: [],
+      activeFrame: validFrameConfig(), activeEffect: validEffectConfig(),
+      savedCount: 0, watchingCount: 0, completedCount: 0, watchedEpisodesCount: 0,
+      updatedAtMs: nowMs, createdAt: now, updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).set({
+      userId: ALICE_UID, username: "Alice", handle: "alice_clean_1", handleLower: "alice_clean_1",
+      bio: "", avatarType: "PRESET", avatarValue: "neon", bannerType: "PRESET", bannerValue: "aurora",
+      frameScale: 1.0, showPublicLibrary: true, visibleStatuses: [], badges: ["Staff"],
+      activeFrame: validFrameConfig(), activeEffect: validEffectConfig(),
+      savedCount: 0, watchingCount: 0, completedCount: 0, watchedEpisodesCount: 0,
+      updatedAtMs: nowMs, createdAt: now, updatedAt: now,
+    })
+  );
+
+  // 9. Security alerts gated by canViewAuditLogs
+  await assertSucceeds(
+    rewDb.collection("admin_security_alerts").doc("alert_01").set({
+      alertId: "alert_01", category: "GIFT_SPIKE", severity: "WARNING",
+      title: "Regalo elevado", summary: "Se otorgaron puntos altos.", actorUid: rewUid,
+      targetId: ALICE_UID, acknowledged: false, createdAtMs: nowMs, createdAt: now, updatedAt: now,
+    })
+  );
+  await assertFails(rewDb.collection("admin_security_alerts").doc("alert_01").get());
+  await assertSucceeds(audDb.collection("admin_security_alerts").doc("alert_01").get());
+  await assertSucceeds(
+    audDb.collection("admin_security_alerts").doc("alert_01").update({
+      acknowledged: true, acknowledgedBy: "audit@example.com", acknowledgedAtMs: nowMs, updatedAt: now,
+    })
+  );
+});
+

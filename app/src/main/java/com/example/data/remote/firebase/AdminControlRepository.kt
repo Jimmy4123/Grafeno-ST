@@ -8,10 +8,12 @@ import com.example.domain.model.AdminAuditLogEntry
 import com.example.domain.model.AdminIdentityCatalog
 import com.example.domain.model.AdminIdentityStyle
 import com.example.domain.model.AdminRoleRecord
+import com.example.domain.model.AlertSeverity
 import com.example.domain.model.BanDurationOption
 import com.example.domain.model.EconomyConfig
 import com.example.domain.model.GlobalEventAnnouncement
 import com.example.domain.model.HandleValidator
+import com.example.domain.model.SecurityAlertCategory
 import com.example.domain.model.StoreCatalogConfig
 import com.example.domain.model.StoreCosmeticItem
 import com.example.domain.model.UserAdminGrant
@@ -22,6 +24,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import java.util.UUID
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
@@ -74,7 +77,8 @@ internal suspend fun writeAdminAuditLog(
 ) {
     val user = auth.currentUser ?: return
     val now = System.currentTimeMillis()
-    val docId = sanitizeFirestoreDocId("log_${now}_${action.lowercase()}")
+    val suffix = UUID.randomUUID().toString().replace("-", "").take(8)
+    val docId = sanitizeFirestoreDocId("log_${now}_${action.lowercase()}_$suffix")
     val entry = AdminAuditLogDoc(
         logId = docId,
         actorUid = user.uid,
@@ -86,6 +90,35 @@ internal suspend fun writeAdminAuditLog(
     )
     runCatching {
         db.collection("admin_audit_logs").document(docId).set(entry.toCreateMap(docId)).await()
+    }
+}
+
+internal suspend fun writeSecurityAlert(
+    db: FirebaseFirestore,
+    auth: FirebaseAuth,
+    category: SecurityAlertCategory,
+    severity: AlertSeverity,
+    title: String,
+    summary: String,
+    targetId: String = "",
+) {
+    val user = auth.currentUser ?: return
+    val now = System.currentTimeMillis()
+    val suffix = UUID.randomUUID().toString().replace("-", "").take(8)
+    val docId = sanitizeFirestoreDocId("alt_${now}_$suffix")
+    val doc = AdminSecurityAlertDoc(
+        alertId = docId,
+        category = category.name,
+        severity = severity.name,
+        title = title.take(80),
+        summary = summary.take(280),
+        actorUid = user.uid,
+        targetId = targetId.take(128),
+        acknowledged = false,
+        createdAtMs = now,
+    )
+    runCatching {
+        db.collection("admin_security_alerts").document(docId).set(doc.toCreateMap()).await()
     }
 }
 
@@ -603,49 +636,82 @@ class AdminControlRepository(
             return Result.failure(IllegalArgumentException("Selecciona un usuario válido con cuenta sincronizada."))
         }
         val docRef = db.collection("admin_grants").document(uid)
+        val econRef = db.collection("app_config").document(EconomyConfig.DOC_ID)
         return try {
             val access = requireCapability("Sin permisos para gestionar recompensas o puntos.") {
                 it.canGrantRewards
             }
-            val adminEmail = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
-            val snap = docRef.get().await()
-            val current = if (snap.exists()) {
-                snap.toObject(UserAdminGrantDoc::class.java)?.toDomain() ?: UserAdminGrant(userId = uid)
-            } else {
-                UserAdminGrant(userId = uid)
+            if (!access.isSuperAdmin && uid == auth.currentUser?.uid) {
+                return Result.failure(SecurityException("No puedes enviarte regalos ni puntos a tu propia cuenta."))
             }
-            val nextPoints = if (resetBonusPoints) {
-                pointsDelta.coerceIn(0, 10_000_000)
-            } else {
-                (current.bonusPoints + pointsDelta).coerceIn(0, 10_000_000)
-            }
-            val nextItems = ((current.giftedItemIds + addItemIds) - removeItemIds)
-                .filter { it.isNotBlank() }
-                .distinct()
-                .take(300)
-            val doc = UserAdminGrantDoc(
-                userId = uid,
-                bonusPoints = nextPoints.toLong(),
-                giftedItemIds = nextItems,
-                lastGiftNote = note.trim().take(160).ifBlank { current.lastGiftNote },
-                updatedBy = adminEmail,
-                updatedAtMs = System.currentTimeMillis(),
-            )
-            if (snap.exists()) {
-                docRef.update(doc.toUpdateMap(adminEmail)).await()
-            } else {
-                docRef.set(doc.toCreateMap(uid, adminEmail)).await()
-            }
+            val adminEmail = access.actorEmail.ifBlank { auth.currentUser?.uid.orEmpty() }
+            val resultDomain = db.runTransaction { tx ->
+                val econSnap = tx.get(econRef)
+                val maxDelegatedGift = if (econSnap.exists()) {
+                    econSnap.getLong("delegatedMaxSingleGift")?.toInt()
+                        ?: EconomyConfig.DEFAULT_DELEGATED_MAX_GIFT
+                } else {
+                    EconomyConfig.DEFAULT_DELEGATED_MAX_GIFT
+                }
+                val snap = tx.get(docRef)
+                val current = if (snap.exists()) {
+                    snap.toObject(UserAdminGrantDoc::class.java)?.toDomain() ?: UserAdminGrant(userId = uid)
+                } else {
+                    UserAdminGrant(userId = uid)
+                }
+                val nextPoints = if (resetBonusPoints) {
+                    pointsDelta.coerceIn(0, 10_000_000)
+                } else {
+                    (current.bonusPoints + pointsDelta).coerceIn(0, 10_000_000)
+                }
+                val effectiveIncrease = nextPoints - current.bonusPoints
+                if (!access.isSuperAdmin && effectiveIncrease > maxDelegatedGift) {
+                    throw SecurityException(
+                        "El límite máximo por entrega delegada es de $maxDelegatedGift puntos.",
+                    )
+                }
+                val nextItems = ((current.giftedItemIds + addItemIds) - removeItemIds)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .take(300)
+                val doc = UserAdminGrantDoc(
+                    userId = uid,
+                    bonusPoints = nextPoints.toLong(),
+                    giftedItemIds = nextItems,
+                    lastGiftNote = note.trim().take(160).ifBlank { current.lastGiftNote },
+                    updatedBy = adminEmail,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+                if (snap.exists()) {
+                    tx.update(docRef, doc.toUpdateMap(adminEmail))
+                } else {
+                    tx.set(docRef, doc.toCreateMap(uid, adminEmail))
+                }
+                doc.toDomain()
+            }.await()
             writeAdminAuditLog(
                 db = db,
                 auth = auth,
-                action = "GIFT_USER",
+                action = if (removeItemIds.isNotEmpty() && addItemIds.isEmpty() && pointsDelta == 0) "REVOKE_GIFT" else "GIFT_USER",
                 targetId = uid,
-                summary = "Bonus=$nextPoints pts (delta=$pointsDelta), +${addItemIds.size}/-${removeItemIds.size} ítems.",
+                summary = "Bonus=${resultDomain.bonusPoints} pts (delta=$pointsDelta), +${addItemIds.size}/-${removeItemIds.size} ítems.",
             )
-            Result.success(doc.toDomain())
+            if (pointsDelta >= 1000) {
+                writeSecurityAlert(
+                    db = db,
+                    auth = auth,
+                    category = SecurityAlertCategory.GIFT_SPIKE,
+                    severity = AlertSeverity.WARNING,
+                    title = "Entrega elevada de puntos",
+                    summary = "Se entregaron $pointsDelta pts a $uid por $adminEmail.",
+                    targetId = uid,
+                )
+            }
+            Result.success(resultDomain)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: SecurityException) {
+            Result.failure(e)
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docRef.path)
             Result.failure(e)
@@ -656,32 +722,47 @@ class AdminControlRepository(
         pointsDelta: Int,
         addItemIds: Set<String>,
         note: String,
+        targetUidsOverride: Set<String>? = null,
+        maxBatchSize: Int = MAX_MASS_GIFT_BATCH,
     ): Result<Int> {
         return try {
-            requireCapability("Sin permisos para enviar recompensas globales.") { it.canGrantRewards }
-            val allUids = mutableSetOf<String>()
-            var lastDoc: DocumentSnapshot? = null
-            while (true) {
-                var query = db.collection("public_profiles")
-                    .orderBy("updatedAtMs", Query.Direction.DESCENDING)
-                    .limit(100L)
-                if (lastDoc != null) {
-                    query = query.startAfter(lastDoc)
+            val access = requireCapability("Sin permisos para enviar recompensas globales.") { it.canGrantRewards }
+            val safeLimit = maxBatchSize.coerceIn(1, MAX_MASS_GIFT_BATCH)
+            val allUids = linkedSetOf<String>()
+            if (targetUidsOverride != null) {
+                targetUidsOverride.forEach { raw ->
+                    val uid = raw.trim()
+                    if (uid.isNotEmpty() && uid != "guest" && (access.isSuperAdmin || uid != auth.currentUser?.uid)) {
+                        allUids.add(uid)
+                    }
                 }
-                val snap = query.get().await()
-                if (snap.isEmpty) break
-                snap.documents.forEach { doc ->
-                    val uid = doc.id.trim()
-                    if (uid.isNotEmpty() && uid != "guest") allUids.add(uid)
+            } else {
+                var lastDoc: DocumentSnapshot? = null
+                while (allUids.size < safeLimit) {
+                    var query = db.collection("public_profiles")
+                        .orderBy("updatedAtMs", Query.Direction.DESCENDING)
+                        .limit(100L)
+                    if (lastDoc != null) {
+                        query = query.startAfter(lastDoc)
+                    }
+                    val snap = query.get().await()
+                    if (snap.isEmpty) break
+                    snap.documents.forEach { doc ->
+                        val uid = doc.id.trim()
+                        if (uid.isNotEmpty() && uid != "guest" && (access.isSuperAdmin || uid != auth.currentUser?.uid)) {
+                            if (allUids.size < safeLimit) allUids.add(uid)
+                        }
+                    }
+                    if (snap.size() < 100) break
+                    lastDoc = snap.documents.lastOrNull()
                 }
-                if (snap.size() < 100) break
-                lastDoc = snap.documents.lastOrNull()
             }
             if (allUids.isEmpty()) {
-                return Result.failure(IllegalArgumentException("No hay cuentas públicas registradas."))
+                return Result.failure(IllegalArgumentException("No hay cuentas válidas para recibir el envío."))
             }
+            val bounded = allUids.take(safeLimit)
             var succeeded = 0
-            allUids.forEach { uid ->
+            bounded.forEach { uid ->
                 val res = grantUserCoinsAndItems(
                     targetUserId = uid,
                     pointsDelta = pointsDelta,
@@ -693,10 +774,21 @@ class AdminControlRepository(
             writeAdminAuditLog(
                 db = db,
                 auth = auth,
-                action = "GIFT_ALL",
-                targetId = "all_users",
-                summary = "Recompensa enviada a $succeeded cuentas (delta=$pointsDelta pts, +${addItemIds.size} ítems).",
+                action = "GIFT_BATCH",
+                targetId = if (targetUidsOverride != null) "segmented_users" else "community_batch",
+                summary = "Recompensa enviada a $succeeded/${bounded.size} cuentas (delta=$pointsDelta pts, +${addItemIds.size} ítems).",
             )
+            if (succeeded >= 5 || pointsDelta * succeeded >= 2500) {
+                writeSecurityAlert(
+                    db = db,
+                    auth = auth,
+                    category = SecurityAlertCategory.GIFT_SPIKE,
+                    severity = AlertSeverity.WARNING,
+                    title = "Envío masivo de recompensas",
+                    summary = "$succeeded cuentas recibieron +$pointsDelta pts y ${addItemIds.size} ítems.",
+                    targetId = "community_batch",
+                )
+            }
             Result.success(succeeded)
         } catch (e: CancellationException) {
             throw e
@@ -723,7 +815,16 @@ class AdminControlRepository(
         val profileRef = db.collection("public_profiles").document(uid)
         val newHandleRef = db.collection("usernames").document(normalizedNew)
         return try {
-            requireCapability("Sin permisos para renombrar usuarios.") { it.canModerateUsers }
+            val access = requireCapability("Sin permisos para renombrar usuarios.") { it.canModerateUsers }
+            if (!access.isSuperAdmin && uid == auth.currentUser?.uid) {
+                return Result.failure(SecurityException("No puedes forzar el cambio de tu propio alias desde moderación."))
+            }
+            if (!access.isSuperAdmin) {
+                val targetRoleSnap = runCatching { db.collection("admin_roles").document(uid).get().await() }.getOrNull()
+                if (targetRoleSnap?.exists() == true && targetRoleSnap.getBoolean("active") == true) {
+                    return Result.failure(SecurityException("Solo el Super Admin puede modificar el alias de otra cuenta de staff."))
+                }
+            }
             db.runTransaction { tx ->
                 val profileSnap = tx.get(profileRef)
                 val targetHandleSnap = tx.get(newHandleRef)
@@ -954,5 +1055,9 @@ class AdminControlRepository(
             handleFirestoreError(target, op, path)
         }
         return target
+    }
+
+    companion object {
+        const val MAX_MASS_GIFT_BATCH = 200
     }
 }

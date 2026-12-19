@@ -27,6 +27,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.ConfirmationNumber
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
@@ -104,6 +106,8 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     contentBottomPadding: Dp,
     onBack: (() -> Unit)? = null,
+    onOpenRedeemCode: (() -> Unit)? = null,
+    onOpenSupportReport: (() -> Unit)? = null,
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
@@ -491,6 +495,28 @@ fun SettingsScreen(
                         tag = "settings_cache",
                         onClick = { activeSheet = SettingsSheetType.CACHE },
                     )
+                    if (onOpenRedeemCode != null) {
+                        SettingsRowDivider()
+                        SettingsMenuRow(
+                            icon = Icons.Rounded.ConfirmationNumber,
+                            badgeTint = KoriPalette.BadgeAmber,
+                            title = "Canjear código",
+                            subtitle = "Activa códigos promocionales de puntos o cosméticos",
+                            tag = "settings_redeem_code",
+                            onClick = onOpenRedeemCode,
+                        )
+                    }
+                    if (onOpenSupportReport != null) {
+                        SettingsRowDivider()
+                        SettingsMenuRow(
+                            icon = Icons.Rounded.Flag,
+                            badgeTint = KoriPalette.ErrorRed,
+                            title = "Soporte y reportes",
+                            subtitle = "Informa fallos de la app o problemas de tu cuenta",
+                            tag = "settings_support_report",
+                            onClick = onOpenSupportReport,
+                        )
+                    }
                 }
             }
         }

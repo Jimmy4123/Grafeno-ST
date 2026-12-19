@@ -12,11 +12,13 @@ import com.example.data.local.KoriDatabase
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.player.ServerPrewarmEngine
 import com.example.data.remote.firebase.AdminControlRepository
+import com.example.data.remote.firebase.AdminExtendedRepository
 import com.example.data.remote.firebase.CommunityLoadState
 import com.example.data.remote.firebase.CommunityProfileRepository
 import com.example.data.remote.firebase.EpisodeCommentsRepository
 import com.example.data.remote.firebase.FirestoreSyncCoordinator
 import com.example.data.remote.firebase.FirestoreSyncRepository
+import com.example.data.remote.firebase.ModerationReportsRepository
 import com.example.data.repository.AnimeRepository
 import com.example.data.scraper.AnimeAv1RemoteDataSource
 import com.example.ui.components.AppNotificationHub
@@ -59,6 +61,8 @@ class AppContainer(application: Application) {
     val communityProfileRepository = CommunityProfileRepository(firestoreDb)
     val episodeCommentsRepository = EpisodeCommentsRepository(firestoreDb)
     val adminControlRepository = AdminControlRepository(firestoreDb)
+    val adminExtendedRepository = AdminExtendedRepository(firestoreDb)
+    val moderationReportsRepository = ModerationReportsRepository(firestoreDb)
     val firestoreSyncCoordinator = FirestoreSyncCoordinator(
         firestoreRepo = firestoreSyncRepository,
         dao = database.koriDao(),

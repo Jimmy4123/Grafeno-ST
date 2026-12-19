@@ -105,6 +105,7 @@ import com.example.ui.components.MediaImportStudioDialog
 import com.example.ui.components.ModularFramedAvatar
 import com.example.ui.components.ProfileBannerAudioPlayer
 import com.example.ui.components.ProfileBannerBackdrop
+import com.example.ui.components.ProfileBannerForegroundOverlay
 import com.example.ui.components.ProfileBannerGradientOverlay
 import com.example.ui.components.parseHexColorOrFallback
 import com.example.ui.screens.profile.ColorSwatchPickerRow
@@ -595,6 +596,11 @@ fun AdminCosmeticEditorScreen(
                                         )
                                     }
                                 }
+                                ProfileBannerForegroundOverlay(
+                                    config = previewProfile.bannerGradient,
+                                    transitionYFraction = 0.65f,
+                                    modifier = Modifier.matchParentSize(),
+                                )
                             }
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

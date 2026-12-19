@@ -169,9 +169,14 @@ data class GenreStatEntry(
 enum class BannerGradientStyle(val label: String) {
     SOFT_FADE("Fundido suave"),
     BLOOD_DRIPS("Gotas de sangre"),
+    INK_SPLASH("Tinta líquida"),
+    MOLTEN_MAGMA("Magma fundido"),
+    FROST_SHARDS("Escarcha ártica"),
+    GOLDEN_ICHOR("Oro líquido"),
+    ACID_SLIME("Ácido reactivo"),
+    SHADOW_SMOKE("Niebla sombría"),
     CYBERPUNK_GRID("Cyberpunk"),
     AURORA_WAVE("Onda aurora"),
-    INK_SPLASH("Tinta líquida"),
     RADIAL_HALO("Halo radial");
 
     companion object {
@@ -181,24 +186,26 @@ enum class BannerGradientStyle(val label: String) {
 }
 
 data class BannerGradientConfig(
+    val enabled: Boolean = false,
     val style: BannerGradientStyle = BannerGradientStyle.SOFT_FADE,
     val topColorHex: String = "#060E1F",
     val midColorHex: String = "#0A1A36",
     val bottomColorHex: String = "#060B16",
     val accentColorHex: String = "#38BDF8",
-    val coverage: Float = 0.72f,
-    val intensity: Float = 0.92f,
-    val patternScale: Float = 1.0f,
+    val coverage: Float = 0.56f,
+    val intensity: Float = 0.68f,
+    val patternScale: Float = 0.92f,
     val animated: Boolean = true,
+    val foregroundOverlay: Boolean = false,
 ) {
     fun clamped(): BannerGradientConfig = copy(
         topColorHex = normalizeHexColor(topColorHex, "#060E1F"),
         midColorHex = normalizeHexColor(midColorHex, "#0A1A36"),
         bottomColorHex = normalizeHexColor(bottomColorHex, "#060B16"),
         accentColorHex = normalizeHexColor(accentColorHex, "#38BDF8"),
-        coverage = coverage.coerceIn(0.25f, 1.0f),
-        intensity = intensity.coerceIn(0.15f, 1.0f),
-        patternScale = patternScale.coerceIn(0.5f, 2.0f),
+        coverage = coverage.coerceIn(0.20f, 1.0f),
+        intensity = intensity.coerceIn(0.10f, 1.0f),
+        patternScale = patternScale.coerceIn(0.5f, 1.6f),
     )
 }
 
@@ -313,6 +320,14 @@ object HandleValidator {
         "staff", "system", "sistema", "grafeno", "grafenost", "guest",
         "invitado", "explorador", "official", "oficial", "root", "null", "undefined",
     )
+
+    val RESERVED_STAFF_BADGES: Set<String> = setOf(
+        "admin", "superadmin", "staff", "moderador", "mod",
+        "oficial", "official", "soporte", "support", "root", "sistema", "system",
+    )
+
+    fun isReservedStaffBadge(badge: String): Boolean =
+        badge.trim().lowercase() in RESERVED_STAFF_BADGES
 
     fun normalize(raw: String): String {
         val cleaned = raw.trim()
@@ -500,12 +515,43 @@ data class EconomyConfig(
     val pointsPerCompletedTitle: Int = PointsEconomySummary.POINTS_PER_COMPLETED_TITLE,
     val pointsPerSavedTitle: Int = PointsEconomySummary.POINTS_PER_SAVED_TITLE,
     val dailyEarnedCap: Int = DEFAULT_DAILY_CAP,
+    val pointsPerComment: Int = 5,
+    val dailyCommentRewardCap: Int = 25,
+    val streak3DayBonus: Int = 35,
+    val streak7DayBonus: Int = 100,
+    val globalMultiplier: Float = 1.0f,
+    val multiplierActive: Boolean = false,
+    val minWatchMinutesForReward: Int = 5,
+    val handleChangeCost: Int = 200,
+    val delegatedMaxSingleGift: Int = DEFAULT_DELEGATED_MAX_GIFT,
     val updatedBy: String = "",
     val updatedAtMs: Long = 0L,
 ) {
+    val effectiveMultiplier: Float
+        get() = if (multiplierActive) globalMultiplier.coerceIn(1.0f, 3.0f) else 1.0f
+
+    val effectiveEpisodeReward: Int
+        get() = (pointsPerEpisode * effectiveMultiplier).toInt().coerceAtLeast(0)
+
+    fun simulateDaysToAfford(targetCost: Int, episodesPerDay: Int = 3): Int {
+        if (targetCost <= welcomeBonus) return 0
+        val dailyEstimate = (episodesPerDay.coerceAtLeast(1) * effectiveEpisodeReward)
+            .coerceAtMost(dailyEarnedCap.coerceAtLeast(effectiveEpisodeReward))
+        if (dailyEstimate <= 0) return 999
+        val remaining = targetCost - welcomeBonus
+        return ((remaining + dailyEstimate - 1) / dailyEstimate).coerceAtLeast(1)
+    }
+
+    fun simulateEpisodesToAfford(targetCost: Int): Int {
+        if (targetCost <= welcomeBonus) return 0
+        val perEp = effectiveEpisodeReward.coerceAtLeast(1)
+        return ((targetCost - welcomeBonus + perEp - 1) / perEp).coerceAtLeast(1)
+    }
+
     companion object {
         const val DOC_ID = "economy"
         const val DEFAULT_DAILY_CAP = 180
+        const val DEFAULT_DELEGATED_MAX_GIFT = 1000
     }
 }
 
@@ -541,13 +587,14 @@ data class PointsEconomySummary(
     val dailyEarnedPoints: Int = 0,
     val dailyEarnedCap: Int = EconomyConfig.DEFAULT_DAILY_CAP,
     val bonusPoints: Int = 0,
+    val redeemedBonusPoints: Int = 0,
     val spentPoints: Int = 0,
 ) {
     val totalEarned: Int
         get() = welcomeBonus + maxOf(
             lifetimeActivityEarned,
             earnedFromEpisodes + earnedFromCompleted + earnedFromSaved,
-        ) + bonusPoints
+        ) + bonusPoints + redeemedBonusPoints
 
     val availablePoints: Int get() = (totalEarned - spentPoints).coerceAtLeast(0)
     val dailyRemainingPoints: Int get() = (dailyEarnedCap - dailyEarnedPoints).coerceAtLeast(0)
@@ -564,6 +611,7 @@ data class PointsEconomySummary(
             bonusPoints: Int = 0,
             spentPoints: Int = 0,
             todayDateKey: String = "",
+            redeemedBonusPoints: Int = 0,
         ): PointsEconomySummary {
             val epPts = claims.claimedEpisodeKeys.size * economy.pointsPerEpisode.coerceAtLeast(0)
             val compPts = claims.claimedCompletedSlugs.size * economy.pointsPerCompletedTitle.coerceAtLeast(0)
@@ -587,6 +635,7 @@ data class PointsEconomySummary(
                 dailyEarnedPoints = effectiveDaily,
                 dailyEarnedCap = economy.dailyEarnedCap.coerceAtLeast(0),
                 bonusPoints = bonusPoints.coerceAtLeast(0),
+                redeemedBonusPoints = redeemedBonusPoints.coerceAtLeast(0),
                 spentPoints = spentPoints.coerceAtLeast(0),
             )
         }
@@ -744,33 +793,131 @@ object StarterCosmeticsCatalog {
 
     val bannerGradientPresets: List<BannerGradientPreset> = listOf(
         BannerGradientPreset(
+            id = "blood_crimson",
+            label = "Gotas Carmesí",
+            config = BannerGradientConfig(
+                style = BannerGradientStyle.BLOOD_DRIPS,
+                topColorHex = "#170206",
+                midColorHex = "#5A0A14",
+                bottomColorHex = "#0B0205",
+                accentColorHex = "#C81E2E",
+                coverage = 0.56f,
+                intensity = 0.70f,
+                patternScale = 0.94f,
+                animated = true,
+                foregroundOverlay = false,
+            ),
+        ),
+        BannerGradientPreset(
             id = "arctic_clean",
             label = "Ártico",
             config = BannerGradientConfig(
                 style = BannerGradientStyle.SOFT_FADE,
                 topColorHex = "#060E1F",
-                midColorHex = "#0A1A36",
-                bottomColorHex = "#060B16",
+                midColorHex = "#0D254A",
+                bottomColorHex = "#050A14",
                 accentColorHex = "#38BDF8",
-                coverage = 0.72f,
-                intensity = 0.92f,
-                patternScale = 1.0f,
+                coverage = 0.54f,
+                intensity = 0.66f,
+                patternScale = 0.92f,
                 animated = true,
+                foregroundOverlay = false,
             ),
         ),
         BannerGradientPreset(
-            id = "blood_crimson",
-            label = "Gotas Carmesí",
+            id = "molten_obsidian",
+            label = "Magma Obsidiana",
             config = BannerGradientConfig(
-                style = BannerGradientStyle.BLOOD_DRIPS,
-                topColorHex = "#1A0308",
-                midColorHex = "#7F1D1D",
-                bottomColorHex = "#140409",
-                accentColorHex = "#EF4444",
-                coverage = 0.76f,
-                intensity = 0.95f,
-                patternScale = 1.15f,
+                style = BannerGradientStyle.MOLTEN_MAGMA,
+                topColorHex = "#140602",
+                midColorHex = "#7C1D08",
+                bottomColorHex = "#0D0402",
+                accentColorHex = "#EA580C",
+                coverage = 0.56f,
+                intensity = 0.68f,
+                patternScale = 0.92f,
                 animated = true,
+                foregroundOverlay = false,
+            ),
+        ),
+        BannerGradientPreset(
+            id = "royal_frost",
+            label = "Escarcha Real",
+            config = BannerGradientConfig(
+                style = BannerGradientStyle.FROST_SHARDS,
+                topColorHex = "#07182B",
+                midColorHex = "#134B7A",
+                bottomColorHex = "#040D1A",
+                accentColorHex = "#7DD3FC",
+                coverage = 0.54f,
+                intensity = 0.66f,
+                patternScale = 0.92f,
+                animated = true,
+                foregroundOverlay = false,
+            ),
+        ),
+        BannerGradientPreset(
+            id = "molten_gold",
+            label = "Oro Fundido",
+            config = BannerGradientConfig(
+                style = BannerGradientStyle.GOLDEN_ICHOR,
+                topColorHex = "#140D02",
+                midColorHex = "#6B4206",
+                bottomColorHex = "#0C0802",
+                accentColorHex = "#EAB308",
+                coverage = 0.54f,
+                intensity = 0.68f,
+                patternScale = 0.92f,
+                animated = true,
+                foregroundOverlay = false,
+            ),
+        ),
+        BannerGradientPreset(
+            id = "reactive_acid",
+            label = "Ácido Neón",
+            config = BannerGradientConfig(
+                style = BannerGradientStyle.ACID_SLIME,
+                topColorHex = "#041406",
+                midColorHex = "#14532D",
+                bottomColorHex = "#040B06",
+                accentColorHex = "#65A30D",
+                coverage = 0.54f,
+                intensity = 0.66f,
+                patternScale = 0.94f,
+                animated = true,
+                foregroundOverlay = false,
+            ),
+        ),
+        BannerGradientPreset(
+            id = "abyssal_smoke",
+            label = "Niebla Sombría",
+            config = BannerGradientConfig(
+                style = BannerGradientStyle.SHADOW_SMOKE,
+                topColorHex = "#0B0B14",
+                midColorHex = "#27273F",
+                bottomColorHex = "#05050A",
+                accentColorHex = "#A78BFA",
+                coverage = 0.56f,
+                intensity = 0.68f,
+                patternScale = 0.95f,
+                animated = true,
+                foregroundOverlay = false,
+            ),
+        ),
+        BannerGradientPreset(
+            id = "abyssal_ink",
+            label = "Tinta Abisal",
+            config = BannerGradientConfig(
+                style = BannerGradientStyle.INK_SPLASH,
+                topColorHex = "#050712",
+                midColorHex = "#17143B",
+                bottomColorHex = "#04060E",
+                accentColorHex = "#6366F1",
+                coverage = 0.54f,
+                intensity = 0.68f,
+                patternScale = 0.92f,
+                animated = true,
+                foregroundOverlay = false,
             ),
         ),
         BannerGradientPreset(
@@ -781,26 +928,12 @@ object StarterCosmeticsCatalog {
                 topColorHex = "#07091A",
                 midColorHex = "#4C1D95",
                 bottomColorHex = "#080B18",
-                accentColorHex = "#00F0FF",
-                coverage = 0.78f,
-                intensity = 0.92f,
-                patternScale = 1.1f,
+                accentColorHex = "#00D4E6",
+                coverage = 0.56f,
+                intensity = 0.66f,
+                patternScale = 0.94f,
                 animated = true,
-            ),
-        ),
-        BannerGradientPreset(
-            id = "abyssal_ink",
-            label = "Tinta Abisal",
-            config = BannerGradientConfig(
-                style = BannerGradientStyle.INK_SPLASH,
-                topColorHex = "#060919",
-                midColorHex = "#1E1B4B",
-                bottomColorHex = "#060B16",
-                accentColorHex = "#818CF8",
-                coverage = 0.74f,
-                intensity = 0.92f,
-                patternScale = 1.05f,
-                animated = true,
+                foregroundOverlay = false,
             ),
         ),
         BannerGradientPreset(
@@ -810,12 +943,13 @@ object StarterCosmeticsCatalog {
                 style = BannerGradientStyle.AURORA_WAVE,
                 topColorHex = "#05141C",
                 midColorHex = "#064E3B",
-                bottomColorHex = "#060B16",
+                bottomColorHex = "#050A14",
                 accentColorHex = "#34D399",
-                coverage = 0.75f,
-                intensity = 0.90f,
-                patternScale = 1.0f,
+                coverage = 0.54f,
+                intensity = 0.64f,
+                patternScale = 0.92f,
                 animated = true,
+                foregroundOverlay = false,
             ),
         ),
         BannerGradientPreset(
@@ -823,14 +957,15 @@ object StarterCosmeticsCatalog {
             label = "Pulso Tóxico",
             config = BannerGradientConfig(
                 style = BannerGradientStyle.RADIAL_HALO,
-                topColorHex = "#0B190C",
+                topColorHex = "#0A170B",
                 midColorHex = "#14532D",
-                bottomColorHex = "#070D0A",
-                accentColorHex = "#A3E635",
-                coverage = 0.80f,
-                intensity = 0.92f,
-                patternScale = 1.0f,
+                bottomColorHex = "#060B08",
+                accentColorHex = "#84CC16",
+                coverage = 0.56f,
+                intensity = 0.64f,
+                patternScale = 0.92f,
                 animated = true,
+                foregroundOverlay = false,
             ),
         ),
     )

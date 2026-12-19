@@ -93,6 +93,7 @@ fun modularEffectFromMap(raw: Map<String, Any?>?): ModularEffectConfig {
 fun BannerGradientConfig.toFirestoreMap(): Map<String, Any> {
     val safe = clamped()
     return mapOf(
+        "enabled" to safe.enabled,
         "style" to safe.style.name,
         "topColorHex" to safe.topColorHex,
         "midColorHex" to safe.midColorHex,
@@ -102,21 +103,24 @@ fun BannerGradientConfig.toFirestoreMap(): Map<String, Any> {
         "intensity" to safe.intensity.toDouble(),
         "patternScale" to safe.patternScale.toDouble(),
         "animated" to safe.animated,
+        "foregroundOverlay" to safe.foregroundOverlay,
     )
 }
 
 fun bannerGradientFromMap(raw: Map<String, Any?>?): BannerGradientConfig {
     if (raw.isNullOrEmpty()) return BannerGradientConfig()
     return BannerGradientConfig(
+        enabled = (raw["enabled"] as? Boolean) ?: false,
         style = BannerGradientStyle.fromName(raw["style"] as? String),
         topColorHex = normalizeHexColor(raw["topColorHex"] as? String, "#060E1F"),
         midColorHex = normalizeHexColor(raw["midColorHex"] as? String, "#0A1A36"),
         bottomColorHex = normalizeHexColor(raw["bottomColorHex"] as? String, "#060B16"),
         accentColorHex = normalizeHexColor(raw["accentColorHex"] as? String, "#38BDF8"),
-        coverage = (raw["coverage"] as? Number)?.toFloat() ?: 0.72f,
-        intensity = (raw["intensity"] as? Number)?.toFloat() ?: 0.92f,
-        patternScale = (raw["patternScale"] as? Number)?.toFloat() ?: 1.0f,
+        coverage = (raw["coverage"] as? Number)?.toFloat() ?: 0.56f,
+        intensity = (raw["intensity"] as? Number)?.toFloat() ?: 0.68f,
+        patternScale = (raw["patternScale"] as? Number)?.toFloat() ?: 0.92f,
         animated = (raw["animated"] as? Boolean) ?: true,
+        foregroundOverlay = (raw["foregroundOverlay"] as? Boolean) ?: false,
     ).clamped()
 }
 
