@@ -8,12 +8,14 @@ import com.example.core.network.UrlSecurity
 import com.example.data.local.KoriDatabase
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.player.ServerPrewarmEngine
+import com.example.data.player.VideoPreloadManager
 import com.example.data.repository.AnimeRepository
 import com.example.data.scraper.AnimeAv1RemoteDataSource
 import com.example.data.scraper.NuxtHtmlParser
 import com.example.domain.model.VideoSource
 import com.example.domain.model.AudioTrackType
 import com.example.ui.screens.stats.StatsViewModel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -131,8 +133,9 @@ class SecurityAndReliabilityTest {
         val http = AnimeAv1HttpClient(context)
         val remote = AnimeAv1RemoteDataSource(http)
         val engine = ServerPrewarmEngine(remote, db.koriDao())
+        val preloadManager = VideoPreloadManager(context, http)
         val prefs = UserPreferencesRepository(context)
-        val repo = AnimeRepository(context, http, remote, db.koriDao(), prefs, engine)
+        val repo = AnimeRepository(context, http, remote, db.koriDao(), prefs, engine, preloadManager)
         val statsVm = StatsViewModel(repo)
 
         val originalTz = TimeZone.getDefault()
@@ -155,5 +158,19 @@ class SecurityAndReliabilityTest {
         assertFalse(prefs.updateBaseUrl("https://127.0.0.1"))
         assertFalse(prefs.updateBaseUrl("javascript:alert(1)"))
         assertTrue(prefs.updateBaseUrl("https://animeav1.com/"))
+    }
+
+    @Test
+    fun `preferences toggleProfileBannerAudioMuted persists across toggles`() = runTest {
+        val prefs = UserPreferencesRepository(context)
+        assertFalse(prefs.profileBannerAudioMutedFlow.first())
+
+        val muted = prefs.toggleProfileBannerAudioMuted()
+        assertTrue(muted)
+        assertTrue(prefs.profileBannerAudioMutedFlow.first())
+
+        val unmuted = prefs.toggleProfileBannerAudioMuted()
+        assertFalse(unmuted)
+        assertFalse(prefs.profileBannerAudioMutedFlow.first())
     }
 }

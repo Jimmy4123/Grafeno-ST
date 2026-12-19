@@ -50,7 +50,7 @@ enum class ProfileEffectType(val label: String) {
 
     companion object {
         fun fromName(raw: String?): ProfileEffectType =
-            entries.firstOrNull { it.name == raw } ?: ORBIT_HALO
+            entries.firstOrNull { it.name == raw } ?: NONE
     }
 }
 
@@ -138,7 +138,7 @@ data class ModularFrameConfig(
 }
 
 data class ModularEffectConfig(
-    val effectType: ProfileEffectType = ProfileEffectType.ORBIT_HALO,
+    val effectType: ProfileEffectType = ProfileEffectType.NONE,
     val accentColorHex: String = "#33C9FF",
     val secondaryColorHex: String = "#7B4DFF",
     val speedMultiplier: Float = 1.0f,
@@ -444,6 +444,9 @@ data class PublicUserProfile(
     val hasVisibleFrame: Boolean
         get() = !ModularFrameConfig.isNoFrame(frameMediaType, frameMediaValue)
 
+    val hasVisibleEffect: Boolean
+        get() = activeEffect.effectType != ProfileEffectType.NONE
+
     val isVideoBanner: Boolean
         get() = com.example.core.media.ProfileMediaFormatUtils.isVideoMediaValue(bannerValue)
 
@@ -455,6 +458,9 @@ data class PublicUserProfile(
             val normalized = HandleValidator.normalize(handleLower.ifBlank { handle })
             return if (normalized.isNotBlank()) "@$normalized" else ""
         }
+
+    val displayIdentity: String
+        get() = formattedHandle.ifBlank { username.trim().ifBlank { "Explorador" } }
 }
 
 data class PublicLibraryItem(

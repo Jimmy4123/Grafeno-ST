@@ -83,6 +83,7 @@ import com.example.domain.model.StarterCosmeticsCatalog
 import com.example.domain.model.WatchStatus
 import com.example.ui.components.GlobalCommentIdentityHeader
 import com.example.ui.components.ModularFramedAvatar
+import com.example.ui.components.VerifiedIdentityName
 import com.example.ui.components.ProfileBannerAudioPlayer
 import com.example.ui.components.ProfileBannerBackdrop
 import com.example.ui.components.ProfileBannerGradientOverlay
@@ -108,7 +109,6 @@ fun ProfileEditSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val handleCheckState by viewModel.handleCheckState.collectAsStateWithLifecycle()
 
-    var username by remember(profile.userId) { mutableStateOf(profile.username) }
     var handle by remember(profile.userId) {
         mutableStateOf(profile.handleLower.ifBlank { profile.handle })
     }
@@ -188,10 +188,12 @@ fun ProfileEditSheet(
             val placement = remember(profile.placementConfig, profile.frameScale, profile.bannerAlignX, profile.bannerAlignY) {
                 profile.effectiveProfilePlacement
             }
-            val previewProfile = remember(profile, username, handle, currentStatus, bio) {
+            val previewProfile = remember(profile, handle, currentStatus, bio) {
                 val normalized = HandleValidator.normalize(handle)
+                val syncedUsername = normalized.ifBlank { profile.username.ifBlank { "Explorador" } }
                 profile.copy(
-                    username = username.ifBlank { "Explorador" },
+                    username = syncedUsername,
+                    usernameLower = syncedUsername.lowercase(),
                     handle = normalized,
                     handleLower = normalized,
                     currentStatus = currentStatus,
@@ -308,7 +310,7 @@ fun ProfileEditSheet(
                                 ModularFramedAvatar(
                                     avatarType = profile.avatarType,
                                     avatarValue = profile.avatarValue,
-                                    username = username.ifBlank { "Explorador" },
+                                    username = previewProfile.username,
                                     frameConfig = profile.activeFrame,
                                     size = 66.dp,
                                     frameScale = placement.profileScale,
@@ -321,23 +323,15 @@ fun ProfileEditSheet(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
-                                    Text(
-                                        text = username.ifBlank { "Explorador" },
-                                        style = MaterialTheme.typography.titleMedium,
+                                    VerifiedIdentityName(
+                                        text = previewProfile.displayIdentity,
+                                        profile = previewProfile,
+                                        textStyle = MaterialTheme.typography.titleMedium,
+                                        defaultColor = KoriPalette.TextPrimary,
                                         fontWeight = FontWeight.Bold,
-                                        color = KoriPalette.TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        badgeSize = 16.dp,
+                                        showPresenceDot = true,
                                     )
-                                    if (previewProfile.formattedHandle.isNotBlank()) {
-                                        Text(
-                                            text = previewProfile.formattedHandle,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = presetTheme.primaryAccent,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
                                     if (currentStatus.isNotBlank()) {
                                         Text(
                                             text = currentStatus,
@@ -378,23 +372,7 @@ fun ProfileEditSheet(
                 }
             }
 
-            // Identity & Unique @handle
-            OutlinedTextField(
-                value = username,
-                onValueChange = { if (it.length <= 32) username = it },
-                label = { Text(stringResource(R.string.profile_field_username)) },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("edit_profile_username_input"),
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = presetTheme.primaryAccent,
-                    unfocusedBorderColor = presetTheme.glassBorder,
-                    focusedTextColor = KoriPalette.TextPrimary,
-                    unfocusedTextColor = KoriPalette.TextPrimary,
-                ),
-            )
+            // Unique @handle identity
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
@@ -810,7 +788,6 @@ fun ProfileEditSheet(
             Button(
                 onClick = {
                     viewModel.saveProfileEdit(
-                        username = username,
                         handle = handle,
                         bio = bio,
                         currentStatus = currentStatus,

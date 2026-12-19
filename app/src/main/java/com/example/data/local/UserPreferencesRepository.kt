@@ -36,6 +36,7 @@ class UserPreferencesRepository(private val context: Context) {
         val LAST_ACTIVE_SCOPE = stringPreferencesKey("last_active_scope")
         val SETTINGS_UPDATED_AT_MS = longPreferencesKey("settings_updated_at_ms")
         val AUTH_SKIPPED = booleanPreferencesKey("auth_skipped")
+        val PROFILE_BANNER_AUDIO_MUTED = booleanPreferencesKey("profile_banner_audio_muted")
         val LEGACY_LOCAL_PROFILE_JSON = stringPreferencesKey("local_profile_json")
         val LEGACY_LOCAL_PRESETS_JSON = stringPreferencesKey("local_presets_json")
         val LEGACY_LOCAL_WALLET_JSON = stringPreferencesKey("local_wallet_json")
@@ -60,6 +61,19 @@ class UserPreferencesRepository(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.AUTH_SKIPPED] = skipped
         }
+    }
+
+    val profileBannerAudioMutedFlow: Flow<Boolean> = context.settingsDataStore.data.map { prefs ->
+        prefs[Keys.PROFILE_BANNER_AUDIO_MUTED] ?: false
+    }
+
+    suspend fun toggleProfileBannerAudioMuted(): Boolean {
+        var updated = false
+        context.settingsDataStore.edit { prefs ->
+            updated = !(prefs[Keys.PROFILE_BANNER_AUDIO_MUTED] ?: false)
+            prefs[Keys.PROFILE_BANNER_AUDIO_MUTED] = updated
+        }
+        return updated
     }
 
     suspend fun getLastActiveScope(): String? =

@@ -74,8 +74,12 @@ class SearchViewModel(
 
     fun updateQuery(newQuery: String) {
         _uiState.update { state ->
+            val shouldCollapseFilters = state.isFiltersExpanded &&
+                newQuery.isNotEmpty() &&
+                newQuery.length > state.filter.query.length
             state.copy(
                 filter = state.filter.copy(query = newQuery, page = 1),
+                isFiltersExpanded = if (shouldCollapseFilters) false else state.isFiltersExpanded,
                 errorMessage = null,
             )
         }
@@ -164,7 +168,7 @@ class SearchViewModel(
             sortOrder = sortOrder,
             page = 1,
         )
-        applyFilterAndSearch(presetFilter, recordHistory = true)
+        applyFilterAndSearch(presetFilter, recordHistory = true, collapseFilters = true)
     }
 
     fun restoreSearchHistory(entry: SearchHistoryEntity) {
@@ -177,7 +181,7 @@ class SearchViewModel(
             sortOrder = CatalogSortOrder.fromQueryParam(entry.sortOrderParam),
             page = 1,
         )
-        applyFilterAndSearch(restored, recordHistory = true)
+        applyFilterAndSearch(restored, recordHistory = true, collapseFilters = true)
     }
 
     fun deleteHistoryEntry(queryKey: String) {
@@ -224,9 +228,16 @@ class SearchViewModel(
     private fun applyFilterAndSearch(
         nextFilter: CatalogFilterQuery,
         recordHistory: Boolean,
+        collapseFilters: Boolean = false,
     ) {
         debounceJob?.cancel()
-        _uiState.update { it.copy(filter = nextFilter, errorMessage = null) }
+        _uiState.update {
+            it.copy(
+                filter = nextFilter,
+                isFiltersExpanded = if (collapseFilters) false else it.isFiltersExpanded,
+                errorMessage = null,
+            )
+        }
         if (!nextFilter.hasAnyFilterOrQuery) {
             searchJob?.cancel()
             _uiState.update {

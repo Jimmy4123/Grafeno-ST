@@ -174,12 +174,33 @@ class AnimeAv1HttpClient(context: Context) {
             .build()
     }
 
-    suspend fun prewarmHosts(urls: List<String>) = withContext(AppDispatchers.io) {
-        val hosts = urls.mapNotNull { UrlSecurity.validatePublicHttpsUrl(it) }
+    suspend fun prewarmHosts(urls: List<String>, warmSockets: Boolean = false) = withContext(AppDispatchers.io) {
+        val validUrls = urls.mapNotNull { UrlSecurity.validatePublicHttpsUrl(it) }
+        val hosts = validUrls
             .mapNotNull { runCatching { java.net.URI(it).host?.lowercase() }.getOrNull() }
             .distinct()
         hosts.forEach { host ->
             runCatching { publicDns.lookup(host) }
+        }
+        if (warmSockets) {
+            val origins = validUrls
+                .mapNotNull { UrlSecurity.normalizePublicBaseUrl(it) }
+                .distinct()
+                .take(3)
+            origins.forEach { origin ->
+                runCatching {
+                    val req = Request.Builder()
+                        .url("$origin/")
+                        .header("User-Agent", activeUserAgent)
+                        .header("Connection", "keep-alive")
+                        .header("Range", "bytes=0-0")
+                        .head()
+                        .build()
+                    probeClient.newCall(req).execute().use { resp ->
+                        runCatching { resp.body?.close() }
+                    }
+                }
+            }
         }
     }
 

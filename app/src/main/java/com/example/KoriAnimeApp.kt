@@ -11,6 +11,7 @@ import com.example.core.network.AnimeAv1HttpClient
 import com.example.data.local.KoriDatabase
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.player.ServerPrewarmEngine
+import com.example.data.player.VideoPreloadManager
 import com.example.data.remote.firebase.AdminControlRepository
 import com.example.data.remote.firebase.AdminExtendedRepository
 import com.example.data.remote.firebase.CommunityLoadState
@@ -53,6 +54,7 @@ class AppContainer(application: Application) {
         )
         .build()
     private val prewarmEngine = ServerPrewarmEngine(remoteDataSource, database.koriDao())
+    val videoPreloadManager = VideoPreloadManager(application, httpClient)
     val preferencesRepository = UserPreferencesRepository(application)
     private val firestoreDb: FirebaseFirestore = FirebaseFirestore.getInstance(
         application.getString(R.string.firestore_database_id),
@@ -76,6 +78,7 @@ class AppContainer(application: Application) {
         dao = database.koriDao(),
         preferences = preferencesRepository,
         prewarmEngine = prewarmEngine,
+        videoPreloadManager = videoPreloadManager,
         cloudSync = firestoreSyncCoordinator,
         notificationHub = notificationHub,
         activeScopeProvider = { Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: "guest" },
@@ -84,6 +87,7 @@ class AppContainer(application: Application) {
     fun clearMemoryCaches(aggressive: Boolean) {
         prewarmEngine.clearMemoryCaches()
         if (aggressive) {
+            videoPreloadManager.cancelPendingPreloads()
             com.example.ui.components.clearCosmeticCaches()
         }
     }

@@ -438,12 +438,7 @@ private fun KoriAnimeRoot(
                         onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
                         isOwnProfile = route.userId == currentUserId,
                         onReportProfile = { targetProfile ->
-                            val label = buildString {
-                                append(targetProfile.username.ifBlank { "Perfil" })
-                                if (targetProfile.formattedHandle.isNotBlank()) {
-                                    append(" (${targetProfile.formattedHandle})")
-                                }
-                            }
+                            val label = targetProfile.displayIdentity.ifBlank { "Perfil" }
                             requestReport(
                                 ReportRequest(
                                     reportType = ReportType.PROFILE,

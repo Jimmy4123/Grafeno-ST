@@ -13,6 +13,7 @@ import com.example.data.local.ServerHealthEntity
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.local.WatchHistoryEntity
 import com.example.data.player.ServerPrewarmEngine
+import com.example.data.player.VideoPreloadManager
 import com.example.data.remote.firebase.CloudSyncState
 import com.example.data.remote.firebase.FirestoreSyncCoordinator
 import com.example.data.scraper.AnimeAv1RemoteDataSource
@@ -30,6 +31,7 @@ import com.example.domain.model.EconomyConfig
 import com.example.domain.model.EpisodeSources
 import com.example.domain.model.PointClaimsState
 import com.example.domain.model.PreparedServerEntry
+import com.example.domain.model.ResolvedPlayback
 import com.example.domain.model.VideoSource
 import com.example.domain.model.WatchStats
 import com.example.domain.model.WatchStatus
@@ -56,6 +58,7 @@ class AnimeRepository(
     private val dao: KoriDao,
     val preferences: UserPreferencesRepository,
     private val prewarmEngine: ServerPrewarmEngine,
+    val videoPreloadManager: VideoPreloadManager,
     private val cloudSync: FirestoreSyncCoordinator? = null,
     private val notificationHub: AppNotificationHub? = null,
     private val activeScopeProvider: () -> String = { "guest" },
@@ -223,7 +226,7 @@ class AnimeRepository(
             )
             val allEmbeds = epSources.subEmbeds + epSources.dubEmbeds
             if (allEmbeds.isNotEmpty()) {
-                httpClient.prewarmHosts(allEmbeds.map { it.url })
+                httpClient.prewarmHosts(allEmbeds.map { it.url }, warmSockets = true)
             }
             val audio = when {
                 epSources.embedsFor(targetAudio).isNotEmpty() -> targetAudio
@@ -232,7 +235,7 @@ class AnimeRepository(
             }
             val embeds = epSources.embedsFor(audio)
             if (embeds.isNotEmpty()) {
-                prewarmEngine.prepareServersParallel(
+                val prepared = prewarmEngine.prepareServersParallel(
                     baseUrl = settings.baseUrl,
                     slug = slug,
                     episodeNumber = episodeNumber,
@@ -242,8 +245,37 @@ class AnimeRepository(
                     bypassCache = false,
                     onProgressiveUpdate = {},
                 )
+                preloadPreparedDirectStreams(prepared, maxStreams = 2)
             }
         }
+    }
+
+    fun preloadPreparedDirectStreams(
+        entries: List<PreparedServerEntry>,
+        maxStreams: Int = 2,
+    ) {
+        entries.asSequence()
+            .mapNotNull { it.playback as? ResolvedPlayback.DirectStream }
+            .take(maxStreams)
+            .forEach { direct ->
+                videoPreloadManager.preloadStreamAsync(
+                    streamUrl = direct.streamUrl,
+                    isHls = direct.isHls,
+                    headers = direct.headers,
+                )
+            }
+    }
+
+    fun preloadDirectStream(
+        streamUrl: String,
+        isHls: Boolean,
+        headers: Map<String, String>,
+    ) {
+        videoPreloadManager.preloadStreamAsync(
+            streamUrl = streamUrl,
+            isHls = isHls,
+            headers = headers,
+        )
     }
 
     suspend fun prewarmAlternateAudioSilently(
@@ -262,7 +294,7 @@ class AnimeRepository(
             )
             val altEmbeds = epSources.embedsFor(altAudio)
             if (altEmbeds.isNotEmpty()) {
-                prewarmEngine.prepareServersParallel(
+                val preparedAlt = prewarmEngine.prepareServersParallel(
                     baseUrl = settings.baseUrl,
                     slug = slug,
                     episodeNumber = episodeNumber,
@@ -272,6 +304,7 @@ class AnimeRepository(
                     bypassCache = false,
                     onProgressiveUpdate = {},
                 )
+                preloadPreparedDirectStreams(preparedAlt, maxStreams = 1)
             }
         }
     }
@@ -461,9 +494,20 @@ class AnimeRepository(
         positionMs: Long,
         durationMs: Long,
     ) {
-        val completed = durationMs > 0L && positionMs >= (durationMs * 0.85f)
-        val resolvedCategoryId = dao.getSavedEntry(slug)?.categoryId ?: categoryId
         val key = WatchHistoryEntity.keyFor(slug, episodeNumber)
+        val existing = dao.getHistoryEntry(key)
+        val effectiveDurationMs = if (durationMs > 0L) durationMs else (existing?.durationMs ?: 0L)
+        val clampedPositionMs = if (effectiveDurationMs > 0L) {
+            positionMs.coerceIn(0L, effectiveDurationMs)
+        } else {
+            positionMs.coerceAtLeast(0L)
+        }
+        val completed = when {
+            effectiveDurationMs > 0L && clampedPositionMs >= (effectiveDurationMs * 0.85f) -> true
+            existing?.completed == true && durationMs <= 0L -> true
+            else -> false
+        }
+        val resolvedCategoryId = dao.getSavedEntry(slug)?.categoryId ?: categoryId
         val entity = WatchHistoryEntity(
             key = key,
             slug = slug,
@@ -471,8 +515,8 @@ class AnimeRepository(
             posterUrl = posterUrl,
             categoryId = resolvedCategoryId,
             episodeNumber = episodeNumber,
-            positionMs = positionMs,
-            durationMs = durationMs,
+            positionMs = clampedPositionMs,
+            durationMs = effectiveDurationMs,
             watchedAt = System.currentTimeMillis(),
             completed = completed,
         )
@@ -810,6 +854,7 @@ class AnimeRepository(
     suspend fun clearAllCache() = withContext(AppDispatchers.io) {
         httpClient.clearCaches()
         prewarmEngine.clearMemoryCaches()
+        videoPreloadManager.clearCache()
         com.example.ui.components.clearCosmeticCaches()
         listOf("banner_audio", "banner_video", "banner_video_transcode").forEach { dirName ->
             runCatching {

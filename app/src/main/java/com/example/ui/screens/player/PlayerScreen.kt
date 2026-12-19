@@ -65,6 +65,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,7 +96,6 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -104,7 +104,6 @@ import androidx.media3.ui.compose.ContentFrame
 import com.example.core.network.UrlSecurity
 import com.example.domain.model.PlayerPresentationMode
 import com.example.domain.model.ResolvedPlayback
-import com.example.ui.theme.ArcticBackdrop
 import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.StyledDivider
@@ -124,21 +123,33 @@ fun PlayerScreen(
     val context = LocalContext.current
     val design = LocalAppDesign.current
 
-    var isFullscreen by remember { mutableStateOf(false) }
+    var isFullscreen by rememberSaveable { mutableStateOf(false) }
     var isInPipMode by remember { mutableStateOf(false) }
-    var isLocked by remember { mutableStateOf(false) }
-    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
-    var useCropScale by remember { mutableStateOf(false) }
+    var isLocked by rememberSaveable { mutableStateOf(false) }
+    var playbackSpeed by rememberSaveable { mutableFloatStateOf(1.0f) }
+    var useCropScale by rememberSaveable { mutableStateOf(false) }
     var activeSheet by remember { mutableStateOf(PlayerModalSheet.NONE) }
     val playbackPositionMsRef = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    var lastTrackedEpisodeRef by remember { mutableIntStateOf(state.episodeNumber) }
 
     var brightness by remember {
         val current = context.findActivity()?.window?.attributes?.screenBrightness ?: -1f
         mutableFloatStateOf(if (current in 0.01f..1.0f) current else 0.55f)
     }
 
-    LaunchedEffect(state.episodeNumber, state.savedPositionMs) {
-        playbackPositionMsRef.set(state.savedPositionMs)
+    LaunchedEffect(state.episodeNumber) {
+        if (lastTrackedEpisodeRef != state.episodeNumber) {
+            lastTrackedEpisodeRef = state.episodeNumber
+            playbackPositionMsRef.set(state.savedPositionMs)
+        } else if (playbackPositionMsRef.get() <= 0L && state.savedPositionMs > 0L) {
+            playbackPositionMsRef.set(state.savedPositionMs)
+        }
+    }
+
+    LaunchedEffect(state.savedPositionMs) {
+        if (playbackPositionMsRef.get() <= 0L && state.savedPositionMs > 0L) {
+            playbackPositionMsRef.set(state.savedPositionMs)
+        }
     }
 
     LaunchedEffect(isLocked) {
@@ -205,7 +216,7 @@ fun PlayerScreen(
         }
     }
 
-    DisposableEffect(isFullscreen, isInPipMode) {
+    LaunchedEffect(isFullscreen, isInPipMode) {
         val activity = context.findActivity()
         if (activity != null && !isInPipMode) {
             activity.requestedOrientation = if (isFullscreen) {
@@ -222,8 +233,11 @@ fun PlayerScreen(
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
         }
+    }
+
+    DisposableEffect(context) {
         onDispose {
-            activity?.let { act ->
+            context.findActivity()?.let { act ->
                 act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 WindowCompat.getInsetsController(act.window, act.window.decorView)
                     .show(WindowInsetsCompat.Type.systemBars())
@@ -244,7 +258,7 @@ fun PlayerScreen(
                 .fillMaxSize()
                 .then(
                     if (!isFullscreen && !isInPipMode) {
-                        Modifier.statusBarsPadding().navigationBarsPadding()
+                        Modifier.navigationBarsPadding()
                     } else {
                         Modifier
                     },
@@ -254,11 +268,15 @@ fun PlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(PlayerVideoBg)
+                    .then(
+                        if (!isFullscreen && !isInPipMode) Modifier.statusBarsPadding()
+                        else Modifier,
+                    )
                     .then(
                         if (isFullscreen || isInPipMode) Modifier.fillMaxSize()
                         else Modifier.aspectRatio(16f / 9f),
-                    )
-                    .background(PlayerVideoBg),
+                    ),
             ) {
                 when (val playback = state.resolvedPlayback) {
                     is ResolvedPlayback.DirectStream -> {
@@ -290,7 +308,14 @@ fun PlayerScreen(
                             onEnterPip = ::requestEnterPip,
                             onNextEpisode = { viewModel.loadEpisode(state.episodeNumber + 1) },
                             onPlaybackIntentChanged = { viewModel.setPlaybackIntent(it) },
-                            onPositionChanged = { pos -> playbackPositionMsRef.set(pos) },
+                            onPositionChanged = { pos, dur ->
+                                playbackPositionMsRef.set(pos)
+                                viewModel.onLivePositionChanged(pos, dur, episodeNumber = state.episodeNumber)
+                            },
+                            onExplicitSeek = { pos, dur ->
+                                playbackPositionMsRef.set(pos)
+                                viewModel.onExplicitSeek(pos, dur, episodeNumber = state.episodeNumber)
+                            },
                             onBack = {
                                 if (isFullscreen) {
                                     isLocked = false
@@ -348,7 +373,14 @@ fun PlayerScreen(
                                 onEnterPip = ::requestEnterPip,
                                 onNextEpisode = { viewModel.loadEpisode(state.episodeNumber + 1) },
                                 onPlaybackIntentChanged = { viewModel.setPlaybackIntent(it) },
-                                onPositionChanged = { pos -> playbackPositionMsRef.set(pos) },
+                                onPositionChanged = { pos, dur ->
+                                    playbackPositionMsRef.set(pos)
+                                    viewModel.onLivePositionChanged(pos, dur, episodeNumber = state.episodeNumber)
+                                },
+                                onExplicitSeek = { pos, dur ->
+                                    playbackPositionMsRef.set(pos)
+                                    viewModel.onExplicitSeek(pos, dur, episodeNumber = state.episodeNumber)
+                                },
                                 onBack = {
                                     if (isFullscreen) {
                                         isLocked = false
@@ -366,9 +398,10 @@ fun PlayerScreen(
                                 },
                             )
                         } else {
+                            val activeEpForEmbed = state.episodeNumber
                             EmbedIframeWebView(
                                 animeTitle = animeTitle,
-                                episodeNumber = state.episodeNumber,
+                                episodeNumber = activeEpForEmbed,
                                 embedUrl = playback.embedUrl,
                                 headers = playback.headers,
                                 initialPositionMs = state.savedPositionMs,
@@ -394,7 +427,7 @@ fun PlayerScreen(
                                     isFullscreen = !isFullscreen
                                 },
                                 onEnterPip = ::requestEnterPip,
-                                onNextEpisode = { viewModel.loadEpisode(state.episodeNumber + 1) },
+                                onNextEpisode = { viewModel.loadEpisode(activeEpForEmbed + 1) },
                                 onBack = {
                                     if (isFullscreen) {
                                         isLocked = false
@@ -406,8 +439,17 @@ fun PlayerScreen(
                                 onLoaded = { viewModel.onPlaybackStarted(playback.source) },
                                 onPlaybackIntentChanged = { viewModel.setPlaybackIntent(it) },
                                 onActiveTick = { deltaMs, speed -> viewModel.onEmbedActiveTick(deltaMs, speed) },
-                                onPersistProgress = { posMs, durMs -> viewModel.persistProgress(posMs, durMs) },
-                                onPositionChanged = { pos -> playbackPositionMsRef.set(pos) },
+                                onPersistProgress = { posMs, durMs ->
+                                    viewModel.persistProgress(posMs, durMs, episodeNumber = activeEpForEmbed)
+                                },
+                                onPositionChanged = { pos, dur ->
+                                    playbackPositionMsRef.set(pos)
+                                    viewModel.onLivePositionChanged(pos, dur, episodeNumber = activeEpForEmbed)
+                                },
+                                onExplicitSeek = { pos, dur ->
+                                    playbackPositionMsRef.set(pos)
+                                    viewModel.onExplicitSeek(pos, dur, episodeNumber = activeEpForEmbed)
+                                },
                                 onFlushTelemetry = { viewModel.flushTelemetry(resetSegment = true) },
                                 onPassiveStreamDetected = { observed -> viewModel.onPassiveStreamDetected(observed) },
                                 onEmbedFailed = { reason, code ->
@@ -580,20 +622,14 @@ fun PlayerScreen(
         )
     }
 
-    if (isFullscreen || isInPipMode) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(PlayerVideoBg),
-        ) {
-            rootContent()
-            sheetOverlayHost()
-        }
-    } else {
-        ArcticBackdrop(modifier = Modifier.fillMaxSize()) {
-            rootContent()
-            sheetOverlayHost()
-        }
+    // Un único Box raíz evita que Compose destruya ExoPlayer/WebView al alternar vertical ↔ horizontal ↔ PiP
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (isFullscreen || isInPipMode) PlayerVideoBg else design.colors.bgBottom),
+    ) {
+        rootContent()
+        sheetOverlayHost()
     }
 }
 
@@ -613,7 +649,7 @@ private fun PortraitPlayerActionStrip(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(design.colors.surfaceElevated.copy(alpha = if (design.isDark) 0.72f else 0.86f))
+            .background(design.colors.bgMid)
             .alpha(if (isLocked) 0.38f else 1f)
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 6.dp, vertical = 4.dp),
@@ -731,7 +767,8 @@ private fun NativeExoPlayerSurface(
     onEnterPip: () -> Unit,
     onNextEpisode: () -> Unit,
     onPlaybackIntentChanged: (Boolean) -> Unit,
-    onPositionChanged: (Long) -> Unit,
+    onPositionChanged: (Long, Long) -> Unit,
+    onExplicitSeek: (Long, Long) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     onStreamFailed: (String) -> Unit,
 ) {
@@ -752,8 +789,8 @@ private fun NativeExoPlayerSurface(
     var duration by remember(playback.streamUrl, episodeNumber) { mutableLongStateOf(0L) }
 
     val exoPlayer = remember(playback.streamUrl, episodeNumber) {
-        val okHttpFactory = OkHttpDataSource.Factory(viewModel.repository.httpClient.okHttpClient)
-            .setDefaultRequestProperties(playback.headers)
+        val dataSourceFactory = viewModel.repository.videoPreloadManager
+            .createPlaybackDataSourceFactory(playback.headers)
 
         val mediaItem = MediaItem.Builder()
             .setUri(playback.streamUrl)
@@ -763,9 +800,9 @@ private fun NativeExoPlayerSurface(
             .build()
 
         val mediaSource = if (playback.isHls) {
-            HlsMediaSource.Factory(okHttpFactory).createMediaSource(mediaItem)
+            HlsMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
         } else {
-            ProgressiveMediaSource.Factory(okHttpFactory).createMediaSource(mediaItem)
+            ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
         }
 
         val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
@@ -800,12 +837,16 @@ private fun NativeExoPlayerSurface(
     }
 
     // Pausar reproducción nativa al minimizar la app salvo cuando está en PiP
-    DisposableEffect(lifecycleOwner, exoPlayer) {
+    DisposableEffect(lifecycleOwner, exoPlayer, episodeNumber) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 if (!currentIsInPipMode) {
                     exoPlayer.pause()
-                    viewModel.persistProgress(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
+                    viewModel.persistProgress(
+                        positionMs = exoPlayer.currentPosition,
+                        durationMs = exoPlayer.duration.coerceAtLeast(0L),
+                        episodeNumber = episodeNumber,
+                    )
                     viewModel.flushTelemetry()
                 }
             }
@@ -816,7 +857,7 @@ private fun NativeExoPlayerSurface(
         }
     }
 
-    DisposableEffect(exoPlayer) {
+    DisposableEffect(exoPlayer, episodeNumber) {
         var reportedSuccess = false
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -832,7 +873,11 @@ private fun NativeExoPlayerSurface(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_ENDED && currentAutoPlayNext) {
-                    viewModel.persistProgress(exoPlayer.duration, exoPlayer.duration)
+                    viewModel.persistProgress(
+                        positionMs = exoPlayer.duration,
+                        durationMs = exoPlayer.duration,
+                        episodeNumber = episodeNumber,
+                    )
                     viewModel.flushTelemetry(resetSegment = true)
                     currentOnNextEpisode()
                 }
@@ -845,7 +890,11 @@ private fun NativeExoPlayerSurface(
         }
         exoPlayer.addListener(listener)
         onDispose {
-            viewModel.persistProgress(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
+            viewModel.persistProgress(
+                positionMs = exoPlayer.currentPosition,
+                durationMs = exoPlayer.duration.coerceAtLeast(0L),
+                episodeNumber = episodeNumber,
+            )
             viewModel.flushTelemetry(resetSegment = true)
             exoPlayer.removeListener(listener)
             exoPlayer.release()
@@ -861,7 +910,7 @@ private fun NativeExoPlayerSurface(
         }
     }
 
-    LaunchedEffect(exoPlayer) {
+    LaunchedEffect(exoPlayer, episodeNumber) {
         var ticks = 0
         var lastWallMs = System.currentTimeMillis()
         while (true) {
@@ -871,7 +920,7 @@ private fun NativeExoPlayerSurface(
 
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
-            onPositionChanged(pos)
+            onPositionChanged(pos, dur)
             if (currentShowControls) {
                 if (currentPosition != pos) currentPosition = pos
                 if (duration != dur) duration = dur
@@ -881,7 +930,7 @@ private fun NativeExoPlayerSurface(
                 viewModel.onActivePlaybackTick(wallDelta, playbackSpeed)
             }
             if (ticks % 10 == 0 && exoPlayer.isPlaying) {
-                viewModel.persistProgress(pos, dur)
+                viewModel.persistProgress(pos, dur, episodeNumber = episodeNumber)
                 viewModel.checkPrewarmNextEpisode(pos, dur)
             }
             delay(500L)
@@ -918,14 +967,29 @@ private fun NativeExoPlayerSurface(
             onPlayPause = {
                 val wantsPlay = !exoPlayer.isPlaying
                 onPlaybackIntentChanged(wantsPlay)
-                if (wantsPlay) exoPlayer.play() else exoPlayer.pause()
+                if (wantsPlay) {
+                    exoPlayer.play()
+                } else {
+                    exoPlayer.pause()
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+                    viewModel.persistProgress(pos, dur, episodeNumber = episodeNumber)
+                }
             },
             onSeekBySeconds = { delta ->
+                val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: duration
                 val target = (exoPlayer.currentPosition + delta * 1000L).coerceAtLeast(0L)
-                exoPlayer.seekTo(if (duration > 0L) target.coerceAtMost(duration) else target)
+                val clamped = if (dur > 0L) target.coerceAtMost(dur) else target
+                exoPlayer.seekTo(clamped)
+                currentPosition = clamped
+                onExplicitSeek(clamped, dur)
             },
             onSeekToPositionMs = { targetMs ->
-                exoPlayer.seekTo(targetMs.coerceAtLeast(0L))
+                val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: duration
+                val clamped = if (dur > 0L) targetMs.coerceIn(0L, dur) else targetMs.coerceAtLeast(0L)
+                exoPlayer.seekTo(clamped)
+                currentPosition = clamped
+                onExplicitSeek(clamped, dur)
             },
             onBrightnessChange = onBrightnessChange,
             onOpenSpeedSheet = onOpenSpeedSheet,

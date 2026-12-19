@@ -17,12 +17,15 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,8 +38,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -44,8 +45,6 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -54,9 +53,7 @@ import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -75,6 +72,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -83,9 +81,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -102,9 +102,13 @@ import com.example.domain.model.WatchStatus
 import com.example.ui.screens.home.CatalogFallbackHeroCard
 import com.example.ui.screens.home.DirectLinkDialog
 import com.example.ui.screens.home.MinimalPosterCard
+import com.example.ui.theme.AppVisualStyle
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.KoriPalette
+import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.LocalArcticTheme
+import com.example.ui.theme.backdropSource
+import com.example.ui.theme.rememberBackdropCaptureState
 
 private enum class SearchPickerSheet {
     GENRE,
@@ -123,302 +127,253 @@ fun SearchScreen(
     val history by viewModel.searchHistory.collectAsStateWithLifecycle()
     val savedBySlug by viewModel.savedStatusBySlug.collectAsStateWithLifecycle()
     val preset = LocalArcticTheme.current
+    val tokens = LocalAppDesign.current
+    val focusManager = LocalFocusManager.current
+    val density = LocalDensity.current
+    val searchBackdrop = rememberBackdropCaptureState(enabled = tokens.style == AppVisualStyle.GLASSMORPHISM)
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     var activePickerSheet by remember { mutableStateOf<SearchPickerSheet?>(null) }
     var showDirectLinkDialog by remember { mutableStateOf(false) }
+    var floatingHeaderHeightPx by remember { mutableIntStateOf(0) }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .padding(top = 10.dp),
-    ) {
-        // 1. Sticky Top Search Bar + Filter Toggle Button
-        Row(
+    val fallbackHeaderTop = statusBarTop + 74.dp + if (state.isFiltersExpanded) 244.dp else 0.dp
+    val contentTopPadding = if (floatingHeaderHeightPx > 0) {
+        with(density) { floatingHeaderHeightPx.toDp() }
+    } else {
+        fallbackHeaderTop
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        // Scrollable layer captured behind the frosted glass search pill & filter panel.
+        // Never wrap the overlays inside backdropSource to avoid recursive RenderNode loops.
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .fillMaxSize()
+                .backdropSource(searchBackdrop),
         ) {
-            OutlinedTextField(
-                value = state.filter.query,
-                onValueChange = viewModel::updateQuery,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("search_input"),
-                placeholder = {
-                    Text(
-                        text = "Buscar anime en animeav1…",
-                        color = KoriPalette.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(22.dp),
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = preset.primaryAccent,
-                    )
-                },
-                trailingIcon = {
-                    if (state.filter.query.isNotEmpty()) {
-                        IconButton(
-                            onClick = { viewModel.updateQuery("") },
-                            modifier = Modifier.testTag("search_clear_query"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Limpiar texto",
-                                tint = KoriPalette.TextSecondary,
-                            )
-                        }
-                    }
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { viewModel.submitSearch() }),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = preset.primaryAccent,
-                    unfocusedBorderColor = preset.glassBorder,
-                    focusedContainerColor = preset.glassSurfaceElevated.copy(alpha = 0.95f),
-                    unfocusedContainerColor = preset.glassSurfaceElevated.copy(alpha = 0.95f),
-                    focusedTextColor = KoriPalette.TextPrimary,
-                    unfocusedTextColor = KoriPalette.TextPrimary,
-                ),
-            )
-
-            Box {
-                Surface(
-                    modifier = Modifier.size(52.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    color = if (state.isFiltersExpanded || state.filter.activeFilterCount > 0) {
-                        preset.activePillBg
-                    } else {
-                        preset.glassSurfaceElevated.copy(alpha = 0.95f)
+            if (state.showZeroState) {
+                SearchZeroStateContent(
+                    history = history,
+                    onRestoreHistory = viewModel::restoreSearchHistory,
+                    onDeleteHistory = viewModel::deleteHistoryEntry,
+                    onClearHistory = viewModel::clearAllHistory,
+                    onQuickPreset = { cat, status, sort ->
+                        viewModel.applyQuickPreset(category = cat, status = status, sortOrder = sort)
                     },
-                    border = BorderStroke(
-                        1.dp,
-                        if (state.isFiltersExpanded || state.filter.activeFilterCount > 0) {
-                            preset.primaryAccent.copy(alpha = 0.7f)
-                        } else {
-                            preset.glassBorder
-                        },
-                    ),
-                ) {
-                    IconButton(
-                        onClick = viewModel::toggleFiltersExpanded,
-                        modifier = Modifier.testTag("search_filters_toggle"),
-                    ) {
-                        Icon(
-                            imageVector = if (state.isFiltersExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.Tune,
-                            contentDescription = "Mostrar u ocultar filtros",
-                            tint = if (state.isFiltersExpanded || state.filter.activeFilterCount > 0) {
-                                preset.primaryAccent
-                            } else {
-                                KoriPalette.TextPrimary
-                            },
-                        )
-                    }
-                }
-
-                if (state.filter.activeFilterCount > 0) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(2.dp),
-                        shape = CircleShape,
-                        color = preset.primaryAccent,
-                    ) {
-                        Text(
-                            text = "${state.filter.activeFilterCount}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = preset.onPrimaryAccent,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                        )
-                    }
-                }
+                    onOpenDirectLink = { showDirectLinkDialog = true },
+                    contentTopPadding = contentTopPadding,
+                    contentBottomPadding = contentBottomPadding,
+                )
+            } else {
+                SearchResultsGrid(
+                    state = state,
+                    savedBySlug = savedBySlug,
+                    contentTopPadding = contentTopPadding,
+                    contentBottomPadding = contentBottomPadding,
+                    onRefresh = viewModel::refresh,
+                    onClearFilters = viewModel::clearAllFilters,
+                    onOpenLink = { showDirectLinkDialog = true },
+                    onOpenAnime = onOpenAnime,
+                    onLoadNextPage = viewModel::loadNextPage,
+                )
             }
         }
 
-        // 2. Collapsible Compact 5-Filter Panel (Tipo, Género, Año, Estado, Ordenar por)
-        AnimatedVisibility(
-            visible = state.isFiltersExpanded,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+        // Floating sticky header (search pill + filter toggle + collapsible filter panel + active filter strip)
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .onSizeChanged { floatingHeaderHeightPx = it.height }
+                .statusBarsPadding()
+                .padding(top = 10.dp, bottom = 6.dp),
         ) {
-            GlassCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .testTag("search_filters_panel"),
-                shape = RoundedCornerShape(22.dp),
-                containerColor = preset.glassSurfaceElevated.copy(alpha = 0.94f),
-                contentPadding = PaddingValues(12.dp),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FilterList,
-                                contentDescription = null,
-                                tint = preset.primaryAccent,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = "Filtros del catálogo",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = KoriPalette.TextPrimary,
-                            )
-                        }
-
-                        if (state.filter.hasAnyFilterOrQuery) {
-                            TextButton(
-                                onClick = viewModel::clearAllFilters,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("search_clear_all_filters"),
-                            ) {
-                                Text(
-                                    text = "Restablecer",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = preset.primaryAccent,
-                                )
-                            }
-                        }
-                    }
-
-                    // Row 1: Tipo + Estado (Dropdowns)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        TypeDropdownSelector(
-                            selected = state.filter.category,
-                            onSelect = viewModel::selectCategory,
-                            modifier = Modifier.weight(1f),
-                        )
-                        StatusDropdownSelector(
-                            selected = state.filter.status,
-                            onSelect = viewModel::selectStatus,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-
-                    // Row 2: Género + Año (Compact Pickers opening fast bottom sheet)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FilterDropdownTrigger(
-                            label = "Género",
-                            valueText = if (state.filter.genre == AnimeGenreFilter.ALL) "Seleccionar" else state.filter.genre.label,
-                            isActive = state.filter.genre != AnimeGenreFilter.ALL,
-                            leadingIcon = Icons.Rounded.AutoAwesome,
-                            onClick = { activePickerSheet = SearchPickerSheet.GENRE },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("filter_trigger_genre"),
-                        )
-                        FilterDropdownTrigger(
-                            label = "Año",
-                            valueText = state.filter.year?.toString() ?: "Seleccionar",
-                            isActive = state.filter.year != null,
-                            leadingIcon = Icons.Rounded.CalendarMonth,
-                            onClick = { activePickerSheet = SearchPickerSheet.YEAR },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("filter_trigger_year"),
-                        )
-                    }
-
-                    // Row 3: Ordenar por (Dropdown)
-                    SortOrderDropdownSelector(
-                        selected = state.filter.sortOrder,
-                        onSelect = viewModel::selectSortOrder,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-        }
-
-        // 3. Compact Active Filters Strip (always visible when filters are selected and panel is collapsed)
-        if (!state.isFiltersExpanded && state.filter.activeFilterCount > 0) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (state.filter.category != AnimeCategory.ALL) {
-                    RemovableFilterPill(
-                        text = "Tipo: ${state.filter.category.shortFilterLabel}",
-                        onClear = { viewModel.selectCategory(AnimeCategory.ALL) },
-                    )
-                }
-                if (state.filter.genre != AnimeGenreFilter.ALL) {
-                    RemovableFilterPill(
-                        text = "Género: ${state.filter.genre.label}",
-                        onClear = { viewModel.selectGenre(AnimeGenreFilter.ALL) },
-                    )
-                }
-                if (state.filter.year != null) {
-                    RemovableFilterPill(
-                        text = "Año: ${state.filter.year}",
-                        onClear = { viewModel.selectYear(null) },
-                    )
-                }
-                if (state.filter.status != AnimeStatusFilter.ALL) {
-                    RemovableFilterPill(
-                        text = "Estado: ${state.filter.status.label}",
-                        onClear = { viewModel.selectStatus(AnimeStatusFilter.ALL) },
-                    )
-                }
-                if (state.filter.sortOrder != CatalogSortOrder.DEFAULT) {
-                    RemovableFilterPill(
-                        text = "Orden: ${state.filter.sortOrder.label}",
-                        onClear = { viewModel.selectSortOrder(CatalogSortOrder.DEFAULT) },
-                    )
+                AdaptiveSearchPillBar(
+                    query = state.filter.query,
+                    onQueryChange = viewModel::updateQuery,
+                    onSubmit = {
+                        focusManager.clearFocus()
+                        viewModel.submitSearch()
+                    },
+                    onClear = { viewModel.updateQuery("") },
+                    placeholder = "Buscar anime, película o OVA…",
+                    backdropCapture = searchBackdrop,
+                    modifier = Modifier.weight(1f),
+                )
+
+                AdaptiveFilterToggleButton(
+                    isExpanded = state.isFiltersExpanded,
+                    activeFilterCount = state.filter.activeFilterCount,
+                    onClick = {
+                        if (!state.isFiltersExpanded) focusManager.clearFocus()
+                        viewModel.toggleFiltersExpanded()
+                    },
+                    backdropCapture = searchBackdrop,
+                )
+            }
+
+            // Collapsible Compact 5-Filter Panel (Tipo, Estado, Género, Año, Ordenar por)
+            AnimatedVisibility(
+                visible = state.isFiltersExpanded,
+                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+            ) {
+                SearchFilterPanelContainer(
+                    backdropCapture = searchBackdrop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 10.dp)
+                        .testTag("search_filters_panel"),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FilterList,
+                                    contentDescription = null,
+                                    tint = preset.primaryAccent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Filtros del catálogo",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = KoriPalette.TextPrimary,
+                                )
+                            }
+
+                            if (state.filter.hasAnyFilterOrQuery) {
+                                TextButton(
+                                    onClick = viewModel::clearAllFilters,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("search_clear_all_filters"),
+                                ) {
+                                    Text(
+                                        text = "Restablecer",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = preset.primaryAccent,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Row 1: Tipo + Estado (Dropdowns)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TypeDropdownSelector(
+                                selected = state.filter.category,
+                                onSelect = viewModel::selectCategory,
+                                modifier = Modifier.weight(1f),
+                            )
+                            StatusDropdownSelector(
+                                selected = state.filter.status,
+                                onSelect = viewModel::selectStatus,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+
+                        // Row 2: Género + Año (Compact Pickers opening fast bottom sheet)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilterDropdownTrigger(
+                                label = "Género",
+                                valueText = if (state.filter.genre == AnimeGenreFilter.ALL) "Seleccionar" else state.filter.genre.label,
+                                isActive = state.filter.genre != AnimeGenreFilter.ALL,
+                                leadingIcon = Icons.Rounded.AutoAwesome,
+                                onClick = { activePickerSheet = SearchPickerSheet.GENRE },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("filter_trigger_genre"),
+                            )
+                            FilterDropdownTrigger(
+                                label = "Año",
+                                valueText = state.filter.year?.toString() ?: "Seleccionar",
+                                isActive = state.filter.year != null,
+                                leadingIcon = Icons.Rounded.CalendarMonth,
+                                onClick = { activePickerSheet = SearchPickerSheet.YEAR },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("filter_trigger_year"),
+                            )
+                        }
+
+                        // Row 3: Ordenar por (Dropdown)
+                        SortOrderDropdownSelector(
+                            selected = state.filter.sortOrder,
+                            onSelect = viewModel::selectSortOrder,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
-        }
 
-        // 4. Body: Zero-State Discovery OR Real Filtered Results Grid
-        if (state.showZeroState) {
-            SearchZeroStateContent(
-                history = history,
-                onRestoreHistory = viewModel::restoreSearchHistory,
-                onDeleteHistory = viewModel::deleteHistoryEntry,
-                onClearHistory = viewModel::clearAllHistory,
-                onQuickPreset = { cat, status, sort ->
-                    viewModel.applyQuickPreset(category = cat, status = status, sortOrder = sort)
-                },
-                onOpenDirectLink = { showDirectLinkDialog = true },
-                contentBottomPadding = contentBottomPadding,
-            )
-        } else {
-            SearchResultsGrid(
-                state = state,
-                savedBySlug = savedBySlug,
-                contentBottomPadding = contentBottomPadding,
-                onRefresh = viewModel::refresh,
-                onClearFilters = viewModel::clearAllFilters,
-                onOpenLink = { showDirectLinkDialog = true },
-                onOpenAnime = onOpenAnime,
-                onLoadNextPage = viewModel::loadNextPage,
-            )
+            // Compact Active Filters Strip (shown when filters are selected and panel is collapsed)
+            AnimatedVisibility(
+                visible = !state.isFiltersExpanded && state.filter.activeFilterCount > 0,
+                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (state.filter.category != AnimeCategory.ALL) {
+                        RemovableFilterPill(
+                            text = "Tipo: ${state.filter.category.shortFilterLabel}",
+                            onClear = { viewModel.selectCategory(AnimeCategory.ALL) },
+                        )
+                    }
+                    if (state.filter.genre != AnimeGenreFilter.ALL) {
+                        RemovableFilterPill(
+                            text = "Género: ${state.filter.genre.label}",
+                            onClear = { viewModel.selectGenre(AnimeGenreFilter.ALL) },
+                        )
+                    }
+                    if (state.filter.year != null) {
+                        RemovableFilterPill(
+                            text = "Año: ${state.filter.year}",
+                            onClear = { viewModel.selectYear(null) },
+                        )
+                    }
+                    if (state.filter.status != AnimeStatusFilter.ALL) {
+                        RemovableFilterPill(
+                            text = "Estado: ${state.filter.status.label}",
+                            onClear = { viewModel.selectStatus(AnimeStatusFilter.ALL) },
+                        )
+                    }
+                    if (state.filter.sortOrder != CatalogSortOrder.DEFAULT) {
+                        RemovableFilterPill(
+                            text = "Orden: ${state.filter.sortOrder.label}",
+                            onClear = { viewModel.selectSortOrder(CatalogSortOrder.DEFAULT) },
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -737,16 +692,31 @@ private fun FilterDropdownTrigger(
     modifier: Modifier = Modifier,
 ) {
     val preset = LocalArcticTheme.current
+    val tokens = LocalAppDesign.current
+    val isNeo = tokens.style == AppVisualStyle.NEOBRUTALISM
+    val triggerShape = when (tokens.style) {
+        AppVisualStyle.GLASSMORPHISM -> RoundedCornerShape(16.dp)
+        AppVisualStyle.NEOBRUTALISM -> tokens.shapes.input
+        AppVisualStyle.MATERIAL_3 -> RoundedCornerShape(14.dp)
+    }
     Surface(
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(triggerShape)
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
-        color = if (isActive) preset.activePillBg else preset.glassSurface,
+        shape = triggerShape,
+        color = when {
+            isActive -> preset.activePillBg
+            tokens.style == AppVisualStyle.GLASSMORPHISM -> preset.glassSurface.copy(alpha = if (tokens.isDark) 0.62f else 0.72f)
+            else -> preset.glassSurface
+        },
         border = BorderStroke(
-            1.dp,
-            if (isActive) preset.primaryAccent.copy(alpha = 0.7f) else preset.glassBorder,
+            width = if (isNeo) tokens.elevation.borderWidth else 1.dp,
+            color = when {
+                isNeo -> if (isActive) preset.primaryAccent else tokens.colors.border
+                isActive -> preset.primaryAccent.copy(alpha = 0.7f)
+                else -> preset.glassBorder
+            },
         ),
     ) {
         Row(
@@ -794,13 +764,19 @@ private fun RemovableFilterPill(
     onClear: () -> Unit,
 ) {
     val preset = LocalArcticTheme.current
+    val tokens = LocalAppDesign.current
+    val isNeo = tokens.style == AppVisualStyle.NEOBRUTALISM
+    val pillShape = tokens.shapes.pill
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = pillShape,
         color = preset.activePillBg,
-        border = BorderStroke(1.dp, preset.primaryAccent.copy(alpha = 0.55f)),
+        border = BorderStroke(
+            width = if (isNeo) tokens.elevation.borderWidth else 1.dp,
+            color = if (isNeo) tokens.colors.border else preset.primaryAccent.copy(alpha = 0.55f),
+        ),
         modifier = Modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(pillShape)
             .clickable(onClick = onClear),
     ) {
         Row(
@@ -833,6 +809,7 @@ private fun SearchZeroStateContent(
     onClearHistory: () -> Unit,
     onQuickPreset: (AnimeCategory, AnimeStatusFilter, CatalogSortOrder) -> Unit,
     onOpenDirectLink: () -> Unit,
+    contentTopPadding: Dp,
     contentBottomPadding: Dp,
 ) {
     val preset = LocalArcticTheme.current
@@ -843,7 +820,7 @@ private fun SearchZeroStateContent(
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
-            top = 6.dp,
+            top = contentTopPadding + 8.dp,
             bottom = contentBottomPadding + 20.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -990,13 +967,22 @@ private fun QuickSearchPresetChip(
     onClick: () -> Unit,
 ) {
     val preset = LocalArcticTheme.current
+    val tokens = LocalAppDesign.current
+    val isNeo = tokens.style == AppVisualStyle.NEOBRUTALISM
+    val chipShape = tokens.shapes.chip
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = preset.glassSurfaceElevated,
-        border = BorderStroke(1.dp, preset.glassBorder),
+        shape = chipShape,
+        color = when (tokens.style) {
+            AppVisualStyle.GLASSMORPHISM -> preset.glassSurfaceElevated.copy(alpha = if (tokens.isDark) 0.72f else 0.80f)
+            else -> preset.glassSurfaceElevated
+        },
+        border = BorderStroke(
+            width = if (isNeo) tokens.elevation.borderWidth else 1.dp,
+            color = if (isNeo) tokens.colors.border else preset.glassBorder,
+        ),
         modifier = Modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(chipShape)
             .clickable(onClick = onClick),
     ) {
         Row(
@@ -1023,6 +1009,7 @@ private fun QuickSearchPresetChip(
 private fun SearchResultsGrid(
     state: SearchUiState,
     savedBySlug: Map<String, com.example.data.local.SavedAnimeEntity>,
+    contentTopPadding: Dp,
     contentBottomPadding: Dp,
     onRefresh: () -> Unit,
     onClearFilters: () -> Unit,
@@ -1039,7 +1026,7 @@ private fun SearchResultsGrid(
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
-            top = 6.dp,
+            top = contentTopPadding + 8.dp,
             bottom = contentBottomPadding + 16.dp,
         ),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1100,7 +1087,7 @@ private fun SearchResultsGrid(
                     ) {
                         CircularProgressIndicator(color = preset.primaryAccent)
                         Text(
-                            text = "Consultando catálogo en animeav1.com…",
+                            text = "Consultando catálogo…",
                             style = MaterialTheme.typography.bodyMedium,
                             color = KoriPalette.TextSecondary,
                             textAlign = TextAlign.Center,

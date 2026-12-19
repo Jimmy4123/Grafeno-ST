@@ -1359,7 +1359,7 @@ fun GlobalCommentIdentityHeader(
                     verticalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
                     VerifiedIdentityName(
-                        text = profile.username,
+                        text = handleText,
                         profile = profile,
                         styleOverride = identity,
                         isKnownAdmin = isKnownAdmin,
@@ -1369,20 +1369,15 @@ fun GlobalCommentIdentityHeader(
                         badgeSize = 14.dp,
                         animateBadge = animate,
                     )
-                    val metaLine = remember(profile.formattedHandle, subtitle) {
-                        if (profile.formattedHandle.isNotBlank() && subtitle.isNotBlank()) {
-                            "${profile.formattedHandle} · $subtitle"
-                        } else {
-                            profile.formattedHandle.ifBlank { subtitle }
-                        }
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = KoriPalette.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    Text(
-                        text = metaLine,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        color = KoriPalette.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
         }

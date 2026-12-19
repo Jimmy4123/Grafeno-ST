@@ -77,6 +77,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -84,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.R
 import com.example.core.network.UrlSecurity
 import com.example.domain.model.GenreStatEntry
 import com.example.domain.model.PinnedFavoriteAnime
@@ -119,8 +121,6 @@ fun ProfileHeroShowcaseCard(
     onToggleAudioMute: (() -> Unit)? = null,
     isKnownAdmin: Boolean = false,
     topInsetPadding: Dp = 0.dp,
-    audioToggleTopPadding: Dp = 10.dp,
-    audioToggleEndPadding: Dp = 14.dp,
     modifier: Modifier = Modifier,
 ) {
     val presetTheme = LocalArcticTheme.current
@@ -183,51 +183,9 @@ fun ProfileHeroShowcaseCard(
                     .fillMaxWidth()
                     .height(bannerHeight),
             ) {
-                if (profile.hasBannerAudioOrVideo && onToggleAudioMute != null) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(
-                                top = audioToggleTopPadding,
-                                end = audioToggleEndPadding,
-                            )
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onToggleAudioMute)
-                            .testTag("profile_banner_audio_toggle"),
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.28f),
-                        border = BorderStroke(
-                            1.dp,
-                            if (!isAudioMuted) {
-                                presetTheme.primaryAccent.copy(alpha = 0.45f)
-                            } else {
-                                Color.White.copy(alpha = 0.16f)
-                            },
-                        ),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isAudioMuted) {
-                                    Icons.AutoMirrored.Rounded.VolumeOff
-                                } else {
-                                    Icons.AutoMirrored.Rounded.VolumeUp
-                                },
-                                contentDescription = if (isAudioMuted) {
-                                    "Activar sonido del banner"
-                                } else {
-                                    "Silenciar sonido del banner"
-                                },
-                                tint = if (isAudioMuted) {
-                                    Color.White.copy(alpha = 0.72f)
-                                } else {
-                                    Color.White.copy(alpha = 0.92f)
-                                },
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                }
+                val showAudioToggle = profile.hasBannerAudioOrVideo && onToggleAudioMute != null
+                var identityColumnHeightPx by remember { mutableIntStateOf(0) }
+                var usernameLineHeightPx by remember { mutableIntStateOf(0) }
 
                 // Bottom-anchored avatar + identity
                 val avatarSize = 86.dp
@@ -274,91 +232,62 @@ fun ProfileHeroShowcaseCard(
                     val effectiveIdentity = remember(profile, isKnownAdmin) {
                         com.example.domain.model.AdminIdentityCatalog.resolveEffective(profile, isKnownAdmin)
                     }
-                    val accentText = KoriPalette.AccentText
-                    val handleColor = remember(effectiveIdentity.handleAccentHex, accentText) {
-                        if (effectiveIdentity.handleAccentHex.isNotBlank()) {
-                            parseIdentityHex(effectiveIdentity.handleAccentHex, accentText)
-                        } else {
-                            accentText
-                        }
-                    }
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(bottom = 2.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                            .padding(bottom = 2.dp)
+                            .onSizeChanged { identityColumnHeightPx = it.height },
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         VerifiedIdentityName(
-                            text = profile.username,
+                            text = profile.displayIdentity,
                             profile = profile,
                             styleOverride = effectiveIdentity,
                             isKnownAdmin = isKnownAdmin,
-                            textStyle = MaterialTheme.typography.headlineSmall,
+                            textStyle = MaterialTheme.typography.titleLarge,
                             defaultColor = KoriPalette.TextPrimary,
                             fontWeight = FontWeight.Bold,
-                            badgeSize = 19.dp,
+                            badgeSize = 18.dp,
                             showPresenceDot = true,
+                            modifier = Modifier
+                                .padding(end = if (showAudioToggle) 32.dp else 0.dp)
+                                .onSizeChanged { usernameLineHeightPx = it.height },
                         )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (profile.formattedHandle.isNotBlank()) {
-                                if (effectiveIdentity.handleHighlight) {
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = handleColor.copy(alpha = 0.16f),
-                                        border = BorderStroke(0.75.dp, handleColor.copy(alpha = 0.35f)),
-                                    ) {
-                                        Text(
-                                            text = profile.formattedHandle,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = handleColor,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                        )
-                                    }
-                                } else {
-                                    Text(
-                                        text = profile.formattedHandle,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = handleColor,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            if (effectiveIdentity.staffTitle.isNotBlank()) {
-                                AdminStaffTitleChip(style = effectiveIdentity)
-                            }
-                        }
-                        if (profile.currentStatus.isNotBlank()) {
-                            Surface(
-                                shape = CircleShape,
-                                color = presetTheme.bgBottom.copy(alpha = 0.78f),
-                                border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.42f)),
+                        val hasStaffTitle = effectiveIdentity.staffTitle.isNotBlank()
+                        if (hasStaffTitle || profile.currentStatus.isNotBlank()) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(KoriPalette.BadgeEmerald),
-                                    )
-                                    Text(
-                                        text = profile.currentStatus,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = KoriPalette.TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                if (hasStaffTitle) {
+                                    AdminStaffTitleChip(style = effectiveIdentity)
+                                }
+                                if (profile.currentStatus.isNotBlank()) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = presetTheme.bgBottom.copy(alpha = 0.78f),
+                                        border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.42f)),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(KoriPalette.BadgeEmerald),
+                                            )
+                                            Text(
+                                                text = profile.currentStatus,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = KoriPalette.TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         } else if (cleanBadges.isNotEmpty()) {
@@ -370,6 +299,56 @@ fun ProfileHeroShowcaseCard(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        if (hasStaffTitle && profile.currentStatus.isBlank() && cleanBadges.isNotEmpty()) {
+                            Text(
+                                text = cleanBadges.joinToString(" • "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = KoriPalette.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                if (showAudioToggle) {
+                    val audioButtonBottomPadding = remember(identityColumnHeightPx, usernameLineHeightPx, density) {
+                        if (identityColumnHeightPx > 0 && usernameLineHeightPx > 0) {
+                            val centerFromBottom = 14.dp + with(density) {
+                                (identityColumnHeightPx - usernameLineHeightPx / 2f).toDp()
+                            }
+                            (centerFromBottom - 24.dp).coerceAtLeast(0.dp)
+                        } else {
+                            48.dp
+                        }
+                    }
+                    IconButton(
+                        onClick = onToggleAudioMute,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 4.dp, bottom = audioButtonBottomPadding)
+                            .testTag("profile_banner_audio_toggle"),
+                    ) {
+                        Icon(
+                            imageVector = if (isAudioMuted) {
+                                Icons.AutoMirrored.Rounded.VolumeOff
+                            } else {
+                                Icons.AutoMirrored.Rounded.VolumeUp
+                            },
+                            contentDescription = stringResource(
+                                if (isAudioMuted) {
+                                    R.string.profile_banner_audio_unmute
+                                } else {
+                                    R.string.profile_banner_audio_mute
+                                },
+                            ),
+                            tint = if (isAudioMuted) {
+                                KoriPalette.TextMuted.copy(alpha = 0.62f)
+                            } else {
+                                KoriPalette.TextSecondary.copy(alpha = 0.78f)
+                            },
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
             }

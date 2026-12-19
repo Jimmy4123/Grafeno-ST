@@ -922,7 +922,7 @@ private fun FrameInteractivePreview(
             }
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 VerifiedIdentityName(
-                    text = if (isProfile) profile.username else profile.formattedHandle.ifBlank { profile.username },
+                    text = profile.displayIdentity,
                     profile = profile,
                     textStyle = if (isProfile) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
                     defaultColor = KoriPalette.TextPrimary,
@@ -1014,7 +1014,7 @@ private fun BannerInteractivePreview(
                     animate = false,
                 )
                 VerifiedIdentityName(
-                    text = profile.username,
+                    text = profile.displayIdentity,
                     profile = profile,
                     textStyle = MaterialTheme.typography.titleSmall,
                     defaultColor = KoriPalette.TextPrimary.copy(alpha = 0.9f),
@@ -1050,7 +1050,7 @@ private fun BannerInteractivePreview(
                     animate = false,
                 )
                 VerifiedIdentityName(
-                    text = profile.formattedHandle.ifBlank { profile.username },
+                    text = profile.displayIdentity,
                     profile = profile,
                     textStyle = MaterialTheme.typography.labelLarge,
                     defaultColor = KoriPalette.TextPrimary,

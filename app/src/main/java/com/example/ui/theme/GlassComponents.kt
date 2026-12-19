@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -49,6 +50,7 @@ fun ArcticBackdrop(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .clipToBounds()
             .drawBehind {
                 drawRect(
                     brush = Brush.verticalGradient(

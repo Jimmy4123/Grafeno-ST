@@ -7,6 +7,7 @@ import com.example.core.network.AnimeAv1HttpClient
 import com.example.data.local.KoriDatabase
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.player.ServerPrewarmEngine
+import com.example.data.player.VideoPreloadManager
 import com.example.data.repository.AnimeRepository
 import com.example.data.scraper.AnimeAv1RemoteDataSource
 import com.example.domain.model.AudioTrackType
@@ -175,8 +176,9 @@ class WebEmbedPlayerBridgeTest {
         val http = AnimeAv1HttpClient(context)
         val remote = AnimeAv1RemoteDataSource(http)
         val engine = ServerPrewarmEngine(remote, db.koriDao())
+        val preloadManager = VideoPreloadManager(context, http)
         val prefs = UserPreferencesRepository(context)
-        val repo = AnimeRepository(context, http, remote, db.koriDao(), prefs, engine)
+        val repo = AnimeRepository(context, http, remote, db.koriDao(), prefs, engine, preloadManager)
 
         val vm = PlayerViewModel(
             slug = "frieren",

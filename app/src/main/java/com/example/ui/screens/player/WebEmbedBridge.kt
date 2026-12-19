@@ -74,6 +74,7 @@ object WebEmbedBridge {
           var boundVideo = null;
           var desiredCover = false;
           var desiredRate = null;
+          var pendingSeekSec = null;
           var lastEmitMs = 0;
           var isTop = false;
           try { isTop = (window === window.top); } catch (_) { isTop = false; }
@@ -180,6 +181,22 @@ object WebEmbedBridge {
             return best;
           }
 
+          function applyPendingSeek(v) {
+            if (!v || pendingSeekSec === null || !isFinite(pendingSeekSec)) return false;
+            if ((v.readyState || 0) < 1) return false;
+            var target = Math.max(0, pendingSeekSec);
+            if (isFinite(v.duration) && v.duration > 0) {
+              target = Math.min(Math.max(0, v.duration - 0.5), target);
+            }
+            try {
+              v.currentTime = target;
+              pendingSeekSec = null;
+              return true;
+            } catch (_) {
+              return false;
+            }
+          }
+
           function applyVideoPreferences(v) {
             if (!v) return;
             v.controls = false;
@@ -189,6 +206,7 @@ object WebEmbedBridge {
             if (desiredRate !== null && isFinite(desiredRate) && Math.abs((v.playbackRate || 1) - desiredRate) > 0.01) {
               try { v.playbackRate = desiredRate; } catch (_) {}
             }
+            applyPendingSeek(v);
           }
 
           function ensureValidVideo() {
@@ -302,12 +320,21 @@ object WebEmbedBridge {
                 emitState(true);
                 break;
               case 'seekTo':
-                if (v && typeof data.time === 'number' && isFinite(data.time)) {
+                if (typeof data.time === 'number' && isFinite(data.time)) {
                   var target = Math.max(0, data.time);
-                  if (isFinite(v.duration) && v.duration > 0) {
-                    target = Math.min(v.duration, target);
+                  if (v && (v.readyState || 0) >= 1) {
+                    if (isFinite(v.duration) && v.duration > 0) {
+                      target = Math.min(Math.max(0, v.duration - 0.5), target);
+                    }
+                    try {
+                      v.currentTime = target;
+                      pendingSeekSec = null;
+                    } catch (_) {
+                      pendingSeekSec = target;
+                    }
+                  } else {
+                    pendingSeekSec = target;
                   }
-                  v.currentTime = target;
                 }
                 emitState(true);
                 break;

@@ -930,7 +930,7 @@ private fun AdminCommunityAccountsDirectory(
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                         VerifiedIdentityName(
-                                            text = user.username, profile = user,
+                                            text = user.displayIdentity, profile = user,
                                             textStyle = MaterialTheme.typography.titleSmall,
                                             defaultColor = KoriPalette.TextPrimary,
                                             badgeSize = 14.dp, animateBadge = false,
@@ -947,7 +947,6 @@ private fun AdminCommunityAccountsDirectory(
                                     }
                                     Text(
                                         text = buildString {
-                                            if (user.formattedHandle.isNotBlank()) append("${user.formattedHandle} • ")
                                             append("${user.watchedEpisodesCount} eps")
                                             if ((userGrant?.penaltyPoints ?: 0) > 0) append(" • -${userGrant?.penaltyPoints} pts")
                                             if (userReportsRecv.isNotEmpty()) append(" • ${userReportsRecv.size} rep.")
@@ -1290,7 +1289,7 @@ private fun ForceRenameHandleDialog(
         title = { Text("Renombrar @usuario") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Actual: ${user.username} (${user.formattedHandle.ifBlank { "sin @" }})", style = MaterialTheme.typography.bodySmall, color = KoriPalette.TextSecondary)
+                Text("Actual: ${user.formattedHandle.ifBlank { "sin @" }}", style = MaterialTheme.typography.bodySmall, color = KoriPalette.TextSecondary)
                 OutlinedTextField(
                     value = newHandleInput,
                     onValueChange = { if (it.length <= 26) newHandleInput = it },

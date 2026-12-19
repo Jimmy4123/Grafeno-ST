@@ -102,7 +102,8 @@ fun EmbedIframeWebView(
     onPlaybackIntentChanged: (Boolean) -> Unit,
     onActiveTick: (Long, Float) -> Unit,
     onPersistProgress: (Long, Long) -> Unit,
-    onPositionChanged: (Long) -> Unit,
+    onPositionChanged: (Long, Long) -> Unit,
+    onExplicitSeek: (Long, Long) -> Unit = { _, _ -> },
     onFlushTelemetry: () -> Unit,
     onPassiveStreamDetected: (WebEmbedStreamObserver.ObservedMediaRequest) -> Unit,
     onEmbedFailed: (String, Int) -> Unit,
@@ -135,6 +136,7 @@ fun EmbedIframeWebView(
     val currentOnActiveTick by rememberUpdatedState(onActiveTick)
     val currentOnPersistProgress by rememberUpdatedState(onPersistProgress)
     val currentOnPositionChanged by rememberUpdatedState(onPositionChanged)
+    val currentOnExplicitSeek by rememberUpdatedState(onExplicitSeek)
     val currentOnFlushTelemetry by rememberUpdatedState(onFlushTelemetry)
     val currentOnPassiveStreamDetected by rememberUpdatedState(onPassiveStreamDetected)
     val currentOnEmbedFailed by rememberUpdatedState(onEmbedFailed)
@@ -145,6 +147,7 @@ fun EmbedIframeWebView(
     var hasLoaded by remember { mutableStateOf(false) }
     var didAutoTap by remember { mutableStateOf(false) }
     var didInitialSeek by remember { mutableStateOf(false) }
+    var lockedResumePositionMs by remember(embedUrl, episodeNumber) { mutableStateOf(initialPositionMs) }
     var renderRecoveryCount by remember { mutableIntStateOf(0) }
     var loadGeneration by remember { mutableIntStateOf(0) }
     var primaryProxyVersion by remember { mutableIntStateOf(0) }
@@ -161,11 +164,12 @@ fun EmbedIframeWebView(
     val primaryVideoProxyRef = remember { AtomicReference<JavaScriptReplyProxy?>(null) }
     val scriptHandlerRef = remember { AtomicReference<ScriptHandler?>(null) }
 
-    LaunchedEffect(embedUrl, refererBase) {
+    LaunchedEffect(embedUrl, refererBase, episodeNumber) {
         didTriggerError = false
         hasLoaded = false
         didAutoTap = false
         didInitialSeek = false
+        lockedResumePositionMs = currentInitialPositionMs
         bridgeState = WebVideoBridgeState()
         primaryProxyVersion = 0
         lastReportedPosRef.set(-1L)
@@ -248,12 +252,13 @@ fun EmbedIframeWebView(
                                         primaryVideoProxyRef.set(replyProxy)
                                         if (changed) primaryProxyVersion++
                                         bridgeState = parsed.state
-                                        if (parsed.state.currentTimeSec > 0f || didInitialSeek || currentInitialPositionMs <= 3_000L) {
+                                        if (parsed.state.currentTimeSec > 0.5f || didInitialSeek || lockedResumePositionMs <= 3_000L) {
                                             val posMs = (parsed.state.currentTimeSec * 1000f).toLong().coerceAtLeast(0L)
+                                            val durMs = (parsed.state.durationSec * 1000f).toLong().coerceAtLeast(0L)
                                             val prev = lastReportedPosRef.get()
                                             if (prev < 0L || kotlin.math.abs(posMs - prev) >= 500L) {
                                                 lastReportedPosRef.set(posMs)
-                                                currentOnPositionChanged(posMs)
+                                                currentOnPositionChanged(posMs, durMs)
                                             }
                                         }
                                     }
@@ -448,16 +453,31 @@ fun EmbedIframeWebView(
         }
     }
 
-    // Recupera el minuto exacto al cambiar de servidor o reanudar episodio
-    LaunchedEffect(embedUrl, loadGeneration, initialPositionMs, bridgeState.hasVideo, bridgeState.durationSec) {
-        if (!didInitialSeek && initialPositionMs > 3_000L && bridgeState.hasVideo && bridgeState.durationSec > 5f) {
+    // Recupera el minuto exacto al cambiar de servidor o reanudar episodio (con verificación de reintento)
+    LaunchedEffect(embedUrl, loadGeneration, episodeNumber, bridgeState.hasVideo, bridgeState.durationSec) {
+        val resumeMs = lockedResumePositionMs
+        if (!didInitialSeek && resumeMs > 3_000L && bridgeState.hasVideo && bridgeState.durationSec > 5f) {
             didInitialSeek = true
-            val targetSec = (initialPositionMs / 1000f).coerceAtMost((bridgeState.durationSec - 2f).coerceAtLeast(0f))
+            val targetSec = (resumeMs / 1000f).coerceAtMost((bridgeState.durationSec - 2f).coerceAtLeast(0f))
             sendBridgeCommand(WebEmbedBridge.Command.SeekTo(targetSec))
             sendBridgeCommand(WebEmbedBridge.Command.SetPlaybackRate(currentPlaybackSpeed))
             sendBridgeCommand(WebEmbedBridge.Command.SetObjectFit(currentUseCropScale))
             if (currentShouldAutoPlay && !bridgeState.isPlaying) {
                 sendBridgeCommand(WebEmbedBridge.Command.Play)
+            }
+            // Algunos players HLS/JS descartan el primer seek antes de cargar el buffer inicial
+            repeat(3) {
+                delay(800L)
+                if (isDisposedRef.get()) return@LaunchedEffect
+                val latest = currentBridgeState
+                if (!latest.hasVideo) return@repeat
+                if (kotlin.math.abs(latest.currentTimeSec - targetSec) <= 6f || latest.currentTimeSec > 5f) {
+                    return@LaunchedEffect
+                }
+                sendBridgeCommand(WebEmbedBridge.Command.SeekTo(targetSec))
+                if (currentShouldAutoPlay && !latest.isPlaying) {
+                    sendBridgeCommand(WebEmbedBridge.Command.Play)
+                }
             }
         }
     }
@@ -567,6 +587,7 @@ fun EmbedIframeWebView(
         hasLoaded = false
         didAutoTap = false
         didInitialSeek = false
+        lockedResumePositionMs = currentInitialPositionMs
         bridgeState = WebVideoBridgeState()
         retiredProxies.addAll(replyProxies)
         replyProxies.clear()
@@ -584,12 +605,22 @@ fun EmbedIframeWebView(
             .replace("'", "&#39;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")
+        val embedOrigin = safeOriginPatternFor(safeEmbedUrl)
+        val preconnectTags = if (embedOrigin != null) {
+            """
+              <link rel="dns-prefetch" href="$embedOrigin">
+              <link rel="preconnect" href="$embedOrigin" crossorigin>
+            """.trimIndent()
+        } else {
+            ""
+        }
         val iframeDocument = """
             <!DOCTYPE html>
             <html>
             <head>
               <meta charset="utf-8">
               <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+              $preconnectTags
               <style>
                 * { margin: 0; padding: 0; box-sizing: border-box; }
                 html, body { width: 100%; height: 100%; background: #000; overflow: hidden; }
@@ -675,7 +706,10 @@ fun EmbedIframeWebView(
             )
         } else {
             AndroidView(
-                factory = { webView },
+                factory = {
+                    (webView.parent as? ViewGroup)?.removeView(webView)
+                    webView
+                },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -703,6 +737,12 @@ fun EmbedIframeWebView(
             onPlayPause = {
                 val wantsPlay = !bridgeState.isPlaying
                 currentOnPlaybackIntentChanged(wantsPlay)
+                if (!wantsPlay && bridgeState.hasVideo && bridgeState.currentTimeSec > 0f) {
+                    currentOnPersistProgress(
+                        (bridgeState.currentTimeSec * 1000f).toLong(),
+                        (bridgeState.durationSec * 1000f).toLong(),
+                    )
+                }
                 if (bridgeState.hasVideo) {
                     sendBridgeCommand(
                         if (wantsPlay) WebEmbedBridge.Command.Play else WebEmbedBridge.Command.Pause,
@@ -720,10 +760,21 @@ fun EmbedIframeWebView(
                 }
             },
             onSeekBySeconds = { delta ->
+                val targetSec = (bridgeState.currentTimeSec + delta.toFloat()).coerceAtLeast(0f).let {
+                    if (bridgeState.durationSec > 0f) it.coerceAtMost(bridgeState.durationSec) else it
+                }
+                val targetMs = (targetSec * 1000f).toLong()
+                val durMs = (bridgeState.durationSec * 1000f).toLong().coerceAtLeast(0L)
+                lastReportedPosRef.set(targetMs)
+                currentOnExplicitSeek(targetMs, durMs)
                 sendBridgeCommand(WebEmbedBridge.Command.SeekBy(delta.toFloat()))
             },
             onSeekToPositionMs = { targetMs ->
-                sendBridgeCommand(WebEmbedBridge.Command.SeekTo(targetMs / 1000f))
+                val durMs = (bridgeState.durationSec * 1000f).toLong().coerceAtLeast(0L)
+                val safeTarget = if (durMs > 0L) targetMs.coerceIn(0L, durMs) else targetMs.coerceAtLeast(0L)
+                lastReportedPosRef.set(safeTarget)
+                currentOnExplicitSeek(safeTarget, durMs)
+                sendBridgeCommand(WebEmbedBridge.Command.SeekTo(safeTarget / 1000f))
             },
             onBrightnessChange = onBrightnessChange,
             onOpenSpeedSheet = onOpenSpeedSheet,

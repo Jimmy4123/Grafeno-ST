@@ -192,8 +192,7 @@ fun LazyListScope.adminGiftsTabItems(
             val matchedProfile = users.firstOrNull { it.userId == grant.userId }
             val matchedLabel = when {
                 matchedProfile == null -> "UID: ${grant.userId.take(14)}…"
-                matchedProfile.formattedHandle.isNotBlank() -> "${matchedProfile.username} (${matchedProfile.formattedHandle})"
-                else -> matchedProfile.username
+                else -> matchedProfile.displayIdentity
             }
             var confirmReset by remember(grant.userId) { mutableStateOf(false) }
 
@@ -435,17 +434,12 @@ private fun AdminGiftComposerCard(
                                             username = user.username, frameConfig = user.activeFrame,
                                             size = 28.dp, animate = false,
                                         )
-                                        Column {
-                                            VerifiedIdentityName(
-                                                text = user.username, profile = user,
-                                                textStyle = MaterialTheme.typography.labelMedium,
-                                                defaultColor = if (selected) presetTheme.primaryAccent else KoriPalette.TextPrimary,
-                                                badgeSize = 13.dp, animateBadge = false,
-                                            )
-                                            if (user.formattedHandle.isNotBlank()) {
-                                                Text(user.formattedHandle, style = MaterialTheme.typography.labelSmall, color = KoriPalette.TextMuted)
-                                            }
-                                        }
+                                        VerifiedIdentityName(
+                                            text = user.displayIdentity, profile = user,
+                                            textStyle = MaterialTheme.typography.labelMedium,
+                                            defaultColor = if (selected) presetTheme.primaryAccent else KoriPalette.TextPrimary,
+                                            badgeSize = 13.dp, animateBadge = false,
+                                        )
                                     }
                                 }
                             }

@@ -40,11 +40,12 @@
     <string name="profile_tab_inventory">Inventario</string>
     <string name="profile_tab_community">Comunidad</string>
     <string name="profile_edit_title">Editar perfil</string>
-    <string name="profile_field_username">Nombre público</string>
-    <string name="profile_field_handle">Usuario único (@)</string>
+    <string name="profile_field_handle">Nombre de usuario (@)</string>
     <string name="profile_field_bio">Biografía</string>
     <string name="profile_field_status">Estado actual</string>
     <string name="profile_save_changes">Guardar cambios</string>
+    <string name="profile_banner_audio_unmute">Activar sonido del banner</string>
+    <string name="profile_banner_audio_mute">Silenciar sonido del banner</string>
     <string name="public_library_section">Biblioteca pública</string>
     <string name="admin_store_title">Panel de Administración</string>
     <string name="admin_console_title">Consola de Administración</string>

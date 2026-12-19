@@ -101,13 +101,14 @@ fun EpisodeCommentsSection(
         viewModel.bindEpisode(slug = slug, episodeNumber = episodeNumber)
     }
 
-    ArcticBackdrop(
+    val design = LocalAppDesign.current
+    Column(
         modifier = modifier
             .fillMaxSize()
+            .background(design.colors.bgMid)
             .imePadding()
             .testTag("player_comments_slot"),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
             // Section header: Title + count + sort chips + rules button
             CommentsHeaderBar(
                 totalCount = state.totalVisibleCount,
@@ -169,7 +170,7 @@ fun EpisodeCommentsSection(
             }
 
             // Scrollable comments area extends beneath the semi-transparent blurred composer pill
-            Box(
+            ArcticBackdrop(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -295,7 +296,6 @@ fun EpisodeCommentsSection(
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
-        }
     }
 
     if (state.showRulesDialog) {

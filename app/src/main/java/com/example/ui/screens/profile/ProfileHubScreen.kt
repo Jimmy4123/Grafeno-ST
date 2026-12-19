@@ -180,7 +180,8 @@ fun ProfileHubScreen(
     var pendingPurchaseItem by remember { mutableStateOf<StoreCosmeticItem?>(null) }
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
-    var isBannerAudioMuted by remember { mutableStateOf(false) }
+    val isBannerAudioMutedState by viewModel.isBannerAudioMuted.collectAsStateWithLifecycle()
+    val isBannerAudioMuted = isBannerAudioMutedState ?: true
 
     val handleEventCtaLocally: (GlobalEventAnnouncement) -> Unit = { event ->
         when (event.ctaType) {
@@ -259,7 +260,10 @@ fun ProfileHubScreen(
 
     ProfileBannerAudioPlayer(
         audioConfig = ownProfile.bannerAudio,
-        enabled = activeHubTab == ProfileHubTab.MY_PROFILE && !showEditSheet && pendingPurchaseItem == null,
+        enabled = activeHubTab == ProfileHubTab.MY_PROFILE &&
+            !showEditSheet &&
+            pendingPurchaseItem == null &&
+            isBannerAudioMutedState != null,
         muted = isBannerAudioMuted,
     )
 
@@ -338,16 +342,6 @@ fun ProfileHubScreen(
                         ProfileHubTab.MY_PROFILE -> {
                             // 1. Unified Edge-to-Edge Hero Showcase (banner flows behind top bar)
                             item(key = "own_hero") {
-                                val audioToggleTop = androidx.compose.ui.unit.lerp(
-                                    statusBarTopPadding + 68.dp,
-                                    statusBarTopPadding + 10.dp,
-                                    dockProgress,
-                                )
-                                val audioToggleEnd = androidx.compose.ui.unit.lerp(
-                                    14.dp,
-                                    48.dp,
-                                    dockProgress,
-                                )
                                 ProfileHeroShowcaseCard(
                                     profile = ownProfile,
                                     isOwnProfile = true,
@@ -383,11 +377,9 @@ fun ProfileHubScreen(
                                     isConnectingGoogle = isSigningIn,
                                     authError = authError,
                                     isAudioMuted = isBannerAudioMuted,
-                                    onToggleAudioMute = { isBannerAudioMuted = !isBannerAudioMuted },
+                                    onToggleAudioMute = { viewModel.toggleBannerAudioMuted() },
                                     isKnownAdmin = adminAccess.hasAnyAccess,
                                     topInsetPadding = statusBarTopPadding + 74.dp,
-                                    audioToggleTopPadding = audioToggleTop,
-                                    audioToggleEndPadding = audioToggleEnd,
                                 )
                             }
 

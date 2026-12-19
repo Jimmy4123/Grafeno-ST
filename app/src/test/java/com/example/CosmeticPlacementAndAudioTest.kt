@@ -10,6 +10,8 @@ import com.example.domain.model.BannerAudioSourceType
 import com.example.domain.model.CosmeticPlacementBounds
 import com.example.domain.model.CosmeticPlacementConfig
 import com.example.domain.model.MediaSourceType
+import com.example.domain.model.ModularEffectConfig
+import com.example.domain.model.ProfileEffectType
 import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.StoreCategory
 import com.example.domain.model.StoreCosmeticItem
@@ -148,5 +150,48 @@ class CosmeticPlacementAndAudioTest {
         assertEquals(audio.audioValue, restoredProfile.bannerAudio.audioValue)
         assertEquals(placement, cosmeticPlacementFromMap(placement.toFirestoreMap()))
         assertEquals(audio, bannerAudioFromMap(audio.toFirestoreMap()))
+    }
+
+    @Test
+    fun `profile effects default to disabled and unknown names fall back to NONE`() {
+        assertEquals(ProfileEffectType.NONE, ModularEffectConfig().effectType)
+        assertEquals(ProfileEffectType.NONE, ProfileEffectType.fromName(null))
+        assertEquals(ProfileEffectType.NONE, ProfileEffectType.fromName(""))
+        assertEquals(ProfileEffectType.NONE, ProfileEffectType.fromName("UNKNOWN_EFFECT"))
+
+        val defaultProfile = PublicUserProfile(userId = "uid_default")
+        assertFalse(defaultProfile.hasVisibleEffect)
+
+        val withEffect = defaultProfile.copy(
+            activeEffect = ModularEffectConfig(effectType = ProfileEffectType.ORBIT_HALO),
+        )
+        assertTrue(withEffect.hasVisibleEffect)
+    }
+
+    @Test
+    fun `displayIdentity prefers unique handle and falls back safely for legacy profiles`() {
+        val withHandle = PublicUserProfile(
+            userId = "u1",
+            username = "ST",
+            handle = "jimmy_escobar",
+            handleLower = "jimmy_escobar",
+        )
+        assertEquals("@jimmy_escobar", withHandle.displayIdentity)
+
+        val legacyOnlyUsername = PublicUserProfile(
+            userId = "u2",
+            username = "Akira",
+            handle = "",
+            handleLower = "",
+        )
+        assertEquals("Akira", legacyOnlyUsername.displayIdentity)
+
+        val blankProfile = PublicUserProfile(
+            userId = "u3",
+            username = "   ",
+            handle = "",
+            handleLower = "",
+        )
+        assertEquals("Explorador", blankProfile.displayIdentity)
     }
 }

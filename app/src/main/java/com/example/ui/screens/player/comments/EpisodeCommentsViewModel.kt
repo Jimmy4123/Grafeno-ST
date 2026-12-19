@@ -383,8 +383,8 @@ class EpisodeCommentsViewModel(
                     rawBody = validated,
                     spoiler = state.isSpoiler,
                     parentCommentId = state.replyTarget?.commentId.orEmpty(),
-                    authorName = profile?.username.orEmpty(),
-                    authorHandle = profile?.handle.orEmpty(),
+                    authorName = profile?.handleLower?.ifBlank { profile.handle }?.ifBlank { profile.username }.orEmpty(),
+                    authorHandle = profile?.handleLower?.ifBlank { profile.handle }.orEmpty(),
                 )
                 result.onSuccess { posted ->
                     _uiState.update { s ->

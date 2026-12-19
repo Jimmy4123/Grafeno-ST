@@ -126,6 +126,16 @@ class ProfileViewModel(
     val watchStats: StateFlow<WatchStats> = animeRepository.watchStatsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WatchStats())
 
+    /** Null until DataStore emits the persisted value so audio never plays briefly when saved as muted. */
+    val isBannerAudioMuted: StateFlow<Boolean?> = preferences.profileBannerAudioMutedFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    fun toggleBannerAudioMuted() {
+        viewModelScope.launch {
+            preferences.toggleProfileBannerAudioMuted()
+        }
+    }
+
     private val remoteOwnProfileFlow: Flow<CommunityLoadState<PublicUserProfile?>> =
         if (isGuest) {
             flowOf(CommunityLoadState.Success(null))
@@ -238,10 +248,12 @@ class ProfileViewModel(
             remote != null && (remote.adminIdentity.enabled || remote.adminIdentity.isAdminIdentity) -> remote.adminIdentity
             else -> local.adminIdentity
         }
-        val cleanName = if (base.username == "Explorador" && !isGuest) {
-            Firebase.auth.currentUser?.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: base.username
-        } else {
-            base.username
+        val normalizedHandle = HandleValidator.normalize(base.handleLower.ifBlank { base.handle })
+        val cleanName = when {
+            normalizedHandle.isNotBlank() -> normalizedHandle
+            base.username.isNotBlank() && base.username != "Explorador" -> base.username
+            !isGuest -> Firebase.auth.currentUser?.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: "Explorador"
+            else -> "Explorador"
         }
         val computedGenres = buildGenreStats(snapshot.saved, snapshot.genresMap)
             .ifEmpty { base.genreStats }
@@ -506,7 +518,6 @@ class ProfileViewModel(
     }
 
     fun saveProfileEdit(
-        username: String,
         handle: String,
         bio: String,
         currentStatus: String,
@@ -516,7 +527,6 @@ class ProfileViewModel(
         badges: List<String>,
         onSuccess: () -> Unit = {},
     ) {
-        val cleanName = username.trim().ifBlank { "Explorador" }.take(32)
         val cleanHandle = HandleValidator.normalize(handle)
         if (cleanHandle.isNotBlank() || !isGuest) {
             val handleError = HandleValidator.validateFormat(cleanHandle)
@@ -539,10 +549,12 @@ class ProfileViewModel(
             _isSavingProfile.value = true
             try {
                 val current = ownProfile.value
+                // Keep legacy username/usernameLower populated from handle for Firestore rule compatibility
+                val syncedUsername = cleanHandle.ifBlank { current.username.ifBlank { "Explorador" } }.take(32)
                 val updated = current.copy(
                     userId = if (isGuest) "guest" else currentUserId,
-                    username = cleanName,
-                    usernameLower = cleanName.lowercase(),
+                    username = syncedUsername,
+                    usernameLower = syncedUsername.lowercase(),
                     handle = cleanHandle,
                     handleLower = cleanHandle,
                     bio = cleanBio,
@@ -624,10 +636,10 @@ class ProfileViewModel(
                     profile.activeFrame.strokeStyle == item.frameConfig.strokeStyle &&
                     profile.activeFrame.ornament == item.frameConfig.ornament
             }
-            StoreCategory.EFFECT -> if (profile.equippedEffectId.isNotBlank()) {
-                profile.equippedEffectId == item.itemId
-            } else {
-                profile.activeEffect.effectType == item.effectConfig.effectType
+            StoreCategory.EFFECT -> when {
+                !profile.hasVisibleEffect -> false
+                profile.equippedEffectId.isNotBlank() -> profile.equippedEffectId == item.itemId
+                else -> profile.activeEffect.effectType == item.effectConfig.effectType
             }
             StoreCategory.ALL -> false
         }
@@ -804,7 +816,7 @@ class ProfileViewModel(
                         equippedFrameId = "",
                     )
                     StoreCategory.EFFECT -> current.copy(
-                        activeEffect = ModularEffectConfig(),
+                        activeEffect = ModularEffectConfig(effectType = com.example.domain.model.ProfileEffectType.NONE),
                         equippedEffectId = "",
                     )
                     StoreCategory.ALL -> current
@@ -813,10 +825,10 @@ class ProfileViewModel(
                     updatedAtMs = System.currentTimeMillis(),
                 )
                 preferences.saveLocalProfileFor(currentUserId, updated)
-                val actionMessage = if (category == StoreCategory.FRAME) {
-                    "Marco quitado."
-                } else {
-                    "${category.singularLabel} restablecido."
+                val actionMessage = when (category) {
+                    StoreCategory.FRAME -> "Marco quitado."
+                    StoreCategory.EFFECT -> "Efecto quitado."
+                    else -> "${category.singularLabel} restablecido."
                 }
                 if (!isGuest) {
                     val res = communityRepo.upsertPublicProfile(updated)

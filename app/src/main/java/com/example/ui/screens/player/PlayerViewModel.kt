@@ -59,6 +59,8 @@ class PlayerViewModel(
 
     private val failedUrlsThisSession: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val probedCapturedUrlsThisSession: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val inMemoryEpisodePositions: ConcurrentHashMap<Int, Long> = ConcurrentHashMap()
+    private val inMemoryEpisodeDurations: ConcurrentHashMap<Int, Long> = ConcurrentHashMap()
     private var preferredServerName: String = "HLS"
     private var prewarmedNextEpisode: Int? = null
     private var prewarmedAlternateAudioForEpisode: Int? = null
@@ -106,7 +108,12 @@ class PlayerViewModel(
         probeJob = viewModelScope.launch {
             val settings = repository.settingsFlow.first()
             preferredServerName = settings.preferredServer
-            val savedPos = repository.getSavedPositionMs(slug, episodeNumber)
+            val dbSavedPos = repository.getSavedPositionMs(slug, episodeNumber)
+            val memSavedPos = inMemoryEpisodePositions[episodeNumber] ?: 0L
+            val savedPos = if (memSavedPos > 0L) memSavedPos else dbSavedPos
+            if (savedPos > 0L) {
+                inMemoryEpisodePositions[episodeNumber] = savedPos
+            }
 
             if (!bypassCache) {
                 val cachedSources = repository.getCachedEpisodeSources(slug, episodeNumber)
@@ -122,6 +129,7 @@ class PlayerViewModel(
                         pickBestPlayable(it, settings.preferredServer, allowLastResortNow = true)
                     }
                     if (cachedPrepared != null && instantPlayable != null) {
+                        repository.preloadPreparedDirectStreams(cachedPrepared, maxStreams = 2)
                         _uiState.update {
                             it.copy(
                                 episodeNumber = episodeNumber,
@@ -232,7 +240,7 @@ class PlayerViewModel(
         captureVerifyJob?.cancel()
         failedUrlsThisSession.clear()
         probedCapturedUrlsThisSession.clear()
-        val preservedPos = if (currentPositionMs > 3_000L) currentPositionMs else state.savedPositionMs
+        val preservedPos = resolvePreservedPosition(state.episodeNumber, currentPositionMs)
 
         val cachedPrepared = repository.getCachedPreparedServers(
             slug = slug,
@@ -369,6 +377,7 @@ class PlayerViewModel(
                 }
             }
         } else {
+            repository.preloadPreparedDirectStreams(finalList, maxStreams = 2)
             _uiState.update {
                 it.copy(
                     isProbingServers = false,
@@ -421,7 +430,7 @@ class PlayerViewModel(
     fun selectPreparedServer(entry: PreparedServerEntry, currentPositionMs: Long = 0L) {
         val playback = entry.playback ?: return
         captureVerifyJob?.cancel()
-        val preservedPos = if (currentPositionMs > 3_000L) currentPositionMs else _uiState.value.savedPositionMs
+        val preservedPos = resolvePreservedPosition(_uiState.value.episodeNumber, currentPositionMs)
         _uiState.update {
             it.copy(
                 selectedSource = entry.source,
@@ -451,12 +460,19 @@ class PlayerViewModel(
                 useRangeHeader = true,
             )
             if (probe.isReachable) {
+                val resolvedUrl = probe.finalUrl.ifBlank { observed.streamUrl }
+                // Precarga el stream nativo capturado para que el cambio a Nativo o failover sea instantáneo
+                repository.preloadDirectStream(
+                    streamUrl = resolvedUrl,
+                    isHls = observed.isHls,
+                    headers = observed.headers,
+                )
                 val latest = _uiState.value
                 if (latest.selectedSource?.url == activeSource.url &&
                     latest.resolvedPlayback is ResolvedPlayback.WebEmbed
                 ) {
                     val candidate = CapturedStreamCandidate(
-                        streamUrl = probe.finalUrl.ifBlank { observed.streamUrl },
+                        streamUrl = resolvedUrl,
                         isHls = observed.isHls,
                         headers = observed.headers,
                         source = activeSource,
@@ -470,10 +486,11 @@ class PlayerViewModel(
     fun switchToCapturedNative(currentPositionMs: Long) {
         val state = _uiState.value
         if (state.capturedNativeCandidate == null) return
+        val preservedPos = resolvePreservedPosition(state.episodeNumber, currentPositionMs)
         _uiState.update {
             it.copy(
                 presentationMode = PlayerPresentationMode.NATIVE_WITH_HUD,
-                savedPositionMs = currentPositionMs.coerceAtLeast(0L),
+                savedPositionMs = preservedPos,
                 useDirectIframeTouch = false,
             )
         }
@@ -482,10 +499,11 @@ class PlayerViewModel(
     fun returnToIframeMode(currentPositionMs: Long) {
         val state = _uiState.value
         if (state.resolvedPlayback !is ResolvedPlayback.WebEmbed) return
+        val preservedPos = resolvePreservedPosition(state.episodeNumber, currentPositionMs)
         _uiState.update {
             it.copy(
                 presentationMode = PlayerPresentationMode.IFRAME_WITH_HUD,
-                savedPositionMs = currentPositionMs.coerceAtLeast(0L),
+                savedPositionMs = preservedPos,
             )
         }
     }
@@ -500,7 +518,7 @@ class PlayerViewModel(
         currentPositionMs: Long = 0L,
     ) {
         val state = _uiState.value
-        val preservedPos = if (currentPositionMs > 3_000L) currentPositionMs else state.savedPositionMs
+        val preservedPos = resolvePreservedPosition(state.episodeNumber, currentPositionMs)
         val activeCandidate = state.capturedNativeCandidate
         if (state.presentationMode == PlayerPresentationMode.NATIVE_WITH_HUD &&
             state.resolvedPlayback is ResolvedPlayback.WebEmbed &&
@@ -631,7 +649,7 @@ class PlayerViewModel(
         if (durationMs <= 0L) return
         val nextEp = _uiState.value.episodeNumber + 1
         if (prewarmedNextEpisode == nextEp) return
-        if (positionMs >= (durationMs * 0.35f) || positionMs >= 20_000L) {
+        if (positionMs >= (durationMs * 0.20f) || positionMs >= 6_000L) {
             triggerPrewarmNextEpisode(nextEp)
         }
     }
@@ -640,7 +658,7 @@ class PlayerViewModel(
         onActivePlaybackTick(deltaMs, playbackSpeed)
         if (deltaMs in 1L..10_000L) {
             embedActiveAccumulatedMs += deltaMs
-            if (embedActiveAccumulatedMs >= 15_000L) {
+            if (embedActiveAccumulatedMs >= 5_000L) {
                 val nextEp = _uiState.value.episodeNumber + 1
                 if (prewarmedNextEpisode != nextEp) {
                     triggerPrewarmNextEpisode(nextEp)
@@ -788,21 +806,107 @@ class PlayerViewModel(
         )
     }
 
-    fun persistProgress(positionMs: Long, durationMs: Long) {
-        val ep = _uiState.value.episodeNumber
-        if (positionMs <= 0L) return
+    private fun resolvePreservedPosition(episodeNumber: Int, reportedPositionMs: Long): Long {
+        val memPos = inMemoryEpisodePositions[episodeNumber] ?: 0L
+        val statePos = _uiState.value.savedPositionMs
+        return when {
+            reportedPositionMs > 3_000L -> reportedPositionMs
+            memPos > 3_000L -> memPos
+            statePos > 3_000L -> statePos
+            else -> maxOf(reportedPositionMs, memPos, statePos).coerceAtLeast(0L)
+        }
+    }
+
+    fun onLivePositionChanged(
+        positionMs: Long,
+        durationMs: Long = 0L,
+        episodeNumber: Int = _uiState.value.episodeNumber,
+    ) {
+        if (durationMs > 0L) {
+            inMemoryEpisodeDurations[episodeNumber] = durationMs
+        }
+        val safePos = positionMs.coerceAtLeast(0L)
+        val prevMem = inMemoryEpisodePositions[episodeNumber]
+            ?: if (_uiState.value.episodeNumber == episodeNumber) _uiState.value.savedPositionMs else 0L
+        // Evita que un reporte inicial de 0ms antes de completar el seek borre la posición real
+        if (safePos <= 2_000L && prevMem > 5_000L) {
+            return
+        }
+        if (safePos > 0L) {
+            inMemoryEpisodePositions[episodeNumber] = safePos
+            _uiState.update { st ->
+                if (st.episodeNumber == episodeNumber && kotlin.math.abs(st.savedPositionMs - safePos) >= 1_000L) {
+                    st.copy(savedPositionMs = safePos)
+                } else {
+                    st
+                }
+            }
+        }
+    }
+
+    fun onExplicitSeek(
+        positionMs: Long,
+        durationMs: Long = 0L,
+        episodeNumber: Int = _uiState.value.episodeNumber,
+    ) {
+        val safePos = positionMs.coerceAtLeast(0L)
+        val effectiveDur = if (durationMs > 0L) {
+            inMemoryEpisodeDurations[episodeNumber] = durationMs
+            durationMs
+        } else {
+            inMemoryEpisodeDurations[episodeNumber] ?: 0L
+        }
+        inMemoryEpisodePositions[episodeNumber] = safePos
+        _uiState.update { st ->
+            if (st.episodeNumber == episodeNumber) st.copy(savedPositionMs = safePos) else st
+        }
+        persistProgress(
+            positionMs = safePos,
+            durationMs = effectiveDur,
+            allowResetToStart = true,
+            episodeNumber = episodeNumber,
+        )
+    }
+
+    fun persistProgress(
+        positionMs: Long,
+        durationMs: Long,
+        allowResetToStart: Boolean = false,
+        episodeNumber: Int = _uiState.value.episodeNumber,
+    ) {
+        val safePos = positionMs.coerceAtLeast(0L)
+        if (!allowResetToStart) {
+            if (safePos <= 0L) return
+            val knownPos = inMemoryEpisodePositions[episodeNumber]
+                ?: if (_uiState.value.episodeNumber == episodeNumber) _uiState.value.savedPositionMs else 0L
+            // Protege contra sobrescribir una posición válida (>5s) con un arranque temprano (<=2s)
+            if (safePos <= 2_000L && knownPos > 5_000L) return
+        }
+        val effectiveDur = if (durationMs > 0L) {
+            inMemoryEpisodeDurations[episodeNumber] = durationMs
+            durationMs
+        } else {
+            inMemoryEpisodeDurations[episodeNumber] ?: 0L
+        }
+        inMemoryEpisodePositions[episodeNumber] = safePos
         repository.saveWatchProgressAsync(
             slug = slug,
             animeTitle = animeTitle,
             posterUrl = posterUrl,
             categoryId = categoryId,
-            episodeNumber = ep,
-            positionMs = positionMs,
-            durationMs = durationMs,
+            episodeNumber = episodeNumber,
+            positionMs = safePos,
+            durationMs = effectiveDur,
         )
     }
 
     override fun onCleared() {
+        val ep = _uiState.value.episodeNumber
+        val lastPos = inMemoryEpisodePositions[ep] ?: _uiState.value.savedPositionMs
+        val lastDur = inMemoryEpisodeDurations[ep] ?: 0L
+        if (lastPos > 1_000L) {
+            persistProgress(lastPos, lastDur, episodeNumber = ep)
+        }
         flushTelemetry(resetSegment = true)
         super.onCleared()
     }

@@ -374,10 +374,10 @@ private fun AdminCustomizationHubContent(
                                     )
                                     Column(
                                         modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         VerifiedIdentityName(
-                                            text = previewProfile.username,
+                                            text = previewProfile.formattedHandle.ifBlank { "@admin" },
                                             profile = previewProfile,
                                             styleOverride = draft,
                                             isKnownAdmin = true,
@@ -386,24 +386,8 @@ private fun AdminCustomizationHubContent(
                                             showPresenceDot = true,
                                             animateBadge = true,
                                         )
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            val hColor = if (draft.handleAccentHex.isNotBlank()) {
-                                                parseIdentityHex(draft.handleAccentHex, presetTheme.primaryAccent)
-                                            } else {
-                                                presetTheme.primaryAccent
-                                            }
-                                            Text(
-                                                text = previewProfile.formattedHandle.ifBlank { "@admin" },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = hColor,
-                                                maxLines = 1,
-                                            )
-                                            if (draft.staffTitle.isNotBlank()) {
-                                                AdminStaffTitleChip(style = draft)
-                                            }
+                                        if (draft.staffTitle.isNotBlank()) {
+                                            AdminStaffTitleChip(style = draft)
                                         }
                                     }
                                 }
@@ -435,10 +419,10 @@ private fun AdminCustomizationHubContent(
                                 )
                                 Column(
                                     modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     VerifiedIdentityName(
-                                        text = previewProfile.username,
+                                        text = previewProfile.formattedHandle.ifBlank { "@admin" },
                                         profile = previewProfile,
                                         styleOverride = draft,
                                         isKnownAdmin = true,
@@ -447,18 +431,8 @@ private fun AdminCustomizationHubContent(
                                         showPresenceDot = true,
                                         animateBadge = true,
                                     )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(
-                                            text = previewProfile.formattedHandle.ifBlank { "@admin" },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = KoriPalette.TextSecondary,
-                                        )
-                                        if (draft.staffTitle.isNotBlank()) {
-                                            AdminStaffTitleChip(style = draft)
-                                        }
+                                    if (draft.staffTitle.isNotBlank()) {
+                                        AdminStaffTitleChip(style = draft)
                                     }
                                 }
                             }

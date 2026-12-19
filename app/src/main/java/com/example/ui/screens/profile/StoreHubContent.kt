@@ -91,6 +91,7 @@ import com.example.ui.components.ProfileBannerAudioPlayer
 import com.example.ui.components.ProfileBannerBackdrop
 import com.example.ui.components.ProfileBannerForegroundOverlay
 import com.example.ui.components.ProfileBannerGradientOverlay
+import com.example.ui.components.VerifiedIdentityName
 import com.example.ui.components.parseHexColorOrFallback
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.KoriPalette
@@ -821,12 +822,15 @@ private fun InventoryLiveCustomizerSection(
                                         frameMediaType = liveDraftProfile.frameMediaType,
                                         frameMediaValue = liveDraftProfile.frameMediaValue,
                                     )
-                                    Column {
-                                        Text(
-                                            text = liveDraftProfile.username,
-                                            style = MaterialTheme.typography.titleMedium,
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        VerifiedIdentityName(
+                                            text = liveDraftProfile.displayIdentity,
+                                            profile = liveDraftProfile,
+                                            textStyle = MaterialTheme.typography.titleMedium,
+                                            defaultColor = KoriPalette.TextPrimary,
                                             fontWeight = FontWeight.Bold,
-                                            color = KoriPalette.TextPrimary,
+                                            badgeSize = 15.dp,
+                                            animateBadge = false,
                                         )
                                         if (liveDraftProfile.currentStatus.isNotBlank()) {
                                             Text(
@@ -923,77 +927,36 @@ private fun InventoryLiveCustomizerSection(
                 val filteredOwned = ownedItems.filter { it.category == selectedInventoryCat }
                 if (selectedInventoryCat == StoreCategory.FRAME) {
                     val hasFrame = ownProfile.hasVisibleFrame
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (!hasFrame) presetTheme.activePillBg else presetTheme.glassSurfaceElevated)
-                            .border(
-                                width = 1.dp,
-                                color = if (!hasFrame) presetTheme.primaryAccent else presetTheme.glassBorder,
-                                shape = RoundedCornerShape(14.dp),
-                            )
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (hasFrame) "Marco activo" else "Sin marco",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (hasFrame) KoriPalette.TextPrimary else presetTheme.primaryAccent,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = when {
-                                    !hasFrame -> "Tu avatar se muestra sin borde ni anillo."
-                                    ownProfile.frameMediaType != MediaSourceType.PRESET -> "Marco equipado."
-                                    else -> "Marco geométrico equipado."
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = KoriPalette.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (hasFrame) {
-                            OutlinedButton(
-                                onClick = { onUnequipCategory(StoreCategory.FRAME) },
-                                enabled = !busy,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("inv_unequip_frame_btn"),
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                border = BorderStroke(1.dp, KoriPalette.ErrorRed.copy(alpha = 0.5f)),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = null,
-                                    tint = KoriPalette.ErrorRed,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = "Quitar",
-                                    color = KoriPalette.ErrorRed,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
+                    InventoryRemovableStatusRow(
+                        hasActiveItem = hasFrame,
+                        activeTitle = "Marco activo",
+                        inactiveTitle = "Sin marco",
+                        subtitle = when {
+                            !hasFrame -> "Tu avatar se muestra sin borde ni anillo."
+                            ownProfile.frameMediaType != MediaSourceType.PRESET -> "Marco equipado."
+                            else -> "Marco geométrico equipado."
+                        },
+                        inactiveContentDescription = "Sin marco activo",
+                        removeButtonTestTag = "inv_unequip_frame_btn",
+                        busy = busy,
+                        onRemove = { onUnequipCategory(StoreCategory.FRAME) },
+                    )
+                } else if (selectedInventoryCat == StoreCategory.EFFECT) {
+                    val hasEffect = ownProfile.hasVisibleEffect
+                    InventoryRemovableStatusRow(
+                        hasActiveItem = hasEffect,
+                        activeTitle = "Efecto activo",
+                        inactiveTitle = "Sin efecto",
+                        subtitle = if (hasEffect) {
+                            ownProfile.activeEffect.effectType.label
                         } else {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = "Sin marco activo",
-                                tint = presetTheme.primaryAccent,
-                                modifier = Modifier
-                                    .padding(horizontal = 8.dp)
-                                    .size(20.dp),
-                            )
-                        }
-                    }
+                            "Los efectos del banner están desactivados."
+                        },
+                        inactiveContentDescription = "Sin efecto activo",
+                        removeButtonTestTag = "inv_unequip_effect_btn",
+                        busy = busy,
+                        onRemove = { onUnequipCategory(StoreCategory.EFFECT) },
+                    )
                 }
                 if (filteredOwned.isEmpty()) {
                     Text(
@@ -1005,7 +968,7 @@ private fun InventoryLiveCustomizerSection(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(filteredOwned, key = { "inv_${it.itemId}" }) { item ->
                             val equipped = isItemEquipped(item)
-                            val canUnequip = equipped && !item.isFreeStarter
+                            val canUnequip = equipped && (!item.isFreeStarter || item.category == StoreCategory.EFFECT)
                             val itemPlacement = item.placementConfig.clamped()
                             Surface(
                                 modifier = Modifier
@@ -1695,6 +1658,87 @@ private fun InventoryLiveCustomizerSection(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun InventoryRemovableStatusRow(
+    hasActiveItem: Boolean,
+    activeTitle: String,
+    inactiveTitle: String,
+    subtitle: String,
+    inactiveContentDescription: String,
+    removeButtonTestTag: String,
+    busy: Boolean,
+    onRemove: () -> Unit,
+) {
+    val presetTheme = LocalArcticTheme.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (!hasActiveItem) presetTheme.activePillBg else presetTheme.glassSurfaceElevated)
+            .border(
+                width = 1.dp,
+                color = if (!hasActiveItem) presetTheme.primaryAccent else presetTheme.glassBorder,
+                shape = RoundedCornerShape(14.dp),
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = if (hasActiveItem) activeTitle else inactiveTitle,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = if (hasActiveItem) KoriPalette.TextPrimary else presetTheme.primaryAccent,
+                maxLines = 1,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = KoriPalette.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (hasActiveItem) {
+            OutlinedButton(
+                onClick = onRemove,
+                enabled = !busy,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag(removeButtonTestTag),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                border = BorderStroke(1.dp, KoriPalette.ErrorRed.copy(alpha = 0.5f)),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = null,
+                    tint = KoriPalette.ErrorRed,
+                    modifier = Modifier.size(15.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "Quitar",
+                    color = KoriPalette.ErrorRed,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = inactiveContentDescription,
+                tint = presetTheme.primaryAccent,
+                modifier = Modifier
+                    .padding(horizontal = 8.dp)
+                    .size(20.dp),
+            )
         }
     }
 }
