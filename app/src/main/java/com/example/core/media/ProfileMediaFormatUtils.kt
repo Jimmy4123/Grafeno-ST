@@ -21,8 +21,12 @@ object ProfileMediaLimits {
 
     const val MAX_STORE_MEDIA_DATA_URI_CHARS = 380_000
 
-    const val MAX_BANNER_VIDEO_DURATION_MS = 5_000L
+    const val MAX_BANNER_VIDEO_DURATION_MS = 10_000L
     const val MAX_ANIMATED_IMAGE_DURATION_MS = 5_000L
+
+    fun maxDurationMsFor(isBanner: Boolean, isVideo: Boolean): Long {
+        return if (isBanner && isVideo) MAX_BANNER_VIDEO_DURATION_MS else MAX_ANIMATED_IMAGE_DURATION_MS
+    }
 }
 
 object ProfileMediaFormatUtils {
@@ -88,13 +92,17 @@ object ProfileMediaFormatUtils {
         return allowVideo && isVideoDataUri(value)
     }
 
-    fun isVideoUrl(value: String): Boolean {
-        if (!value.startsWith("https://", ignoreCase = true)) return false
+    fun hasVideoFileExtension(value: String): Boolean {
         val path = value
             .substringBefore('?')
             .substringBefore('#')
             .lowercase(Locale.ROOT)
         return videoExtensions.any { path.endsWith(it) }
+    }
+
+    fun isVideoUrl(value: String): Boolean {
+        if (!value.startsWith("https://", ignoreCase = true)) return false
+        return hasVideoFileExtension(value) || MediaUrlNormalizer.hasVideoHint(value)
     }
 
     fun isVideoMediaValue(value: String): Boolean {

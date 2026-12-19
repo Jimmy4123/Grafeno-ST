@@ -81,13 +81,15 @@ enum class StoreCategory(val label: String, val singularLabel: String) {
     AVATAR("Avatares", "Avatar"),
     BANNER("Banners", "Banner"),
     FRAME("Marcos", "Marco"),
-    EFFECT("Efectos", "Efecto");
+    BUNDLE("Paquetes", "Paquete"),
+    EFFECT("Efectos", "Efecto"); // Legacy parse-only value; hidden everywhere in UI
 
     companion object {
         fun fromName(raw: String?): StoreCategory =
             entries.firstOrNull { it.name == raw && it != ALL } ?: FRAME
 
-        val purchasableCategories: List<StoreCategory> = listOf(AVATAR, BANNER, FRAME, EFFECT)
+        val visibleCategories: List<StoreCategory> = listOf(ALL, AVATAR, BANNER, FRAME, BUNDLE)
+        val purchasableCategories: List<StoreCategory> = listOf(AVATAR, BANNER, FRAME, BUNDLE)
     }
 }
 
@@ -490,6 +492,82 @@ data class CommunityCosmeticPreset(
     val updatedAtMs: Long = 0L,
 )
 
+data class StoreBundleConfig(
+    val includeAvatar: Boolean = false,
+    val avatarType: MediaSourceType = MediaSourceType.PRESET,
+    val avatarValue: String = ProfileArtworkCatalog.DEFAULT_AVATAR_ID,
+    val includeBanner: Boolean = false,
+    val bannerType: MediaSourceType = MediaSourceType.PRESET,
+    val bannerValue: String = ProfileArtworkCatalog.DEFAULT_BANNER_ID,
+    val bannerAudio: BannerAudioConfig = BannerAudioConfig(),
+    val includeFrame: Boolean = false,
+    val frameMediaType: MediaSourceType = MediaSourceType.PRESET,
+    val frameMediaValue: String = "",
+    val frameConfig: ModularFrameConfig = ModularFrameConfig(),
+    val placementConfig: CosmeticPlacementConfig = CosmeticPlacementConfig(),
+) {
+    val includedCount: Int
+        get() = (if (includeAvatar) 1 else 0) +
+            (if (includeBanner) 1 else 0) +
+            (if (includeFrame) 1 else 0)
+
+    val includedLabels: List<String>
+        get() = buildList {
+            if (includeBanner) add("Banner")
+            if (includeAvatar) add("Avatar")
+            if (includeFrame) add("Marco")
+        }
+
+    val summaryLabel: String
+        get() = includedLabels.joinToString(" • ").ifBlank { "Paquete" }
+
+    val isVideoBanner: Boolean
+        get() = includeBanner &&
+            bannerType != MediaSourceType.PRESET &&
+            com.example.core.media.ProfileMediaFormatUtils.isVideoMediaValue(bannerValue)
+
+    val estimatedMediaChars: Int
+        get() = (if (includeAvatar) avatarValue.length else 0) +
+            (if (includeBanner) bannerValue.length else 0) +
+            (if (includeBanner && !isVideoBanner) bannerAudio.audioValue.length else 0) +
+            (if (includeFrame) frameMediaValue.length else 0)
+
+    fun clamped(): StoreBundleConfig {
+        val cleanBannerVal = if (includeBanner) {
+            bannerValue.trim().take(com.example.core.media.ProfileMediaLimits.MAX_STORE_MEDIA_DATA_URI_CHARS)
+                .ifBlank { ProfileArtworkCatalog.DEFAULT_BANNER_ID }
+        } else {
+            ProfileArtworkCatalog.DEFAULT_BANNER_ID
+        }
+        val cleanAvatarVal = if (includeAvatar) {
+            avatarValue.trim().take(com.example.core.media.ProfileMediaLimits.MAX_STORE_MEDIA_DATA_URI_CHARS)
+                .ifBlank { ProfileArtworkCatalog.DEFAULT_AVATAR_ID }
+        } else {
+            ProfileArtworkCatalog.DEFAULT_AVATAR_ID
+        }
+        val cleanFrameVal = if (includeFrame && frameMediaType != MediaSourceType.PRESET) {
+            frameMediaValue.trim().take(com.example.core.media.ProfileMediaLimits.MAX_STORE_MEDIA_DATA_URI_CHARS)
+        } else {
+            ""
+        }
+        val hasVideoBanner = includeBanner &&
+            bannerType != MediaSourceType.PRESET &&
+            com.example.core.media.ProfileMediaFormatUtils.isVideoMediaValue(cleanBannerVal)
+        return copy(
+            avatarValue = cleanAvatarVal,
+            bannerValue = cleanBannerVal,
+            bannerAudio = if (includeBanner && !hasVideoBanner) bannerAudio.clamped() else BannerAudioConfig(),
+            frameMediaValue = cleanFrameVal,
+            frameConfig = frameConfig.clamped(),
+            placementConfig = placementConfig.clamped(),
+        )
+    }
+
+    companion object {
+        const val MAX_COMBINED_MEDIA_CHARS = 700_000
+    }
+}
+
 data class StoreCosmeticItem(
     val itemId: String = "",
     val category: StoreCategory = StoreCategory.FRAME,
@@ -503,6 +581,7 @@ data class StoreCosmeticItem(
     val effectConfig: ModularEffectConfig = ModularEffectConfig(),
     val placementConfig: CosmeticPlacementConfig = CosmeticPlacementConfig(),
     val bannerAudio: BannerAudioConfig = BannerAudioConfig(),
+    val bundleConfig: StoreBundleConfig = StoreBundleConfig(),
     val active: Boolean = true,
     val featured: Boolean = false,
     val createdBy: String = "catalog_core",
@@ -1181,72 +1260,6 @@ object StarterCosmeticsCatalog {
                 doubleRing = true,
                 ornament = FrameOrnament.CARDINAL_DOTS,
                 speedMultiplier = 1.15f,
-            ),
-            createdBy = "catalog_core",
-        ),
-        // Effects
-        StoreCosmeticItem(
-            itemId = "store_effect_orbit_halo",
-            category = StoreCategory.EFFECT,
-            title = "Halo Orbital",
-            description = "Resplandor atmosférico suave que envuelve la cabecera del perfil.",
-            rarity = StoreItemRarity.ESSENTIAL,
-            pricePoints = 0,
-            effectConfig = ModularEffectConfig(
-                effectType = ProfileEffectType.ORBIT_HALO,
-                accentColorHex = "#33C9FF",
-                secondaryColorHex = "#7B4DFF",
-                speedMultiplier = 1.0f,
-                intensity = 0.65f,
-            ),
-            createdBy = "catalog_core",
-        ),
-        StoreCosmeticItem(
-            itemId = "store_effect_rising_particles",
-            category = StoreCategory.EFFECT,
-            title = "Partículas Estelares",
-            description = "Destellos ascendentes sutiles ideales para banners nocturnos.",
-            rarity = StoreItemRarity.FEATURED,
-            pricePoints = 150,
-            featured = true,
-            effectConfig = ModularEffectConfig(
-                effectType = ProfileEffectType.RISING_PARTICLES,
-                accentColorHex = "#FF6B9E",
-                secondaryColorHex = "#7B4DFF",
-                speedMultiplier = 0.95f,
-                intensity = 0.8f,
-            ),
-            createdBy = "catalog_core",
-        ),
-        StoreCosmeticItem(
-            itemId = "store_effect_cyber_scan",
-            category = StoreCategory.EFFECT,
-            title = "Escáner Luminoso",
-            description = "Barrido horizontal de luz limpia sobre la cabecera del perfil.",
-            rarity = StoreItemRarity.FEATURED,
-            pricePoints = 175,
-            effectConfig = ModularEffectConfig(
-                effectType = ProfileEffectType.CYBER_SCAN,
-                accentColorHex = "#38D4B8",
-                secondaryColorHex = "#33C9FF",
-                speedMultiplier = 1.2f,
-                intensity = 0.72f,
-            ),
-            createdBy = "catalog_core",
-        ),
-        StoreCosmeticItem(
-            itemId = "store_effect_prism_wave",
-            category = StoreCategory.EFFECT,
-            title = "Onda Prismática",
-            description = "Reflejo diagonal cristalino con brillo regulable.",
-            rarity = StoreItemRarity.LIMITED,
-            pricePoints = 260,
-            effectConfig = ModularEffectConfig(
-                effectType = ProfileEffectType.PRISM_WAVE,
-                accentColorHex = "#F59E0B",
-                secondaryColorHex = "#F43F5E",
-                speedMultiplier = 1.1f,
-                intensity = 0.72f,
             ),
             createdBy = "catalog_core",
         ),

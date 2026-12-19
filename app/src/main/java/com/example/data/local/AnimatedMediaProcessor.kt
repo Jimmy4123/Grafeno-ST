@@ -202,7 +202,11 @@ object AnimatedMediaProcessor {
                 ProfileImageKind.FRAME -> ProfileMediaLimits.MAX_FRAME_DATA_URI_CHARS
                 ProfileImageKind.BANNER -> ProfileMediaLimits.MAX_BANNER_IMAGE_DATA_URI_CHARS
             }
-            val clampedDurationMs = trimDurationMs.coerceIn(500L, ProfileMediaLimits.MAX_ANIMATED_IMAGE_DURATION_MS)
+            val maxAllowedDurationMs = ProfileMediaLimits.maxDurationMsFor(
+                isBanner = kind == ProfileImageKind.BANNER,
+                isVideo = metadata.sourceKind == AnimatedSourceKind.VIDEO,
+            )
+            val clampedDurationMs = trimDurationMs.coerceIn(500L, maxAllowedDurationMs)
             val safeTrimStartMs = trimStartMs.coerceIn(0L, (metadata.durationMs - 500L).coerceAtLeast(0L))
 
             val raw = metadata.rawBytes
@@ -211,7 +215,7 @@ object AnimatedMediaProcessor {
             // Instant lossless pass-through when the original animated file already fits Firestore limits
             if (raw != null &&
                 metadata.sourceKind != AnimatedSourceKind.VIDEO &&
-                metadata.durationMs <= ProfileMediaLimits.MAX_ANIMATED_IMAGE_DURATION_MS &&
+                metadata.durationMs <= maxAllowedDurationMs &&
                 (!wantsCustomCrop || kind.preserveAlpha)
             ) {
                 val directUri = "data:${metadata.mimeType};base64,${Base64.encodeToString(raw, Base64.NO_WRAP)}"
@@ -233,7 +237,9 @@ object AnimatedMediaProcessor {
 
             // HEIF / APNG larger than Firestore cap cannot be frame-stepped natively on all APIs without third-party native libs.
             if (metadata.sourceKind == AnimatedSourceKind.APNG || metadata.sourceKind == AnimatedSourceKind.HEIF) {
-                error("El archivo ${metadata.sourceKind.label} supera el límite de Firestore tras codificar. Usa GIF, WebP animado o un clip MP4/WebM de hasta 5 s para comprimirlo automáticamente.")
+                val bannerVideoSec = ProfileMediaLimits.MAX_BANNER_VIDEO_DURATION_MS / 1000L
+                val maxClipSec = if (kind == ProfileImageKind.BANNER) bannerVideoSec else ProfileMediaLimits.MAX_ANIMATED_IMAGE_DURATION_MS / 1000L
+                error("El archivo ${metadata.sourceKind.label} supera el límite de Firestore tras codificar. Usa GIF, WebP animado o un clip MP4/WebM de hasta $maxClipSec s para comprimirlo automáticamente.")
             }
 
             val ladder = when (kind) {
@@ -244,11 +250,12 @@ object AnimatedMediaProcessor {
 
             val aspectRatio = if (kind == ProfileImageKind.BANNER) 2f else 1f
             val totalPasses = ladder.size
+            val maxFramesCap = if (clampedDurationMs > ProfileMediaLimits.MAX_ANIMATED_IMAGE_DURATION_MS) 72 else 48
 
             ladder.forEachIndexed { idx, step ->
                 val outW = step.sidePx
                 val outH = (step.sidePx / aspectRatio).roundToInt().coerceAtLeast(48)
-                val targetFrames = ((clampedDurationMs / 1000f) * step.fps).roundToInt().coerceIn(4, 48)
+                val targetFrames = ((clampedDurationMs / 1000f) * step.fps).roundToInt().coerceIn(4, maxFramesCap)
                 val stepProgressBase = idx.toFloat() / totalPasses.toFloat()
                 onProgress?.invoke(
                     stepProgressBase.coerceIn(0.05f, 0.9f),

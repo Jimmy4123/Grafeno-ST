@@ -56,11 +56,14 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -103,6 +106,8 @@ private enum class InventoryPreviewMode(val label: String) {
     COMMENT("Vista Comentario"),
 }
 
+private const val MAX_CONCURRENT_STORE_VIDEOS = 4
+
 fun LazyListScope.storeCatalogHubItems(
     ownProfile: PublicUserProfile,
     catalog: List<StoreCosmeticItem>,
@@ -116,6 +121,7 @@ fun LazyListScope.storeCatalogHubItems(
     onUnequipCategory: (StoreCategory) -> Unit = {},
     isItemOwned: (StoreCosmeticItem) -> Boolean,
     isItemEquipped: (StoreCosmeticItem) -> Boolean,
+    activeVideoSlots: SnapshotStateList<String>? = null,
 ) {
     item(key = "store_category_chips") {
         Row(
@@ -124,7 +130,7 @@ fun LazyListScope.storeCatalogHubItems(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            StoreCategory.entries.forEach { category ->
+            StoreCategory.visibleCategories.forEach { category ->
                 val active = selectedCategory == category
                 val presetTheme = LocalArcticTheme.current
                 Surface(
@@ -153,7 +159,7 @@ fun LazyListScope.storeCatalogHubItems(
     }
 
     val visibleItems = catalog
-        .filter { it.active }
+        .filter { it.active && it.category != StoreCategory.EFFECT }
         .filter { selectedCategory == StoreCategory.ALL || it.category == selectedCategory }
         .sortedWith(
             compareByDescending<StoreCosmeticItem> { it.featured }
@@ -201,6 +207,7 @@ fun LazyListScope.storeCatalogHubItems(
                                 onPurchaseOrEquip(item)
                             }
                         },
+                        activeVideoSlots = activeVideoSlots,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -221,9 +228,6 @@ fun LazyListScope.inventoryHubItems(
     onApplyAdjustments: (
         framePrimaryHex: String,
         frameSecondaryHex: String,
-        effectAccentHex: String,
-        effectIntensity: Float,
-        effectSpeed: Float,
         bannerAlignX: Float,
         bannerAlignY: Float,
         frameScale: Float,
@@ -235,7 +239,7 @@ fun LazyListScope.inventoryHubItems(
     isItemEquipped: (StoreCosmeticItem) -> Boolean,
 ) {
     item(key = "store_inventory_customizer") {
-        val ownedItems = catalog.filter { it.active && isItemOwned(it) }
+        val ownedItems = catalog.filter { it.active && it.category != StoreCategory.EFFECT && isItemOwned(it) }
         InventoryLiveCustomizerSection(
             ownProfile = ownProfile,
             ownedItems = ownedItems,
@@ -258,6 +262,7 @@ private fun StoreCatalogGridCard(
     busy: Boolean,
     storeBlocked: Boolean = false,
     onAction: () -> Unit,
+    activeVideoSlots: SnapshotStateList<String>? = null,
     modifier: Modifier = Modifier,
 ) {
     val presetTheme = LocalArcticTheme.current
@@ -285,31 +290,82 @@ private fun StoreCatalogGridCard(
                 contentAlignment = Alignment.Center,
             ) {
                 val ownPlacement = ownProfile.effectiveProfilePlacement
-                val itemPlacement = item.placementConfig.clamped()
+                val isBundle = item.category == StoreCategory.BUNDLE
+                val bundle = item.bundleConfig
+                val itemPlacement = (if (isBundle) bundle.placementConfig else item.placementConfig).clamped()
+                val previewBannerType = when {
+                    isBundle && bundle.includeBanner -> bundle.bannerType
+                    item.category == StoreCategory.BANNER -> item.mediaType
+                    else -> ownProfile.bannerType
+                }
+                val previewBannerVal = when {
+                    isBundle && bundle.includeBanner -> bundle.bannerValue
+                    item.category == StoreCategory.BANNER -> item.mediaValue
+                    else -> ownProfile.bannerValue
+                }
+                val isVideoBannerItem = (item.category == StoreCategory.BANNER &&
+                    ProfileMediaFormatUtils.isVideoMediaValue(item.mediaValue)) ||
+                    (isBundle && bundle.isVideoBanner)
+                if (isVideoBannerItem && activeVideoSlots != null) {
+                    LaunchedEffect(item.itemId, activeVideoSlots.size) {
+                        if (item.itemId !in activeVideoSlots && activeVideoSlots.size < MAX_CONCURRENT_STORE_VIDEOS) {
+                            activeVideoSlots.add(item.itemId)
+                        }
+                    }
+                    DisposableEffect(item.itemId) {
+                        onDispose {
+                            activeVideoSlots.remove(item.itemId)
+                        }
+                    }
+                }
+                val shouldPlayBannerVideo = isVideoBannerItem &&
+                    (activeVideoSlots == null || item.itemId in activeVideoSlots)
+
                 ProfileBannerBackdrop(
-                    bannerType = if (item.category == StoreCategory.BANNER) item.mediaType else ownProfile.bannerType,
-                    bannerValue = if (item.category == StoreCategory.BANNER) item.mediaValue else ownProfile.bannerValue,
-                    effectConfig = if (item.category == StoreCategory.EFFECT) item.effectConfig else ownProfile.activeEffect,
-                    bannerAlignX = if (item.category == StoreCategory.BANNER) itemPlacement.bannerAlignX else ownPlacement.bannerAlignX,
-                    bannerAlignY = if (item.category == StoreCategory.BANNER) itemPlacement.bannerAlignY else ownPlacement.bannerAlignY,
-                    bannerZoom = if (item.category == StoreCategory.BANNER) itemPlacement.bannerZoom else ownPlacement.bannerZoom,
-                    animate = item.category == StoreCategory.FRAME || item.category == StoreCategory.EFFECT,
-                    playVideo = false,
+                    bannerType = previewBannerType,
+                    bannerValue = previewBannerVal,
+                    bannerAlignX = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerAlignX else ownPlacement.bannerAlignX,
+                    bannerAlignY = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerAlignY else ownPlacement.bannerAlignY,
+                    bannerZoom = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerZoom else ownPlacement.bannerZoom,
+                    animate = true,
+                    playVideo = shouldPlayBannerVideo,
+                    videoMuted = true,
+                    videoVolume = 0f,
                     modifier = Modifier.fillMaxSize(),
                 )
-                if (item.category == StoreCategory.AVATAR || item.category == StoreCategory.FRAME) {
+                if (isBundle || item.category == StoreCategory.AVATAR || item.category == StoreCategory.FRAME) {
                     ModularFramedAvatar(
-                        avatarType = if (item.category == StoreCategory.AVATAR) item.mediaType else ownProfile.avatarType,
-                        avatarValue = if (item.category == StoreCategory.AVATAR) item.mediaValue else ownProfile.avatarValue,
-                        username = ownProfile.username,
-                        frameConfig = if (item.category == StoreCategory.FRAME) item.frameConfig else ownProfile.activeFrame,
+                        avatarType = when {
+                            isBundle && bundle.includeAvatar -> bundle.avatarType
+                            item.category == StoreCategory.AVATAR -> item.mediaType
+                            else -> ownProfile.avatarType
+                        },
+                        avatarValue = when {
+                            isBundle && bundle.includeAvatar -> bundle.avatarValue
+                            item.category == StoreCategory.AVATAR -> item.mediaValue
+                            else -> ownProfile.avatarValue
+                        },
+                        username = ownProfile.displayIdentity,
+                        frameConfig = when {
+                            isBundle && bundle.includeFrame -> bundle.frameConfig
+                            item.category == StoreCategory.FRAME -> item.frameConfig
+                            else -> ownProfile.activeFrame
+                        },
                         size = 62.dp,
-                        frameScale = if (item.category == StoreCategory.FRAME) itemPlacement.profileScale else ownPlacement.profileScale,
-                        frameOffsetX = if (item.category == StoreCategory.FRAME) itemPlacement.profileOffsetX else ownPlacement.profileOffsetX,
-                        frameOffsetY = if (item.category == StoreCategory.FRAME) itemPlacement.profileOffsetY else ownPlacement.profileOffsetY,
-                        frameMediaType = if (item.category == StoreCategory.FRAME) item.mediaType else ownProfile.frameMediaType,
-                        frameMediaValue = if (item.category == StoreCategory.FRAME) item.mediaValue else ownProfile.frameMediaValue,
-                        animate = item.category == StoreCategory.FRAME,
+                        frameScale = if (item.category == StoreCategory.FRAME || (isBundle && bundle.includeFrame)) itemPlacement.profileScale else ownPlacement.profileScale,
+                        frameOffsetX = if (item.category == StoreCategory.FRAME || (isBundle && bundle.includeFrame)) itemPlacement.profileOffsetX else ownPlacement.profileOffsetX,
+                        frameOffsetY = if (item.category == StoreCategory.FRAME || (isBundle && bundle.includeFrame)) itemPlacement.profileOffsetY else ownPlacement.profileOffsetY,
+                        frameMediaType = when {
+                            isBundle && bundle.includeFrame -> bundle.frameMediaType
+                            item.category == StoreCategory.FRAME -> item.mediaType
+                            else -> ownProfile.frameMediaType
+                        },
+                        frameMediaValue = when {
+                            isBundle && bundle.includeFrame -> bundle.frameMediaValue
+                            item.category == StoreCategory.FRAME -> item.mediaValue
+                            else -> ownProfile.frameMediaValue
+                        },
+                        animate = true,
                     )
                 }
 
@@ -331,8 +387,10 @@ private fun StoreCatalogGridCard(
                     )
                 }
 
-                // Audio indicator pill for Banner items with sound (top-end)
-                if (item.category == StoreCategory.BANNER && item.bannerAudio.hasAudio) {
+                // Audio indicator pill for Banner / Bundle items with sound (top-end)
+                val hasAudio = (item.category == StoreCategory.BANNER && item.bannerAudio.hasAudio) ||
+                    (isBundle && bundle.includeBanner && bundle.bannerAudio.hasAudio)
+                if (hasAudio) {
                     Surface(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -353,10 +411,12 @@ private fun StoreCatalogGridCard(
                 }
 
                 // Media format pill for animated images & WebM video banners (bottom-start)
-                val storeFormatBadge = if (item.mediaType != MediaSourceType.PRESET) {
-                    ProfileMediaFormatUtils.badgeLabelForMedia(item.mediaValue)
-                } else {
-                    null
+                val storeFormatBadge = when {
+                    isBundle && bundle.includeBanner && bundle.bannerType != MediaSourceType.PRESET ->
+                        ProfileMediaFormatUtils.badgeLabelForMedia(bundle.bannerValue)
+                    item.mediaType != MediaSourceType.PRESET ->
+                        ProfileMediaFormatUtils.badgeLabelForMedia(item.mediaValue)
+                    else -> null
                 }
                 if (storeFormatBadge != null) {
                     Surface(
@@ -386,10 +446,11 @@ private fun StoreCatalogGridCard(
                     color = presetTheme.bgBottom.copy(alpha = 0.78f),
                 ) {
                     Text(
-                        text = item.category.singularLabel,
+                        text = if (isBundle) bundle.summaryLabel else item.category.singularLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = KoriPalette.TextPrimary,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
@@ -595,9 +656,6 @@ private fun InventoryLiveCustomizerSection(
     onApplyAdjustments: (
         framePrimaryHex: String,
         frameSecondaryHex: String,
-        effectAccentHex: String,
-        effectIntensity: Float,
-        effectSpeed: Float,
         bannerAlignX: Float,
         bannerAlignY: Float,
         frameScale: Float,
@@ -616,15 +674,6 @@ private fun InventoryLiveCustomizerSection(
     }
     var frameSecondaryHex by remember(ownProfile.activeFrame.secondaryColorHex) {
         mutableStateOf(ownProfile.activeFrame.secondaryColorHex)
-    }
-    var effectAccentHex by remember(ownProfile.activeEffect.accentColorHex) {
-        mutableStateOf(ownProfile.activeEffect.accentColorHex)
-    }
-    var effectIntensity by remember(ownProfile.activeEffect.intensity) {
-        mutableFloatStateOf(ownProfile.activeEffect.intensity)
-    }
-    var effectSpeed by remember(ownProfile.activeEffect.speedMultiplier) {
-        mutableFloatStateOf(ownProfile.activeEffect.speedMultiplier)
     }
     var placementConfig by remember(
         ownProfile.placementConfig,
@@ -653,9 +702,6 @@ private fun InventoryLiveCustomizerSection(
         ownProfile,
         framePrimaryHex,
         frameSecondaryHex,
-        effectAccentHex,
-        effectIntensity,
-        effectSpeed,
         placementConfig,
         bannerAudio,
         bannerGradient,
@@ -670,12 +716,6 @@ private fun InventoryLiveCustomizerSection(
             activeFrame = ownProfile.activeFrame.copy(
                 primaryColorHex = framePrimaryHex,
                 secondaryColorHex = frameSecondaryHex,
-            ).clamped(),
-            activeEffect = ownProfile.activeEffect.copy(
-                accentColorHex = effectAccentHex,
-                secondaryColorHex = frameSecondaryHex,
-                intensity = effectIntensity,
-                speedMultiplier = effectSpeed,
             ).clamped(),
             bannerGradient = bannerGradient.clamped(),
         )
@@ -868,7 +908,7 @@ private fun InventoryLiveCustomizerSection(
                                 compactCommentMode = true,
                             )
                             Text(
-                                text = "Así lucirán tu banner, marco, efecto e insignia en comentarios (sin audio).",
+                                text = "Así lucirán tu banner, marco e insignia en comentarios (sin audio).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = KoriPalette.TextSecondary,
                             )
@@ -941,22 +981,6 @@ private fun InventoryLiveCustomizerSection(
                         busy = busy,
                         onRemove = { onUnequipCategory(StoreCategory.FRAME) },
                     )
-                } else if (selectedInventoryCat == StoreCategory.EFFECT) {
-                    val hasEffect = ownProfile.hasVisibleEffect
-                    InventoryRemovableStatusRow(
-                        hasActiveItem = hasEffect,
-                        activeTitle = "Efecto activo",
-                        inactiveTitle = "Sin efecto",
-                        subtitle = if (hasEffect) {
-                            ownProfile.activeEffect.effectType.label
-                        } else {
-                            "Los efectos del banner están desactivados."
-                        },
-                        inactiveContentDescription = "Sin efecto activo",
-                        removeButtonTestTag = "inv_unequip_effect_btn",
-                        busy = busy,
-                        onRemove = { onUnequipCategory(StoreCategory.EFFECT) },
-                    )
                 }
                 if (filteredOwned.isEmpty()) {
                     Text(
@@ -968,8 +992,10 @@ private fun InventoryLiveCustomizerSection(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(filteredOwned, key = { "inv_${it.itemId}" }) { item ->
                             val equipped = isItemEquipped(item)
-                            val canUnequip = equipped && (!item.isFreeStarter || item.category == StoreCategory.EFFECT)
-                            val itemPlacement = item.placementConfig.clamped()
+                            val canUnequip = equipped && !item.isFreeStarter
+                            val isBundle = item.category == StoreCategory.BUNDLE
+                            val bundle = item.bundleConfig
+                            val itemPlacement = (if (isBundle) bundle.placementConfig else item.placementConfig).clamped()
                             Surface(
                                 modifier = Modifier
                                     .width(126.dp)
@@ -1001,32 +1027,61 @@ private fun InventoryLiveCustomizerSection(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         ProfileBannerBackdrop(
-                                            bannerType = if (item.category == StoreCategory.BANNER) item.mediaType else ownProfile.bannerType,
-                                            bannerValue = if (item.category == StoreCategory.BANNER) item.mediaValue else ownProfile.bannerValue,
-                                            effectConfig = if (item.category == StoreCategory.EFFECT) item.effectConfig else ownProfile.activeEffect,
-                                            bannerAlignX = if (item.category == StoreCategory.BANNER) itemPlacement.bannerAlignX else 0f,
-                                            bannerAlignY = if (item.category == StoreCategory.BANNER) itemPlacement.bannerAlignY else 0f,
-                                            bannerZoom = if (item.category == StoreCategory.BANNER) itemPlacement.bannerZoom else 1f,
+                                            bannerType = when {
+                                                isBundle && bundle.includeBanner -> bundle.bannerType
+                                                item.category == StoreCategory.BANNER -> item.mediaType
+                                                else -> ownProfile.bannerType
+                                            },
+                                            bannerValue = when {
+                                                isBundle && bundle.includeBanner -> bundle.bannerValue
+                                                item.category == StoreCategory.BANNER -> item.mediaValue
+                                                else -> ownProfile.bannerValue
+                                            },
+                                            bannerAlignX = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerAlignX else 0f,
+                                            bannerAlignY = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerAlignY else 0f,
+                                            bannerZoom = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerZoom else 1f,
                                             animate = false,
                                             playVideo = false,
                                             modifier = Modifier.fillMaxSize(),
                                         )
-                                        if (item.category == StoreCategory.AVATAR || item.category == StoreCategory.FRAME) {
+                                        if (isBundle || item.category == StoreCategory.AVATAR || item.category == StoreCategory.FRAME) {
                                             ModularFramedAvatar(
-                                                avatarType = if (item.category == StoreCategory.AVATAR) item.mediaType else ownProfile.avatarType,
-                                                avatarValue = if (item.category == StoreCategory.AVATAR) item.mediaValue else ownProfile.avatarValue,
-                                                username = ownProfile.username,
-                                                frameConfig = if (item.category == StoreCategory.FRAME) item.frameConfig else ownProfile.activeFrame,
+                                                avatarType = when {
+                                                    isBundle && bundle.includeAvatar -> bundle.avatarType
+                                                    item.category == StoreCategory.AVATAR -> item.mediaType
+                                                    else -> ownProfile.avatarType
+                                                },
+                                                avatarValue = when {
+                                                    isBundle && bundle.includeAvatar -> bundle.avatarValue
+                                                    item.category == StoreCategory.AVATAR -> item.mediaValue
+                                                    else -> ownProfile.avatarValue
+                                                },
+                                                username = ownProfile.displayIdentity,
+                                                frameConfig = when {
+                                                    isBundle && bundle.includeFrame -> bundle.frameConfig
+                                                    item.category == StoreCategory.FRAME -> item.frameConfig
+                                                    else -> ownProfile.activeFrame
+                                                },
                                                 size = 48.dp,
-                                                frameScale = if (item.category == StoreCategory.FRAME) itemPlacement.profileScale else 1f,
-                                                frameOffsetX = if (item.category == StoreCategory.FRAME) itemPlacement.profileOffsetX else 0f,
-                                                frameOffsetY = if (item.category == StoreCategory.FRAME) itemPlacement.profileOffsetY else 0f,
-                                                frameMediaType = if (item.category == StoreCategory.FRAME) item.mediaType else ownProfile.frameMediaType,
-                                                frameMediaValue = if (item.category == StoreCategory.FRAME) item.mediaValue else ownProfile.frameMediaValue,
+                                                frameScale = if (item.category == StoreCategory.FRAME || (isBundle && bundle.includeFrame)) itemPlacement.profileScale else 1f,
+                                                frameOffsetX = if (item.category == StoreCategory.FRAME || (isBundle && bundle.includeFrame)) itemPlacement.profileOffsetX else 0f,
+                                                frameOffsetY = if (item.category == StoreCategory.FRAME || (isBundle && bundle.includeFrame)) itemPlacement.profileOffsetY else 0f,
+                                                frameMediaType = when {
+                                                    isBundle && bundle.includeFrame -> bundle.frameMediaType
+                                                    item.category == StoreCategory.FRAME -> item.mediaType
+                                                    else -> ownProfile.frameMediaType
+                                                },
+                                                frameMediaValue = when {
+                                                    isBundle && bundle.includeFrame -> bundle.frameMediaValue
+                                                    item.category == StoreCategory.FRAME -> item.mediaValue
+                                                    else -> ownProfile.frameMediaValue
+                                                },
                                                 animate = false,
                                             )
                                         }
-                                        if (item.category == StoreCategory.BANNER && item.bannerAudio.hasAudio) {
+                                        val hasAudio = (item.category == StoreCategory.BANNER && item.bannerAudio.hasAudio) ||
+                                            (isBundle && bundle.includeBanner && bundle.bannerAudio.hasAudio)
+                                        if (hasAudio) {
                                             Icon(
                                                 imageVector = Icons.Rounded.MusicNote,
                                                 contentDescription = "Incluye sonido",
@@ -1457,11 +1512,6 @@ private fun InventoryLiveCustomizerSection(
                     selectedHex = frameSecondaryHex,
                     onSelectHex = { frameSecondaryHex = it },
                 )
-                ColorSwatchPickerRow(
-                    label = "Acento del efecto",
-                    selectedHex = effectAccentHex,
-                    onSelectHex = { effectAccentHex = it },
-                )
 
                 HorizontalDivider(color = KoriPalette.DividerSubtle)
 
@@ -1553,21 +1603,6 @@ private fun InventoryLiveCustomizerSection(
                     )
                 }
 
-                LabeledSlider(
-                    label = "Intensidad del efecto",
-                    valueText = "${(effectIntensity * 100).roundToInt()}%",
-                    value = effectIntensity,
-                    valueRange = 0.1f..1.0f,
-                    onValueChange = { effectIntensity = it },
-                )
-                LabeledSlider(
-                    label = "Velocidad de animación",
-                    valueText = "${String.format("%.2f", effectSpeed)}x",
-                    value = effectSpeed,
-                    valueRange = 0.35f..2.5f,
-                    onValueChange = { effectSpeed = it },
-                )
-
                 if (bannerAudio.hasAudio) {
                     HorizontalDivider(color = KoriPalette.DividerSubtle)
                     LabeledSlider(
@@ -1608,8 +1643,6 @@ private fun InventoryLiveCustomizerSection(
                     OutlinedButton(
                         onClick = {
                             placementConfig = CosmeticPlacementConfig()
-                            effectIntensity = 0.7f
-                            effectSpeed = 1.0f
                             bannerGradient = BannerGradientConfig()
                         },
                         modifier = Modifier
@@ -1626,9 +1659,6 @@ private fun InventoryLiveCustomizerSection(
                             onApplyAdjustments(
                                 framePrimaryHex,
                                 frameSecondaryHex,
-                                effectAccentHex,
-                                effectIntensity,
-                                effectSpeed,
                                 clampedPlacement.bannerAlignX,
                                 clampedPlacement.bannerAlignY,
                                 clampedPlacement.profileScale,

@@ -244,7 +244,7 @@ service cloud.firestore {
              grad.accentColorHex.matches('^#[0-9a-fA-F]{6,8}$') &&
              grad.coverage >= 0.20 && grad.coverage <= 1.0 &&
              grad.intensity >= 0.10 && grad.intensity <= 1.0 &&
-             grad.patternScale >= 0.5 && grad.patternScale <= 2.0 &&
+             grad.patternScale >= 0.5 && grad.patternScale <= 1.6 &&
              grad.animated is bool &&
              grad.get('foregroundOverlay', false) is bool;
     }
@@ -474,20 +474,58 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    // Validation Helper: StoreBundleConfig (kept strictly below Firestore 1 MiB document limit & 1000-expr budget)
+    function isValidStoreBundle(cfg) {
+      let mediaTypes = ['PRESET', 'DATA_URI', 'HTTPS_URL'];
+      return cfg is map &&
+             cfg.size() == 12 &&
+             cfg.includeAvatar is bool &&
+             cfg.avatarType in mediaTypes &&
+             cfg.avatarValue is string && cfg.avatarValue.size() <= 380000 &&
+             cfg.includeBanner is bool &&
+             cfg.bannerType in mediaTypes &&
+             cfg.bannerValue is string && cfg.bannerValue.size() <= 380000 &&
+             isValidBannerAudio(cfg.bannerAudio) &&
+             cfg.includeFrame is bool &&
+             cfg.frameMediaType in mediaTypes &&
+             cfg.frameMediaValue is string && cfg.frameMediaValue.size() <= 380000 &&
+             isValidModularFrame(cfg.frameConfig) &&
+             isValidCosmeticPlacement(cfg.placementConfig) &&
+             (cfg.includeAvatar || cfg.includeBanner || cfg.includeFrame) &&
+             (
+               (cfg.includeAvatar ? cfg.avatarValue.size() : 0) +
+               (cfg.includeBanner ? cfg.bannerValue.size() : 0) +
+               (cfg.includeBanner ? cfg.bannerAudio.audioValue.size() : 0) +
+               (cfg.includeFrame ? cfg.frameMediaValue.size() : 0)
+             ) <= 700000;
+    }
+
     // Validation Helper: StoreCosmeticItem
     function isValidStoreCosmetic(data, itemId) {
+      let isBundle = data.category == 'BUNDLE';
       return data.itemId is string && data.itemId == itemId &&
-             data.category in ['AVATAR', 'BANNER', 'FRAME', 'EFFECT'] &&
+             data.category in ['AVATAR', 'BANNER', 'FRAME', 'BUNDLE', 'EFFECT'] &&
              data.title is string && data.title.size() >= 2 && data.title.size() <= 50 &&
              data.description is string && data.description.size() <= 180 &&
              data.rarity in ['ESSENTIAL', 'FEATURED', 'LIMITED'] &&
              data.pricePoints is int && data.pricePoints >= 0 && data.pricePoints <= 100000 &&
              data.mediaType in ['PRESET', 'DATA_URI', 'HTTPS_URL'] &&
              data.mediaValue is string && data.mediaValue.size() <= 380000 &&
-             isValidModularFrame(data.frameConfig) &&
-             isValidModularEffect(data.effectConfig) &&
-             (!('placementConfig' in data) || isValidCosmeticPlacement(data.placementConfig)) &&
-             (!('bannerAudio' in data) || isValidBannerAudio(data.bannerAudio)) &&
+             (isBundle
+               ? (
+                   'bundleConfig' in data &&
+                   isValidStoreBundle(data.bundleConfig) &&
+                   data.frameConfig is map &&
+                   data.effectConfig is map
+                 )
+               : (
+                   !('bundleConfig' in data) &&
+                   isValidModularFrame(data.frameConfig) &&
+                   isValidModularEffect(data.effectConfig) &&
+                   (!('placementConfig' in data) || isValidCosmeticPlacement(data.placementConfig)) &&
+                   (!('bannerAudio' in data) || isValidBannerAudio(data.bannerAudio))
+                 )
+             ) &&
              data.active is bool &&
              data.featured is bool &&
              data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
@@ -1298,15 +1336,10 @@ service cloud.firestore {
 
       allow create: if isValidId(itemId) &&
                        hasAdminCap('canManageCatalog') &&
-                       incoming().keys().hasAll([
-                         'itemId', 'category', 'title', 'description', 'rarity', 'pricePoints',
-                         'mediaType', 'mediaValue', 'frameConfig', 'effectConfig',
-                         'active', 'featured', 'createdBy', 'updatedAtMs', 'createdAt', 'updatedAt'
-                       ]) &&
                        incoming().keys().hasOnly([
                          'itemId', 'category', 'title', 'description', 'rarity', 'pricePoints',
                          'mediaType', 'mediaValue', 'frameConfig', 'effectConfig',
-                         'placementConfig', 'bannerAudio',
+                         'placementConfig', 'bannerAudio', 'bundleConfig',
                          'active', 'featured', 'createdBy', 'updatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidActorField(incoming().createdBy) &&
@@ -1321,7 +1354,7 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'category', 'title', 'description', 'rarity', 'pricePoints',
                          'mediaType', 'mediaValue', 'frameConfig', 'effectConfig',
-                         'placementConfig', 'bannerAudio',
+                         'placementConfig', 'bannerAudio', 'bundleConfig',
                          'active', 'featured', 'updatedAtMs', 'updatedAt'
                        ]);
 

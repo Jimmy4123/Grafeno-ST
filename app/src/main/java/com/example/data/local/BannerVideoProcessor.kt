@@ -58,7 +58,7 @@ data class EncodedBannerVideo(
 )
 
 /**
- * Compresses user/admin banner videos (max 5s) into compact WebM (VP8 + optional Opus audio)
+ * Compresses user/admin banner videos (max 10s) into compact WebM (VP8 + optional Opus audio)
  * using Android MediaExtractor + MediaCodec + MediaMuxer(MUXER_OUTPUT_WEBM).
  * Uses multi-pass adaptive resolution, frame rate, and bitrate scaling to keep output
  * well under Firestore document limits without excessive blurriness.
@@ -68,7 +68,7 @@ object BannerVideoProcessor {
     private const val MIME_VP8 = MediaFormat.MIMETYPE_VIDEO_VP8
     private const val MIME_OPUS = MediaFormat.MIMETYPE_AUDIO_OPUS
     private const val TIMEOUT_US = 10_000L
-    private const val MAX_PASS_DURATION_MS = 25_000L
+    private const val MAX_PASS_DURATION_MS = 45_000L
     private const val MAX_EMPTY_OUTPUT_SPINS = 600
 
     private data class VideoPass(
@@ -78,6 +78,7 @@ object BannerVideoProcessor {
         val audioBitrateBps: Int,
         val audioSampleRate: Int,
         val allowAudio: Boolean,
+        val bitrateScale: Double = 1.0,
     )
 
     private val compressionLadder = listOf(
@@ -85,6 +86,8 @@ object BannerVideoProcessor {
         VideoPass(width = 416, height = 208, fps = 14, audioBitrateBps = 22_000, audioSampleRate = 16_000, allowAudio = true),
         VideoPass(width = 352, height = 176, fps = 12, audioBitrateBps = 16_000, audioSampleRate = 16_000, allowAudio = true),
         VideoPass(width = 320, height = 160, fps = 10, audioBitrateBps = 0, audioSampleRate = 0, allowAudio = false),
+        // Extra safety pass for high-motion 8–10s clips so VBR overshoot still fits inside 380k chars
+        VideoPass(width = 320, height = 160, fps = 8, audioBitrateBps = 0, audioSampleRate = 0, allowAudio = false, bitrateScale = 0.78),
     )
 
     suspend fun inspectVideo(context: Context, uri: Uri): Result<BannerVideoMetadata> = withContext(AppDispatchers.io) {
@@ -207,8 +210,8 @@ object BannerVideoProcessor {
                 val tryAudio = includeAudio && metadata.hasAudio && pass.allowAudio && opusSupported
                 val audioBps = if (tryAudio) pass.audioBitrateBps else 0
                 val totalBps = ((targetRawBudgetBytes * 8.0) / durationSec).toInt()
-                // Reserve ~10% container overhead for WebM EBML clusters & timestamps
-                val videoBps = ((totalBps * 0.88).toInt() - audioBps).coerceIn(110_000, 480_000)
+                // Reserve ~12% container overhead for WebM EBML clusters & timestamps
+                val videoBps = ((totalBps * 0.88 * pass.bitrateScale).toInt() - audioBps).coerceIn(85_000, 480_000)
 
                 val outFile = File(cacheDir, "banner_pass_${System.currentTimeMillis()}_$passIdx.webm")
                 try {
@@ -310,7 +313,7 @@ object BannerVideoProcessor {
         var audioTrackFormat: MediaFormat? = null
 
         try {
-            // 1. Pre-encode audio samples first (5s mono Opus is tiny in RAM: < 30 KB!)
+            // 1. Pre-encode audio samples first (10s mono Opus is tiny in RAM: < 40 KB)
             //    so we know exact MediaFormat (OpusHead CSD) before starting MediaMuxer.
             if (includeAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 runCatching {
@@ -356,7 +359,10 @@ object BannerVideoProcessor {
             val retriever = MediaMetadataRetriever()
             val argbBuffer = IntArray(outW * outH)
             val bufferInfo = MediaCodec.BufferInfo()
-            val frameCount = ((durationMs / 1000.0) * fps).roundToInt().coerceIn(4, 100)
+            val maxFrameCap = ((ProfileMediaLimits.MAX_BANNER_VIDEO_DURATION_MS / 1000.0) * fps)
+                .roundToInt()
+                .coerceAtLeast(16)
+            val frameCount = ((durationMs / 1000.0) * fps).roundToInt().coerceIn(4, maxFrameCap)
             val frameDurationUs = (1_000_000L / fps.toLong()).coerceAtLeast(16_666L)
             var lastWrittenVideoPtsUs = -1L
 

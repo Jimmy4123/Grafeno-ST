@@ -780,31 +780,11 @@ private fun DrawScope.drawFrameOrnament(
     }
 }
 
-private data class ParticleSeed(
-    val xFraction: Float,
-    val yOffset: Float,
-    val radiusFactor: Float,
-    val speedFactor: Float,
-)
-
-private val DeterministicParticleSeeds = listOf(
-    ParticleSeed(0.08f, 0.15f, 1.0f, 0.9f),
-    ParticleSeed(0.18f, 0.62f, 0.7f, 1.2f),
-    ParticleSeed(0.27f, 0.34f, 1.15f, 0.8f),
-    ParticleSeed(0.36f, 0.81f, 0.85f, 1.1f),
-    ParticleSeed(0.45f, 0.24f, 1.25f, 0.95f),
-    ParticleSeed(0.55f, 0.55f, 0.75f, 1.3f),
-    ParticleSeed(0.64f, 0.12f, 1.05f, 0.85f),
-    ParticleSeed(0.73f, 0.72f, 0.9f, 1.15f),
-    ParticleSeed(0.84f, 0.41f, 1.2f, 0.92f),
-    ParticleSeed(0.92f, 0.88f, 0.8f, 1.05f),
-)
-
 @Composable
 fun ProfileBannerBackdrop(
     bannerType: MediaSourceType,
     bannerValue: String,
-    effectConfig: ModularEffectConfig,
+    effectConfig: ModularEffectConfig = ModularEffectConfig(),
     modifier: Modifier = Modifier,
     bannerAlignX: Float = 0f,
     bannerAlignY: Float = 0f,
@@ -821,9 +801,6 @@ fun ProfileBannerBackdrop(
     val gradStart = parseHexColorOrFallback(bannerPreset.gradientStartHex, presetTheme.bgTop)
     val gradMid = parseHexColorOrFallback(bannerPreset.gradientMidHex, presetTheme.bgMid)
     val gradEnd = parseHexColorOrFallback(bannerPreset.gradientEndHex, presetTheme.bgBottom)
-    val cfg = remember(effectConfig) { effectConfig.clamped() }
-    val accent = parseHexColorOrFallback(cfg.accentColorHex, presetTheme.primaryAccent)
-    val secondary = parseHexColorOrFallback(cfg.secondaryColorHex, KoriPalette.BadgePurple)
     val focalAlignment = remember(bannerAlignX, bannerAlignY) {
         BiasAlignment(
             horizontalBias = bannerAlignX.coerceIn(-1f, 1f),
@@ -834,22 +811,6 @@ fun ProfileBannerBackdrop(
         com.example.domain.model.CosmeticPlacementBounds.MIN_BANNER_ZOOM,
         com.example.domain.model.CosmeticPlacementBounds.MAX_BANNER_ZOOM,
     )
-
-    val phaseState: State<Float> = if (animate && cfg.effectType != ProfileEffectType.NONE) {
-        val transition = rememberInfiniteTransition(label = "profile_effect_anim")
-        val durationMs = (4200f / cfg.speedMultiplier).toInt().coerceIn(1100, 12000)
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = durationMs, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "effect_phase",
-        )
-    } else {
-        remember { mutableFloatStateOf(0.35f) }
-    }
 
     Box(
         modifier = modifier
@@ -1006,120 +967,6 @@ fun ProfileBannerBackdrop(
                         ),
                     ),
             )
-        }
-
-        if (cfg.effectType != ProfileEffectType.NONE) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val phase = phaseState.value
-                val alphaFactor = (0.24f + cfg.intensity * 0.56f).coerceIn(0.15f, 0.85f)
-                when (cfg.effectType) {
-                    ProfileEffectType.NONE -> Unit
-
-                    ProfileEffectType.ORBIT_HALO -> {
-                        val cx = size.width * (0.25f + 0.5f * (0.5f + 0.5f * cos(phase * 2.0 * PI)).toFloat())
-                        val cy = size.height * 0.45f
-                        val radius = size.minDimension * 0.58f
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    accent.copy(alpha = alphaFactor * 0.48f),
-                                    secondary.copy(alpha = alphaFactor * 0.2f),
-                                    Color.Transparent,
-                                ),
-                                center = Offset(cx, cy),
-                                radius = radius,
-                            ),
-                            radius = radius,
-                            center = Offset(cx, cy),
-                        )
-                        drawCircle(
-                            brush = Brush.sweepGradient(listOf(accent.copy(alpha = alphaFactor * 0.45f), Color.Transparent, secondary.copy(alpha = alphaFactor * 0.45f))),
-                            radius = size.minDimension * 0.46f,
-                            center = Offset(size.width * 0.78f, size.height * 0.34f),
-                            style = Stroke(width = 1.6.dp.toPx()),
-                        )
-                    }
-
-                    ProfileEffectType.PULSE_AURA -> {
-                        val pulse = 0.5f + 0.5f * sin(phase * 2.0 * PI).toFloat()
-                        val r1 = size.maxDimension * (0.28f + 0.22f * pulse)
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    accent.copy(alpha = alphaFactor * 0.42f),
-                                    secondary.copy(alpha = alphaFactor * 0.16f),
-                                    Color.Transparent,
-                                ),
-                                center = Offset(size.width * 0.5f, size.height * 0.65f),
-                                radius = r1,
-                            ),
-                            radius = r1,
-                            center = Offset(size.width * 0.5f, size.height * 0.65f),
-                        )
-                    }
-
-                    ProfileEffectType.CYBER_SCAN -> {
-                        val scanY = size.height * phase
-                        val bandHeight = (size.height * 0.18f).coerceAtLeast(16.dp.toPx())
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    accent.copy(alpha = alphaFactor * 0.55f),
-                                    secondary.copy(alpha = alphaFactor * 0.22f),
-                                    Color.Transparent,
-                                ),
-                                startY = scanY - bandHeight / 2f,
-                                endY = scanY + bandHeight / 2f,
-                            ),
-                            topLeft = Offset(0f, scanY - bandHeight / 2f),
-                            size = Size(size.width, bandHeight),
-                        )
-                        drawLine(
-                            color = accent.copy(alpha = alphaFactor * 0.75f),
-                            start = Offset(0f, scanY),
-                            end = Offset(size.width, scanY),
-                            strokeWidth = 1.4.dp.toPx(),
-                        )
-                    }
-
-                    ProfileEffectType.RISING_PARTICLES -> {
-                        DeterministicParticleSeeds.forEachIndexed { idx, seed ->
-                            val yNorm = 1f - ((phase * seed.speedFactor + seed.yOffset) % 1f)
-                            val xPx = size.width * seed.xFraction + sin((yNorm * 4.0 * PI) + idx).toFloat() * 6.dp.toPx()
-                            val yPx = size.height * yNorm
-                            val r = (2.8.dp.toPx() * seed.radiusFactor) * (0.7f + cfg.intensity * 0.5f)
-                            val color = if (idx % 2 == 0) accent else secondary
-                            drawCircle(
-                                color = color.copy(alpha = alphaFactor * 0.35f),
-                                radius = r * 2.1f,
-                                center = Offset(xPx, yPx),
-                            )
-                            drawCircle(
-                                color = color.copy(alpha = alphaFactor * 0.9f),
-                                radius = r,
-                                center = Offset(xPx, yPx),
-                            )
-                        }
-                    }
-
-                    ProfileEffectType.PRISM_WAVE -> {
-                        val shiftX = size.width * (phase - 0.5f) * 1.4f
-                        drawRect(
-                            brush = Brush.linearGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    accent.copy(alpha = alphaFactor * 0.38f),
-                                    secondary.copy(alpha = alphaFactor * 0.32f),
-                                    Color.Transparent,
-                                ),
-                                start = Offset(shiftX, 0f),
-                                end = Offset(shiftX + size.width * 0.75f, size.height),
-                            ),
-                        )
-                    }
-                }
-            }
         }
     }
 }

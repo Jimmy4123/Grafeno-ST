@@ -98,14 +98,15 @@ class AdminConsoleViewModel(
         val remoteIds = remoteItems.map { it.itemId }.toSet()
         val starters = StarterCosmeticsCatalog.storeStarterItems
             .filterNot { it.itemId in remoteIds || it.itemId in deletedIds }
-        remoteItems + starters
+        (remoteItems + starters).filter { it.category != StoreCategory.EFFECT }
     }
         .flowOn(AppDispatchers.compute)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val deletedStarterItems: StateFlow<List<StoreCosmeticItem>> = catalogConfig
         .map { cfg ->
-            StarterCosmeticsCatalog.storeStarterItems.filter { it.itemId in cfg.deletedItemIds }
+            StarterCosmeticsCatalog.storeStarterItems
+                .filter { it.itemId in cfg.deletedItemIds && it.category != StoreCategory.EFFECT }
         }
         .flowOn(AppDispatchers.compute)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -476,7 +477,7 @@ class AdminConsoleViewModel(
             GlobalEventAnnouncement(
                 eventId = "evt_pack_${now}_1",
                 title = "${label}Drop Especial de Tienda",
-                message = "Nuevos marcos, banners y efectos disponibles ahora mismo en la pestaña Tienda.",
+                message = "Nuevos marcos, banners y paquetes disponibles ahora mismo en la pestaña Tienda.",
                 badgeLabel = "Drop",
                 accentColorHex = "#33C9FF",
                 bonusPointsHint = 150,
@@ -496,7 +497,7 @@ class AdminConsoleViewModel(
             GlobalEventAnnouncement(
                 eventId = "evt_pack_${now}_3",
                 title = "${label}Recompensas Activas",
-                message = "Revisa tu perfil y personaliza tu identidad global con nuevos colores y efectos.",
+                message = "Revisa tu perfil y personaliza tu identidad global con nuevos marcos, banners y paquetes.",
                 badgeLabel = "Aviso",
                 accentColorHex = "#F59E0B",
                 bonusPointsHint = 0,

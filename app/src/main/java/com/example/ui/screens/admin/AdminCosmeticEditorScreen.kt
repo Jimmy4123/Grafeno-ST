@@ -36,13 +36,12 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,8 +74,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.media.MediaUrlNormalizer
 import com.example.core.media.ProfileMediaFormatUtils
-import com.example.core.network.UrlSecurity
+import com.example.core.media.ProfileMediaLimits
 import com.example.data.local.AnimatedMediaProcessor
 import com.example.data.local.BannerVideoProcessor
 import com.example.data.local.ProfileAudioProcessor
@@ -85,7 +85,6 @@ import com.example.data.local.ProfileImageProcessor
 import com.example.domain.model.AdminAccessPolicy
 import com.example.domain.model.BannerAudioConfig
 import com.example.domain.model.BannerAudioSourceType
-import com.example.domain.model.CosmeticPlacementBounds
 import com.example.domain.model.CosmeticPlacementConfig
 import com.example.domain.model.FrameOrnament
 import com.example.domain.model.FrameShape
@@ -96,6 +95,7 @@ import com.example.domain.model.ModularFrameConfig
 import com.example.domain.model.ProfileArtworkCatalog
 import com.example.domain.model.ProfileEffectType
 import com.example.domain.model.PublicUserProfile
+import com.example.domain.model.StoreBundleConfig
 import com.example.domain.model.StoreCategory
 import com.example.domain.model.StoreCosmeticItem
 import com.example.domain.model.StoreItemRarity
@@ -114,11 +114,6 @@ import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalArcticTheme
 import kotlinx.coroutines.launch
 
-private enum class AdminCosmeticPreviewTarget(val label: String) {
-    PROFILE("Perfil de usuario"),
-    COMMENTS("Comentarios"),
-}
-
 @Composable
 fun AdminCosmeticEditorScreen(
     initialItem: StoreCosmeticItem?,
@@ -135,7 +130,10 @@ fun AdminCosmeticEditorScreen(
 
     var category by remember(initialItem) {
         mutableStateOf(
-            if (initialItem == null || initialItem.category == StoreCategory.ALL) StoreCategory.FRAME else initialItem.category,
+            when (initialItem?.category) {
+                null, StoreCategory.ALL, StoreCategory.EFFECT -> StoreCategory.FRAME
+                else -> initialItem.category
+            },
         )
     }
     var title by remember(initialItem) { mutableStateOf(initialItem?.title.orEmpty()) }
@@ -145,33 +143,124 @@ fun AdminCosmeticEditorScreen(
     var activeFlag by remember(initialItem) { mutableStateOf(initialItem?.active ?: true) }
     var featuredFlag by remember(initialItem) { mutableStateOf(initialItem?.featured ?: true) }
 
-    var mediaType by remember(initialItem) { mutableStateOf(initialItem?.mediaType ?: MediaSourceType.PRESET) }
-    var mediaValue by remember(initialItem) {
+    // Independent per-slot drafts so switching between Banner, Avatar, Marco, and Paquete NEVER loses work.
+    var avatarDraft by remember(initialItem) {
+        val bundle = initialItem?.bundleConfig
         mutableStateOf(
-            initialItem?.mediaValue ?: when (category) {
-                StoreCategory.AVATAR -> ProfileArtworkCatalog.DEFAULT_AVATAR_ID
-                StoreCategory.BANNER -> ProfileArtworkCatalog.DEFAULT_BANNER_ID
-                else -> ""
+            when (initialItem?.category) {
+                StoreCategory.AVATAR -> CosmeticSlotDraft(
+                    mediaType = initialItem.mediaType,
+                    mediaValue = initialItem.mediaValue,
+                    httpsUrlInput = if (initialItem.mediaType == MediaSourceType.HTTPS_URL) initialItem.mediaValue else "",
+                    placementConfig = initialItem.placementConfig.clamped(),
+                )
+                StoreCategory.BUNDLE -> CosmeticSlotDraft(
+                    mediaType = bundle?.avatarType ?: MediaSourceType.PRESET,
+                    mediaValue = bundle?.avatarValue ?: ProfileArtworkCatalog.DEFAULT_AVATAR_ID,
+                    httpsUrlInput = if (bundle?.avatarType == MediaSourceType.HTTPS_URL) bundle.avatarValue else "",
+                    placementConfig = bundle?.placementConfig?.clamped() ?: CosmeticPlacementConfig(),
+                )
+                else -> CosmeticSlotDraft(
+                    mediaType = MediaSourceType.PRESET,
+                    mediaValue = ProfileArtworkCatalog.DEFAULT_AVATAR_ID,
+                )
             },
         )
     }
-    var httpsUrlInput by remember(initialItem) {
-        mutableStateOf(if (initialItem?.mediaType == MediaSourceType.HTTPS_URL) initialItem.mediaValue else "")
-    }
-    var frameConfig by remember(initialItem) { mutableStateOf(initialItem?.frameConfig?.clamped() ?: ModularFrameConfig()) }
-    var effectConfig by remember(initialItem) { mutableStateOf(initialItem?.effectConfig?.clamped() ?: ModularEffectConfig()) }
-    var placementConfig by remember(initialItem) {
-        mutableStateOf(initialItem?.placementConfig?.clamped() ?: CosmeticPlacementConfig())
-    }
-    var bannerAudio by remember(initialItem) {
-        mutableStateOf(initialItem?.bannerAudio?.clamped() ?: BannerAudioConfig())
-    }
-    var audioUrlInput by remember(initialItem) {
+    var bannerDraft by remember(initialItem) {
+        val bundle = initialItem?.bundleConfig
         mutableStateOf(
-            if (initialItem?.bannerAudio?.sourceType == BannerAudioSourceType.HTTPS_URL) {
-                initialItem.bannerAudio.audioValue
+            when (initialItem?.category) {
+                StoreCategory.BANNER -> CosmeticSlotDraft(
+                    mediaType = initialItem.mediaType,
+                    mediaValue = initialItem.mediaValue,
+                    httpsUrlInput = if (initialItem.mediaType == MediaSourceType.HTTPS_URL) initialItem.mediaValue else "",
+                    bannerAudio = initialItem.bannerAudio.clamped(),
+                    audioUrlInput = if (initialItem.bannerAudio.sourceType == BannerAudioSourceType.HTTPS_URL) {
+                        initialItem.bannerAudio.audioValue
+                    } else {
+                        ""
+                    },
+                    placementConfig = initialItem.placementConfig.clamped(),
+                )
+                StoreCategory.BUNDLE -> CosmeticSlotDraft(
+                    mediaType = bundle?.bannerType ?: MediaSourceType.PRESET,
+                    mediaValue = bundle?.bannerValue ?: ProfileArtworkCatalog.DEFAULT_BANNER_ID,
+                    httpsUrlInput = if (bundle?.bannerType == MediaSourceType.HTTPS_URL) bundle.bannerValue else "",
+                    bannerAudio = bundle?.bannerAudio?.clamped() ?: BannerAudioConfig(),
+                    audioUrlInput = if (bundle?.bannerAudio?.sourceType == BannerAudioSourceType.HTTPS_URL) {
+                        bundle.bannerAudio.audioValue
+                    } else {
+                        ""
+                    },
+                    placementConfig = bundle?.placementConfig?.clamped() ?: CosmeticPlacementConfig(),
+                )
+                else -> CosmeticSlotDraft(
+                    mediaType = MediaSourceType.PRESET,
+                    mediaValue = ProfileArtworkCatalog.DEFAULT_BANNER_ID,
+                )
+            },
+        )
+    }
+    var frameDraft by remember(initialItem) {
+        val bundle = initialItem?.bundleConfig
+        mutableStateOf(
+            when (initialItem?.category) {
+                StoreCategory.FRAME -> CosmeticSlotDraft(
+                    mediaType = initialItem.mediaType,
+                    mediaValue = initialItem.mediaValue,
+                    httpsUrlInput = if (initialItem.mediaType == MediaSourceType.HTTPS_URL) initialItem.mediaValue else "",
+                    frameConfig = initialItem.frameConfig.clamped(),
+                    placementConfig = initialItem.placementConfig.clamped(),
+                )
+                StoreCategory.BUNDLE -> CosmeticSlotDraft(
+                    mediaType = bundle?.frameMediaType ?: MediaSourceType.PRESET,
+                    mediaValue = bundle?.frameMediaValue.orEmpty(),
+                    httpsUrlInput = if (bundle?.frameMediaType == MediaSourceType.HTTPS_URL) bundle.frameMediaValue else "",
+                    frameConfig = bundle?.frameConfig?.clamped() ?: ModularFrameConfig(),
+                    placementConfig = bundle?.placementConfig?.clamped() ?: CosmeticPlacementConfig(),
+                )
+                else -> CosmeticSlotDraft(
+                    mediaType = MediaSourceType.PRESET,
+                    mediaValue = "",
+                    frameConfig = ModularFrameConfig(),
+                )
+            },
+        )
+    }
+
+    // Shared placement state used during editing (synced into active slot on change)
+    var bundleIncludeBanner by remember(initialItem) {
+        mutableStateOf(
+            if (initialItem?.category == StoreCategory.BUNDLE) initialItem.bundleConfig.includeBanner else true,
+        )
+    }
+    var bundleIncludeAvatar by remember(initialItem) {
+        mutableStateOf(
+            if (initialItem?.category == StoreCategory.BUNDLE) initialItem.bundleConfig.includeAvatar else true,
+        )
+    }
+    var bundleIncludeFrame by remember(initialItem) {
+        mutableStateOf(
+            if (initialItem?.category == StoreCategory.BUNDLE) initialItem.bundleConfig.includeFrame else true,
+        )
+    }
+    var activeBundleSlot by remember(initialItem) {
+        mutableStateOf(
+            when {
+                initialItem?.category == StoreCategory.BUNDLE && initialItem.bundleConfig.includeBanner -> StoreCategory.BANNER
+                initialItem?.category == StoreCategory.BUNDLE && initialItem.bundleConfig.includeAvatar -> StoreCategory.AVATAR
+                initialItem?.category == StoreCategory.BUNDLE && initialItem.bundleConfig.includeFrame -> StoreCategory.FRAME
+                else -> StoreCategory.BANNER
+            },
+        )
+    }
+    var bundlePlacementConfig by remember(initialItem) {
+        mutableStateOf(
+            if (initialItem?.category == StoreCategory.BUNDLE) {
+                initialItem.bundleConfig.placementConfig.clamped()
             } else {
-                ""
+                initialItem?.placementConfig?.clamped() ?: CosmeticPlacementConfig()
             },
         )
     }
@@ -181,37 +270,97 @@ fun AdminCosmeticEditorScreen(
     var isProcessingMedia by remember { mutableStateOf(false) }
     var formError by remember(initialItem) { mutableStateOf<String?>(null) }
     var pendingImportDraft by remember { mutableStateOf<ImportedMediaDraft?>(null) }
+    var pendingImportTargetSlot by remember { mutableStateOf(StoreCategory.BANNER) }
 
-    val isVideoBannerSelected = category == StoreCategory.BANNER &&
-        mediaType != MediaSourceType.PRESET &&
-        ProfileMediaFormatUtils.isVideoMediaValue(mediaValue)
+    val isBundleMode = category == StoreCategory.BUNDLE
+    val includedBundleSlots = remember(bundleIncludeBanner, bundleIncludeAvatar, bundleIncludeFrame) {
+        buildList {
+            if (bundleIncludeBanner) add(StoreCategory.BANNER)
+            if (bundleIncludeAvatar) add(StoreCategory.AVATAR)
+            if (bundleIncludeFrame) add(StoreCategory.FRAME)
+        }
+    }
+    LaunchedEffect(isBundleMode, includedBundleSlots) {
+        if (isBundleMode && includedBundleSlots.isNotEmpty() && activeBundleSlot !in includedBundleSlots) {
+            activeBundleSlot = includedBundleSlots.first()
+        }
+    }
 
-    LaunchedEffect(previewTarget, category, bannerAudio.hasAudio, isVideoBannerSelected) {
-        val hasPlayableAudio = bannerAudio.hasAudio || isVideoBannerSelected
-        if (previewTarget != AdminCosmeticPreviewTarget.PROFILE ||
-            category != StoreCategory.BANNER ||
-            !hasPlayableAudio
-        ) {
+    val editingSlotCategory = when {
+        !isBundleMode -> category
+        includedBundleSlots.isEmpty() -> StoreCategory.BANNER
+        activeBundleSlot in includedBundleSlots -> activeBundleSlot
+        else -> includedBundleSlots.first()
+    }
+
+    fun draftFor(slot: StoreCategory): CosmeticSlotDraft = when (slot) {
+        StoreCategory.AVATAR -> avatarDraft
+        StoreCategory.BANNER -> bannerDraft
+        else -> frameDraft
+    }
+
+    fun updateDraft(slot: StoreCategory, transform: (CosmeticSlotDraft) -> CosmeticSlotDraft) {
+        when (slot) {
+            StoreCategory.AVATAR -> avatarDraft = transform(avatarDraft)
+            StoreCategory.BANNER -> bannerDraft = transform(bannerDraft)
+            else -> frameDraft = transform(frameDraft)
+        }
+    }
+
+    val activeDraft = draftFor(editingSlotCategory)
+    val effectiveBannerValue = remember(bannerDraft) { bannerDraft.effectiveMediaValue(allowVideoHint = true) }
+    val effectiveAvatarValue = remember(avatarDraft) { avatarDraft.effectiveMediaValue() }
+    val effectiveFrameValue = remember(frameDraft) { frameDraft.effectiveMediaValue() }
+
+    val isVideoBannerSelected = bannerDraft.mediaType != MediaSourceType.PRESET &&
+        ProfileMediaFormatUtils.isVideoMediaValue(effectiveBannerValue)
+    val activeBannerIncluded = category == StoreCategory.BANNER || (isBundleMode && bundleIncludeBanner)
+    val effectiveAudioForPreview = remember(bannerDraft.bannerAudio, bannerDraft.audioUrlInput, isVideoBannerSelected) {
+        if (isVideoBannerSelected) {
+            BannerAudioConfig()
+        } else if (bannerDraft.bannerAudio.sourceType == BannerAudioSourceType.HTTPS_URL) {
+            val resolved = MediaUrlNormalizer.normalize(bannerDraft.audioUrlInput, expectAudio = true).resolvedUrl
+            if (resolved != null) {
+                bannerDraft.bannerAudio.copy(audioValue = resolved).clamped()
+            } else {
+                BannerAudioConfig()
+            }
+        } else {
+            bannerDraft.bannerAudio.clamped()
+        }
+    }
+
+    LaunchedEffect(previewTarget, activeBannerIncluded, effectiveAudioForPreview.hasAudio, isVideoBannerSelected) {
+        val hasPlayableAudio = effectiveAudioForPreview.hasAudio || isVideoBannerSelected
+        if (previewTarget != AdminCosmeticPreviewTarget.PROFILE || !activeBannerIncluded || !hasPlayableAudio) {
             isAudioPreviewPlaying = false
         }
     }
 
     ProfileBannerAudioPlayer(
-        audioConfig = bannerAudio,
+        audioConfig = effectiveAudioForPreview,
         enabled = isAudioPreviewPlaying &&
             previewTarget == AdminCosmeticPreviewTarget.PROFILE &&
-            category == StoreCategory.BANNER &&
+            activeBannerIncluded &&
             !isVideoBannerSelected,
         muted = false,
     )
 
+    val safePlacement = remember(isBundleMode, editingSlotCategory, avatarDraft, bannerDraft, frameDraft, bundlePlacementConfig) {
+        if (isBundleMode) bundlePlacementConfig.clamped()
+        else draftFor(editingSlotCategory).placementConfig.clamped()
+    }
+
     fun handlePickedMediaUri(uri: android.net.Uri?) {
         if (uri == null || isProcessingMedia) return
-        val kind = when (category) {
+        val targetSlot = editingSlotCategory
+        val kind = when (targetSlot) {
             StoreCategory.BANNER -> ProfileImageKind.BANNER
             StoreCategory.FRAME -> ProfileImageKind.FRAME
             else -> ProfileImageKind.AVATAR
         }
+        val currentPlacement = if (isBundleMode) bundlePlacementConfig.clamped() else draftFor(targetSlot).placementConfig.clamped()
+        pendingImportTargetSlot = targetSlot
         scope.launch {
             isProcessingMedia = true
             formError = null
@@ -222,7 +371,7 @@ fun AdminCosmeticEditorScreen(
                         .onSuccess { videoMeta ->
                             pendingImportDraft = ImportedMediaDraft.VideoBannerDraft(
                                 metadata = videoMeta,
-                                initialPlacement = placementConfig.clamped(),
+                                initialPlacement = currentPlacement,
                             )
                         }
                         .onFailure { err ->
@@ -242,7 +391,7 @@ fun AdminCosmeticEditorScreen(
                             pendingImportDraft = ImportedMediaDraft.AnimatedImageDraft(
                                 kind = kind,
                                 metadata = animMeta,
-                                initialPlacement = placementConfig.clamped(),
+                                initialPlacement = currentPlacement,
                             )
                             true
                         } else {
@@ -257,7 +406,7 @@ fun AdminCosmeticEditorScreen(
                         pendingImportDraft = ImportedMediaDraft.ImageDraft(
                             kind = kind,
                             sourceBitmap = previewBitmap,
-                            initialPlacement = placementConfig.clamped(),
+                            initialPlacement = currentPlacement,
                         )
                     }
                     .onFailure { err ->
@@ -286,9 +435,10 @@ fun AdminCosmeticEditorScreen(
             ProfileAudioProcessor.encodePickerUriToBannerAudio(
                 context = context,
                 uri = uri,
-                volume = bannerAudio.volume,
-                loop = bannerAudio.loop,
+                volume = bannerDraft.bannerAudio.volume,
+                loop = bannerDraft.bannerAudio.loop,
             ).onSuccess { encoded ->
+                pendingImportTargetSlot = StoreCategory.BANNER
                 pendingImportDraft = ImportedMediaDraft.AudioDraft(audioConfig = encoded)
             }.onFailure { err ->
                 formError = err.localizedMessage ?: "No se pudo importar el archivo de audio."
@@ -297,51 +447,92 @@ fun AdminCosmeticEditorScreen(
         }
     }
 
-    val safePlacement = remember(placementConfig) { placementConfig.clamped() }
+    val applyAvatar = category == StoreCategory.AVATAR || (isBundleMode && bundleIncludeAvatar)
+    val applyBanner = category == StoreCategory.BANNER || (isBundleMode && bundleIncludeBanner)
+    val applyFrame = category == StoreCategory.FRAME || (isBundleMode && bundleIncludeFrame)
+
     val previewProfile = remember(
         ownProfile,
-        category,
-        mediaType,
-        mediaValue,
-        frameConfig,
-        effectConfig,
+        applyAvatar,
+        applyBanner,
+        applyFrame,
+        avatarDraft.mediaType,
+        effectiveAvatarValue,
+        bannerDraft.mediaType,
+        effectiveBannerValue,
+        frameDraft.mediaType,
+        effectiveFrameValue,
+        frameDraft.frameConfig,
         safePlacement,
-        bannerAudio,
+        effectiveAudioForPreview,
     ) {
         ownProfile.copy(
-            avatarType = if (category == StoreCategory.AVATAR) mediaType else ownProfile.avatarType,
-            avatarValue = if (category == StoreCategory.AVATAR) mediaValue else ownProfile.avatarValue,
-            bannerType = if (category == StoreCategory.BANNER) mediaType else ownProfile.bannerType,
-            bannerValue = if (category == StoreCategory.BANNER) mediaValue else ownProfile.bannerValue,
-            activeFrame = if (category == StoreCategory.FRAME && mediaType == MediaSourceType.PRESET) frameConfig.clamped() else ownProfile.activeFrame,
-            frameMediaType = if (category == StoreCategory.FRAME) mediaType else ownProfile.frameMediaType,
-            frameMediaValue = if (category == StoreCategory.FRAME) mediaValue else ownProfile.frameMediaValue,
-            activeEffect = if (category == StoreCategory.EFFECT) effectConfig.clamped() else ownProfile.activeEffect,
+            avatarType = if (applyAvatar) avatarDraft.mediaType else ownProfile.avatarType,
+            avatarValue = if (applyAvatar) effectiveAvatarValue.ifBlank { ProfileArtworkCatalog.DEFAULT_AVATAR_ID } else ownProfile.avatarValue,
+            bannerType = if (applyBanner) bannerDraft.mediaType else ownProfile.bannerType,
+            bannerValue = if (applyBanner) effectiveBannerValue.ifBlank { ProfileArtworkCatalog.DEFAULT_BANNER_ID } else ownProfile.bannerValue,
+            activeFrame = if (applyFrame && frameDraft.mediaType == MediaSourceType.PRESET) frameDraft.frameConfig.clamped() else ownProfile.activeFrame,
+            frameMediaType = if (applyFrame) frameDraft.mediaType else ownProfile.frameMediaType,
+            frameMediaValue = if (applyFrame && frameDraft.mediaType != MediaSourceType.PRESET) effectiveFrameValue else if (applyFrame) "" else ownProfile.frameMediaValue,
+            activeEffect = ModularEffectConfig(effectType = ProfileEffectType.NONE),
             bannerAlignX = safePlacement.bannerAlignX,
             bannerAlignY = safePlacement.bannerAlignY,
             frameScale = safePlacement.profileScale,
             placementConfig = safePlacement,
-            bannerAudio = if (category == StoreCategory.BANNER) bannerAudio.clamped() else BannerAudioConfig(),
+            bannerAudio = if (applyBanner) effectiveAudioForPreview else BannerAudioConfig(),
         )
     }
 
-    pendingImportDraft?.let { activeDraft ->
+    // Combined Firestore payload budget indicator in bundle mode
+    val bundleEstimatedChars = remember(
+        bundleIncludeAvatar,
+        bundleIncludeBanner,
+        bundleIncludeFrame,
+        avatarDraft,
+        bannerDraft,
+        frameDraft,
+        effectiveAvatarValue,
+        effectiveBannerValue,
+        effectiveFrameValue,
+        effectiveAudioForPreview,
+    ) {
+        (if (bundleIncludeAvatar) effectiveAvatarValue.length else 0) +
+            (if (bundleIncludeBanner) effectiveBannerValue.length else 0) +
+            (if (bundleIncludeBanner && !isVideoBannerSelected) effectiveAudioForPreview.audioValue.length else 0) +
+            (if (bundleIncludeFrame && frameDraft.mediaType != MediaSourceType.PRESET) effectiveFrameValue.length else 0)
+    }
+
+    pendingImportDraft?.let { activeDraftModal ->
         MediaImportStudioDialog(
-            draft = activeDraft,
+            draft = activeDraftModal,
             profileContext = previewProfile,
             onDismiss = { pendingImportDraft = null },
             onCommitImage = { committedKind, dataUri, updatedPlacement ->
-                mediaType = MediaSourceType.DATA_URI
-                mediaValue = dataUri
-                if (committedKind == ProfileImageKind.BANNER && ProfileMediaFormatUtils.isVideoDataUri(dataUri)) {
-                    bannerAudio = BannerAudioConfig()
-                    audioUrlInput = ""
+                val targetSlot = pendingImportTargetSlot
+                updateDraft(targetSlot) { prev ->
+                    prev.copy(
+                        mediaType = MediaSourceType.DATA_URI,
+                        mediaValue = dataUri,
+                        bannerAudio = if (committedKind == ProfileImageKind.BANNER && ProfileMediaFormatUtils.isVideoDataUri(dataUri)) {
+                            BannerAudioConfig()
+                        } else {
+                            prev.bannerAudio
+                        },
+                        audioUrlInput = if (committedKind == ProfileImageKind.BANNER && ProfileMediaFormatUtils.isVideoDataUri(dataUri)) {
+                            ""
+                        } else {
+                            prev.audioUrlInput
+                        },
+                        placementConfig = updatedPlacement.clamped(),
+                    )
                 }
-                placementConfig = updatedPlacement.clamped()
+                if (isBundleMode) {
+                    bundlePlacementConfig = updatedPlacement.clamped()
+                }
                 pendingImportDraft = null
             },
             onCommitAudio = { updatedAudio ->
-                bannerAudio = updatedAudio.clamped()
+                bannerDraft = bannerDraft.copy(bannerAudio = updatedAudio.clamped())
                 pendingImportDraft = null
             },
         )
@@ -355,7 +546,7 @@ fun AdminCosmeticEditorScreen(
             .navigationBarsPadding()
             .testTag("admin_cosmetic_editor_screen"),
     ) {
-        // Dedicated Focused Top Bar with Regresar button ONLY
+        // Focused Top Bar with Regresar button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -403,7 +594,12 @@ fun AdminCosmeticEditorScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${category.singularLabel} • Calibración Perfil & Comentarios",
+                    text = if (isBundleMode) {
+                        val parts = includedBundleSlots.joinToString(" • ") { it.singularLabel }.ifBlank { "Sin partes" }
+                        "Paquete • $parts"
+                    } else {
+                        "${category.singularLabel} • Tus borradores se conservan al cambiar"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = presetTheme.primaryAccent,
                     maxLines = 1,
@@ -427,7 +623,7 @@ fun AdminCosmeticEditorScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // 1. Live Dual Context Preview Card (Profile vs Comments)
+            // 1. Live Dual Context Preview Card
             item(key = "editor_live_preview") {
                 GlassCard(
                     modifier = Modifier.fillMaxWidth(),
@@ -497,7 +693,7 @@ fun AdminCosmeticEditorScreen(
                                 ProfileBannerBackdrop(
                                     bannerType = previewProfile.bannerType,
                                     bannerValue = previewProfile.bannerValue,
-                                    effectConfig = previewProfile.activeEffect,
+                                    effectConfig = ModularEffectConfig(effectType = ProfileEffectType.NONE),
                                     bannerAlignX = safePlacement.bannerAlignX,
                                     bannerAlignY = safePlacement.bannerAlignY,
                                     bannerZoom = safePlacement.bannerZoom,
@@ -515,7 +711,7 @@ fun AdminCosmeticEditorScreen(
                                     transitionYFraction = 0.65f,
                                     modifier = Modifier.matchParentSize(),
                                 )
-                                if (category == StoreCategory.BANNER && previewProfile.hasBannerAudioOrVideo) {
+                                if (activeBannerIncluded && previewProfile.hasBannerAudioOrVideo) {
                                     Surface(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
@@ -566,7 +762,7 @@ fun AdminCosmeticEditorScreen(
                                     ModularFramedAvatar(
                                         avatarType = previewProfile.avatarType,
                                         avatarValue = previewProfile.avatarValue,
-                                        username = previewProfile.username,
+                                        username = previewProfile.displayIdentity,
                                         frameConfig = previewProfile.activeFrame,
                                         size = 78.dp,
                                         frameScale = safePlacement.profileScale,
@@ -580,7 +776,7 @@ fun AdminCosmeticEditorScreen(
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                     ) {
                                         Text(
-                                            text = previewProfile.username,
+                                            text = previewProfile.displayIdentity,
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
                                             color = KoriPalette.TextPrimary,
@@ -588,7 +784,9 @@ fun AdminCosmeticEditorScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = title.ifBlank { "Vista previa en perfil" },
+                                            text = title.ifBlank {
+                                                if (isBundleMode) "Vista previa del paquete" else "Vista previa en perfil"
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = presetTheme.primaryAccent,
                                             maxLines = 1,
@@ -609,7 +807,7 @@ fun AdminCosmeticEditorScreen(
                                     subtitle = "",
                                     compactCommentMode = true,
                                 )
-                                if (category == StoreCategory.BANNER && previewProfile.hasBannerAudioOrVideo) {
+                                if (activeBannerIncluded && previewProfile.hasBannerAudioOrVideo) {
                                     Text(
                                         text = "El audio del banner y video se silencia automáticamente en comentarios y solo suena en perfiles.",
                                         style = MaterialTheme.typography.labelSmall,
@@ -622,7 +820,7 @@ fun AdminCosmeticEditorScreen(
                 }
             }
 
-            // 2. Category & General Info Card
+            // 2. Category Selector (preserves every draft when switching!) & General Info
             item(key = "editor_general_info") {
                 GlassCard(
                     modifier = Modifier.fillMaxWidth(),
@@ -649,24 +847,34 @@ fun AdminCosmeticEditorScreen(
                                         .heightIn(min = 48.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable {
+                                            // Keep all per-category drafts untouched!
                                             category = cat
-                                            mediaType = MediaSourceType.PRESET
-                                            httpsUrlInput = ""
-                                            mediaValue = when (cat) {
-                                                StoreCategory.AVATAR -> ProfileArtworkCatalog.DEFAULT_AVATAR_ID
-                                                StoreCategory.BANNER -> ProfileArtworkCatalog.DEFAULT_BANNER_ID
-                                                else -> ""
-                                            }
-                                        },
+                                            formError = null
+                                        }
+                                        .testTag("admin_editor_cat_${cat.name.lowercase()}"),
                                     shape = RoundedCornerShape(12.dp),
                                     color = if (selected) presetTheme.primaryAccent else presetTheme.glassSurfaceElevated,
+                                    border = if (cat == StoreCategory.BUNDLE && !selected) {
+                                        BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.45f))
+                                    } else {
+                                        null
+                                    },
                                 ) {
-                                    Box(
+                                    Row(
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                        contentAlignment = Alignment.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
+                                        if (cat == StoreCategory.BUNDLE) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Inventory2,
+                                                contentDescription = null,
+                                                tint = if (selected) presetTheme.onPrimaryAccent else presetTheme.primaryAccent,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
                                         Text(
-                                            text = cat.singularLabel,
+                                            text = if (cat == StoreCategory.BUNDLE) "Paquete (Combo)" else cat.singularLabel,
                                             style = MaterialTheme.typography.labelLarge,
                                             color = if (selected) presetTheme.onPrimaryAccent else KoriPalette.TextPrimary,
                                         )
@@ -675,12 +883,107 @@ fun AdminCosmeticEditorScreen(
                             }
                         }
 
+                        if (isBundleMode) {
+                            val ratio = (bundleEstimatedChars.toFloat() / StoreBundleConfig.MAX_COMBINED_MEDIA_CHARS.toFloat())
+                                .coerceIn(0f, 1f)
+                            val overBudget = bundleEstimatedChars > StoreBundleConfig.MAX_COMBINED_MEDIA_CHARS
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = presetTheme.glassSurfaceElevated.copy(alpha = 0.65f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (overBudget) KoriPalette.ErrorRed.copy(alpha = 0.55f) else presetTheme.primaryAccent.copy(alpha = 0.35f),
+                                ),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "Incluye en este paquete",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = KoriPalette.TextPrimary,
+                                    )
+                                    Text(
+                                        text = "Todo lo que editaste en Banner, Avatar y Marco se mantiene aquí y se publica como un solo artículo en la tienda.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = KoriPalette.TextSecondary,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        BundleSlotIncludeChip(
+                                            label = "Banner",
+                                            included = bundleIncludeBanner,
+                                            testTag = "admin_bundle_include_banner",
+                                            onToggle = { bundleIncludeBanner = !bundleIncludeBanner },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        BundleSlotIncludeChip(
+                                            label = "Avatar",
+                                            included = bundleIncludeAvatar,
+                                            testTag = "admin_bundle_include_avatar",
+                                            onToggle = { bundleIncludeAvatar = !bundleIncludeAvatar },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        BundleSlotIncludeChip(
+                                            label = "Marco",
+                                            included = bundleIncludeFrame,
+                                            testTag = "admin_bundle_include_frame",
+                                            onToggle = { bundleIncludeFrame = !bundleIncludeFrame },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                text = "Peso combinado",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = KoriPalette.TextSecondary,
+                                            )
+                                            Text(
+                                                text = "${bundleEstimatedChars / 1024} / ${StoreBundleConfig.MAX_COMBINED_MEDIA_CHARS / 1024} KB",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (overBudget) KoriPalette.ErrorRed else KoriPalette.BadgeEmerald,
+                                            )
+                                        }
+                                        LinearProgressIndicator(
+                                            progress = { ratio },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(5.dp)
+                                                .clip(CircleShape),
+                                            color = if (overBudget) KoriPalette.ErrorRed else presetTheme.primaryAccent,
+                                            trackColor = presetTheme.glassBorder.copy(alpha = 0.45f),
+                                        )
+                                        if (overBudget) {
+                                            Text(
+                                                text = "Excede el límite de un documento en Firestore. Usa enlaces https:// o archivos más ligeros.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = KoriPalette.ErrorRed,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         OutlinedTextField(
                             value = title,
                             onValueChange = { if (it.length <= 50) title = it },
-                            label = { Text("Título del artículo") },
+                            label = { Text(if (isBundleMode) "Nombre del paquete" else "Título del artículo") },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("admin_editor_title_input"),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_editor_title_input"),
                             shape = RoundedCornerShape(14.dp),
                             colors = adminInputColors(),
                         )
@@ -739,122 +1042,137 @@ fun AdminCosmeticEditorScreen(
                 }
             }
 
-            // 3. Visual Asset & Direct File Import Card
-            item(key = "editor_visual_source") {
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(22.dp),
-                    contentPadding = PaddingValues(16.dp),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = when (category) {
-                                StoreCategory.AVATAR -> "Imagen del Avatar"
-                                StoreCategory.BANNER -> "Arte del Banner"
-                                StoreCategory.FRAME -> "Diseño o Archivo del Marco"
-                                else -> "Configuración del Efecto"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = KoriPalette.TextPrimary,
-                        )
-
-                        when (category) {
-                            StoreCategory.AVATAR, StoreCategory.BANNER, StoreCategory.FRAME -> {
-                                val sourceModes = listOf(
-                                    MediaSourceType.PRESET to if (category == StoreCategory.FRAME) "Procedural" else "Preset",
-                                    MediaSourceType.DATA_URI to "Importar archivo",
-                                    MediaSourceType.HTTPS_URL to "URL https://",
+            // 3. Visual Asset & Direct File / HTTPS Import Card (uses active slot draft without resetting others)
+            if (!isBundleMode || includedBundleSlots.isNotEmpty()) {
+                item(key = "editor_visual_source") {
+                    GlassCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(22.dp),
+                        contentPadding = PaddingValues(16.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (isBundleMode) {
+                                BundlePartEditorTabs(
+                                    includedSlots = includedBundleSlots,
+                                    selectedSlot = editingSlotCategory,
+                                    onSelectSlot = { activeBundleSlot = it },
                                 )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    sourceModes.forEach { (mode, label) ->
-                                        val selected = mediaType == mode
-                                        Surface(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .heightIn(min = 48.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable {
-                                                    mediaType = mode
-                                                    if (mode == MediaSourceType.PRESET && mediaValue.startsWith("data:") || mode == MediaSourceType.PRESET && mediaValue.startsWith("http")) {
-                                                        mediaValue = when (category) {
-                                                            StoreCategory.AVATAR -> ProfileArtworkCatalog.DEFAULT_AVATAR_ID
-                                                            StoreCategory.BANNER -> ProfileArtworkCatalog.DEFAULT_BANNER_ID
-                                                            else -> ""
+                            }
+
+                            Text(
+                                text = when (editingSlotCategory) {
+                                    StoreCategory.AVATAR -> "Imagen del Avatar"
+                                    StoreCategory.BANNER -> "Arte del Banner"
+                                    else -> "Diseño o Archivo del Marco"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = KoriPalette.TextPrimary,
+                            )
+
+                            val sourceModes = listOf(
+                                MediaSourceType.PRESET to if (editingSlotCategory == StoreCategory.FRAME) "Procedural" else "Preset",
+                                MediaSourceType.DATA_URI to "Importar archivo",
+                                MediaSourceType.HTTPS_URL to "URL https://",
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                sourceModes.forEach { (mode, label) ->
+                                    val selected = activeDraft.mediaType == mode
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                // Switching source mode keeps previously imported DATA_URI / URL intact inside draft!
+                                                updateDraft(editingSlotCategory) { prev ->
+                                                    val nextVal = when (mode) {
+                                                        MediaSourceType.PRESET -> if (prev.mediaValue.startsWith("data:") || prev.mediaValue.startsWith("http")) {
+                                                            when (editingSlotCategory) {
+                                                                StoreCategory.AVATAR -> ProfileArtworkCatalog.DEFAULT_AVATAR_ID
+                                                                StoreCategory.BANNER -> ProfileArtworkCatalog.DEFAULT_BANNER_ID
+                                                                else -> ""
+                                                            }
+                                                        } else {
+                                                            prev.mediaValue.ifBlank {
+                                                                when (editingSlotCategory) {
+                                                                    StoreCategory.AVATAR -> ProfileArtworkCatalog.DEFAULT_AVATAR_ID
+                                                                    StoreCategory.BANNER -> ProfileArtworkCatalog.DEFAULT_BANNER_ID
+                                                                    else -> ""
+                                                                }
+                                                            }
                                                         }
-                                                    } else if (mode == MediaSourceType.HTTPS_URL) {
-                                                        mediaValue = httpsUrlInput.trim()
-                                                    } else if (mode == MediaSourceType.DATA_URI &&
-                                                        !ProfileMediaFormatUtils.isValidVisualMediaDataUri(
-                                                            mediaValue,
-                                                            allowVideo = category == StoreCategory.BANNER,
-                                                        )
-                                                    ) {
-                                                        mediaValue = ""
+                                                        else -> prev.mediaValue
                                                     }
-                                                },
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = if (selected) presetTheme.activePillBg else presetTheme.glassSurfaceElevated,
-                                            border = BorderStroke(1.dp, if (selected) presetTheme.primaryAccent else presetTheme.glassBorder),
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
-                                                Text(
-                                                    text = label,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (selected) presetTheme.primaryAccent else KoriPalette.TextPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
+                                                    prev.copy(mediaType = mode, mediaValue = nextVal)
+                                                }
+                                            },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) presetTheme.activePillBg else presetTheme.glassSurfaceElevated,
+                                        border = BorderStroke(1.dp, if (selected) presetTheme.primaryAccent else presetTheme.glassBorder),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (selected) presetTheme.primaryAccent else KoriPalette.TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
                                     }
                                 }
+                            }
 
-                                if (mediaType == MediaSourceType.PRESET) {
-                                    if (category == StoreCategory.FRAME) {
+                            when (activeDraft.mediaType) {
+                                MediaSourceType.PRESET -> {
+                                    if (editingSlotCategory == StoreCategory.FRAME) {
                                         AdminChoiceChipsRow(
                                             label = "Geometría",
                                             items = FrameShape.entries.map { it to it.label },
-                                            selected = frameConfig.shape,
-                                            onSelect = { frameConfig = frameConfig.copy(shape = it) },
+                                            selected = frameDraft.frameConfig.shape,
+                                            onSelect = { shape -> frameDraft = frameDraft.copy(frameConfig = frameDraft.frameConfig.copy(shape = shape)) },
                                         )
                                         AdminChoiceChipsRow(
                                             label = "Trazo",
                                             items = FrameStrokeStyle.entries.map { it to it.label },
-                                            selected = frameConfig.strokeStyle,
-                                            onSelect = { frameConfig = frameConfig.copy(strokeStyle = it) },
+                                            selected = frameDraft.frameConfig.strokeStyle,
+                                            onSelect = { stroke -> frameDraft = frameDraft.copy(frameConfig = frameDraft.frameConfig.copy(strokeStyle = stroke)) },
                                         )
                                         AdminChoiceChipsRow(
                                             label = "Ornamento",
                                             items = FrameOrnament.entries.map { it to it.label },
-                                            selected = frameConfig.ornament,
-                                            onSelect = { frameConfig = frameConfig.copy(ornament = it) },
+                                            selected = frameDraft.frameConfig.ornament,
+                                            onSelect = { orn -> frameDraft = frameDraft.copy(frameConfig = frameDraft.frameConfig.copy(ornament = orn)) },
                                         )
                                         ColorSwatchPickerRow(
                                             label = "Color primario",
-                                            selectedHex = frameConfig.primaryColorHex,
-                                            onSelectHex = { frameConfig = frameConfig.copy(primaryColorHex = it) },
+                                            selectedHex = frameDraft.frameConfig.primaryColorHex,
+                                            onSelectHex = { hex -> frameDraft = frameDraft.copy(frameConfig = frameDraft.frameConfig.copy(primaryColorHex = hex)) },
                                         )
                                         ColorSwatchPickerRow(
                                             label = "Color secundario",
-                                            selectedHex = frameConfig.secondaryColorHex,
-                                            onSelectHex = { frameConfig = frameConfig.copy(secondaryColorHex = it) },
+                                            selectedHex = frameDraft.frameConfig.secondaryColorHex,
+                                            onSelectHex = { hex -> frameDraft = frameDraft.copy(frameConfig = frameDraft.frameConfig.copy(secondaryColorHex = hex)) },
                                         )
                                         Text(
-                                            text = "Grosor: ${String.format("%.1f", frameConfig.strokeWidthDp)} dp",
+                                            text = "Grosor: ${String.format("%.1f", frameDraft.frameConfig.strokeWidthDp)} dp",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = KoriPalette.TextSecondary,
                                         )
                                         Slider(
-                                            value = frameConfig.strokeWidthDp,
-                                            onValueChange = { frameConfig = frameConfig.copy(strokeWidthDp = it) },
+                                            value = frameDraft.frameConfig.strokeWidthDp,
+                                            onValueChange = { w -> frameDraft = frameDraft.copy(frameConfig = frameDraft.frameConfig.copy(strokeWidthDp = w)) },
                                             valueRange = 1.5f..8.0f,
-                                            colors = SliderDefaults.colors(thumbColor = presetTheme.primaryAccent, activeTrackColor = presetTheme.primaryAccent),
+                                            colors = SliderDefaults.colors(
+                                                thumbColor = presetTheme.primaryAccent,
+                                                activeTrackColor = presetTheme.primaryAccent,
+                                            ),
                                         )
                                     } else {
-                                        val presets = if (category == StoreCategory.AVATAR) {
+                                        val presets = if (editingSlotCategory == StoreCategory.AVATAR) {
                                             ProfileArtworkCatalog.avatarPresets.map { it.id to it.label }
                                         } else {
                                             ProfileArtworkCatalog.bannerPresets.map { it.id to it.label }
@@ -866,12 +1184,14 @@ fun AdminCosmeticEditorScreen(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
                                             presets.forEach { (id, label) ->
-                                                val selected = mediaValue == id
+                                                val selected = activeDraft.mediaValue == id
                                                 Surface(
                                                     modifier = Modifier
                                                         .heightIn(min = 48.dp)
                                                         .clip(RoundedCornerShape(12.dp))
-                                                        .clickable { mediaValue = id },
+                                                        .clickable {
+                                                            updateDraft(editingSlotCategory) { it.copy(mediaValue = id) }
+                                                        },
                                                     shape = RoundedCornerShape(12.dp),
                                                     color = if (selected) presetTheme.primaryAccent else presetTheme.glassSurfaceElevated,
                                                 ) {
@@ -889,15 +1209,17 @@ fun AdminCosmeticEditorScreen(
                                             }
                                         }
                                     }
-                                } else if (mediaType == MediaSourceType.DATA_URI) {
+                                }
+
+                                MediaSourceType.DATA_URI -> {
                                     Text(
-                                        text = when (category) {
+                                        text = when (editingSlotCategory) {
                                             StoreCategory.FRAME ->
-                                                "Sube PNG/WebP transparente o formato animado (GIF, WebP, HEIF, APNG o clip ≤5s). Se comprime para Firestore."
+                                                "Sube PNG/WebP transparente o formato animado (GIF, WebP, HEIF, APNG o clip ≤${ProfileMediaLimits.MAX_ANIMATED_IMAGE_DURATION_MS / 1000L}s). Se comprime para Firestore."
                                             StoreCategory.BANNER ->
-                                                "Sube imagen, GIF/WebP o video (máx. 5s). El video se convierte y comprime a WebM con audio opcional."
+                                                "Sube imagen, GIF/WebP o video (máx. ${ProfileMediaLimits.MAX_BANNER_VIDEO_DURATION_MS / 1000L}s). El video se convierte y comprime a WebM con audio opcional."
                                             else ->
-                                                "Sube foto o imagen en movimiento (GIF, WebP, HEIF, APNG o clip ≤5s). Se comprime para Firestore."
+                                                "Sube foto o imagen en movimiento (GIF, WebP, HEIF, APNG o clip ≤${ProfileMediaLimits.MAX_ANIMATED_IMAGE_DURATION_MS / 1000L}s). Se comprime para Firestore."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = KoriPalette.TextSecondary,
@@ -927,21 +1249,21 @@ fun AdminCosmeticEditorScreen(
                                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                             } else {
                                                 Icon(
-                                                    imageVector = if (category == StoreCategory.BANNER) Icons.Rounded.Videocam else Icons.Rounded.PhotoLibrary,
+                                                    imageVector = if (editingSlotCategory == StoreCategory.BANNER) Icons.Rounded.Videocam else Icons.Rounded.PhotoLibrary,
                                                     contentDescription = null,
                                                     modifier = Modifier.size(16.dp),
                                                 )
                                             }
                                             Spacer(Modifier.width(6.dp))
                                             Text(
-                                                text = if (category == StoreCategory.BANNER) "Imagen / Video" else "Galería",
+                                                text = if (editingSlotCategory == StoreCategory.BANNER) "Imagen / Video" else "Galería",
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                         OutlinedButton(
                                             onClick = {
-                                                val mimes = if (category == StoreCategory.BANNER) {
+                                                val mimes = if (editingSlotCategory == StoreCategory.BANNER) {
                                                     ProfileMediaFormatUtils.bannerPickerMimes
                                                 } else {
                                                     ProfileMediaFormatUtils.avatarAndFramePickerMimes
@@ -962,12 +1284,12 @@ fun AdminCosmeticEditorScreen(
                                         }
                                     }
                                     if (ProfileMediaFormatUtils.isValidVisualMediaDataUri(
-                                            mediaValue,
-                                            allowVideo = category == StoreCategory.BANNER,
+                                            activeDraft.mediaValue,
+                                            allowVideo = editingSlotCategory == StoreCategory.BANNER,
                                         )
                                     ) {
-                                        val formatBadge = ProfileMediaFormatUtils.badgeLabelForMedia(mediaValue) ?: "IMG"
-                                        val decodedKb = (ProfileMediaFormatUtils.estimateDataUriDecodedBytes(mediaValue) / 1024).coerceAtLeast(1)
+                                        val formatBadge = ProfileMediaFormatUtils.badgeLabelForMedia(activeDraft.mediaValue) ?: "IMG"
+                                        val decodedKb = (ProfileMediaFormatUtils.estimateDataUriDecodedBytes(activeDraft.mediaValue) / 1024).coerceAtLeast(1)
                                         Surface(
                                             shape = RoundedCornerShape(12.dp),
                                             color = KoriPalette.BadgeEmerald.copy(alpha = 0.14f),
@@ -982,81 +1304,50 @@ fun AdminCosmeticEditorScreen(
                                             ) {
                                                 Icon(Icons.Rounded.Check, contentDescription = null, tint = KoriPalette.BadgeEmerald, modifier = Modifier.size(16.dp))
                                                 Text(
-                                                    text = "Archivo listo • $formatBadge ($decodedKb KB reales, ${(mediaValue.length / 1024).coerceAtLeast(1)} KB doc)",
+                                                    text = "Archivo listo • $formatBadge ($decodedKb KB reales, ${(activeDraft.mediaValue.length / 1024).coerceAtLeast(1)} KB doc)",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = KoriPalette.BadgeEmerald,
                                                 )
                                             }
                                         }
                                     }
-                                } else {
-                                    OutlinedTextField(
-                                        value = httpsUrlInput,
-                                        onValueChange = {
-                                            httpsUrlInput = it
-                                            val trimmed = it.trim()
-                                            mediaValue = trimmed
-                                            if (category == StoreCategory.BANNER && ProfileMediaFormatUtils.isVideoUrl(trimmed)) {
-                                                bannerAudio = BannerAudioConfig()
-                                                audioUrlInput = ""
+                                }
+
+                                MediaSourceType.HTTPS_URL -> {
+                                    AdminMediaUrlInputField(
+                                        value = activeDraft.httpsUrlInput,
+                                        label = when (editingSlotCategory) {
+                                            StoreCategory.FRAME -> "URL https:// del Marco (PNG/WebP/GIF)"
+                                            StoreCategory.BANNER -> "URL https:// del Banner (imagen, GIF o video)"
+                                            else -> "URL https:// del Avatar (PNG/JPG/WebP/GIF)"
+                                        },
+                                        expectAudio = false,
+                                        allowVideoToggle = editingSlotCategory == StoreCategory.BANNER,
+                                        testTag = "admin_url_input_${editingSlotCategory.name.lowercase()}",
+                                        onValueChange = { raw ->
+                                            updateDraft(editingSlotCategory) { prev ->
+                                                val resolved = MediaUrlNormalizer.normalize(raw).resolvedUrl ?: raw.trim()
+                                                val clearsAudio = editingSlotCategory == StoreCategory.BANNER &&
+                                                    ProfileMediaFormatUtils.isVideoUrl(resolved)
+                                                prev.copy(
+                                                    httpsUrlInput = raw,
+                                                    bannerAudio = if (clearsAudio) BannerAudioConfig() else prev.bannerAudio,
+                                                    audioUrlInput = if (clearsAudio) "" else prev.audioUrlInput,
+                                                )
                                             }
                                         },
-                                        label = {
-                                            Text(
-                                                when (category) {
-                                                    StoreCategory.FRAME -> "URL https:// (PNG/WebP/GIF animado)"
-                                                    StoreCategory.BANNER -> "URL https:// (Imagen, GIF/WebP o video .webm/.mp4)"
-                                                    else -> "URL https:// (PNG/JPG/WebP/GIF)"
-                                                },
-                                            )
-                                        },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(14.dp),
-                                        colors = adminInputColors(),
                                     )
                                 }
                             }
-
-                            StoreCategory.EFFECT -> {
-                                AdminChoiceChipsRow(
-                                    label = "Tipo de efecto",
-                                    items = ProfileEffectType.entries.map { it to it.label },
-                                    selected = effectConfig.effectType,
-                                    onSelect = { effectConfig = effectConfig.copy(effectType = it) },
-                                )
-                                ColorSwatchPickerRow(
-                                    label = "Color acento",
-                                    selectedHex = effectConfig.accentColorHex,
-                                    onSelectHex = { effectConfig = effectConfig.copy(accentColorHex = it) },
-                                )
-                                ColorSwatchPickerRow(
-                                    label = "Color secundario",
-                                    selectedHex = effectConfig.secondaryColorHex,
-                                    onSelectHex = { effectConfig = effectConfig.copy(secondaryColorHex = it) },
-                                )
-                                Text(
-                                    text = "Intensidad: ${(effectConfig.intensity * 100).toInt()}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = KoriPalette.TextSecondary,
-                                )
-                                Slider(
-                                    value = effectConfig.intensity,
-                                    onValueChange = { effectConfig = effectConfig.copy(intensity = it) },
-                                    valueRange = 0.1f..1.0f,
-                                    colors = SliderDefaults.colors(thumbColor = presetTheme.primaryAccent, activeTrackColor = presetTheme.primaryAccent),
-                                )
-                            }
-
-                            StoreCategory.ALL -> Unit
                         }
                     }
                 }
             }
 
-            // 4. Banner Audio Section (Banner only, Profile-only playback)
-            if (category == StoreCategory.BANNER) {
+            // 4. Banner Audio Section (Banner standalone or Bundle editing Banner)
+            if (editingSlotCategory == StoreCategory.BANNER && activeBannerIncluded) {
                 item(key = "editor_banner_audio") {
+                    val bannerAudio = bannerDraft.bannerAudio
                     GlassCard(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(22.dp),
@@ -1065,30 +1356,24 @@ fun AdminCosmeticEditorScreen(
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MusicNote,
-                                        contentDescription = null,
-                                        tint = presetTheme.primaryAccent,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Text(
-                                        text = "Sonido del Banner (Solo en Perfil)",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = KoriPalette.TextPrimary,
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = presetTheme.primaryAccent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Sonido del Banner (Solo en Perfil)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = KoriPalette.TextPrimary,
+                                )
                             }
                             Text(
                                 text = if (isVideoBannerSelected) {
-                                    "Este banner usa video WebM con audio integrado. La pista separada se desactiva para no duplicar sonido ni exceder el límite de Firestore."
+                                    "Este banner usa video con audio integrado. La pista separada se desactiva para no duplicar sonido ni exceder el límite de Firestore."
                                 } else {
                                     "Los usuarios escucharán esta pista al visitar el perfil. Nunca suena en comentarios."
                                 },
@@ -1097,160 +1382,179 @@ fun AdminCosmeticEditorScreen(
                             )
 
                             if (!isVideoBannerSelected) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                BannerAudioSourceType.entries.forEach { mode ->
-                                    val selected = bannerAudio.sourceType == mode
-                                    Surface(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable {
-                                                bannerAudio = when (mode) {
-                                                    BannerAudioSourceType.NONE -> BannerAudioConfig()
-                                                    BannerAudioSourceType.DATA_URI -> bannerAudio.copy(sourceType = BannerAudioSourceType.DATA_URI)
-                                                    BannerAudioSourceType.HTTPS_URL -> bannerAudio.copy(
-                                                        sourceType = BannerAudioSourceType.HTTPS_URL,
-                                                        audioValue = audioUrlInput.trim(),
-                                                    )
-                                                }
-                                            },
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (selected) presetTheme.activePillBg else presetTheme.glassSurfaceElevated,
-                                        border = BorderStroke(1.dp, if (selected) presetTheme.primaryAccent else presetTheme.glassBorder),
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
-                                            Text(
-                                                text = mode.label,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (selected) presetTheme.primaryAccent else KoriPalette.TextPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            when (bannerAudio.sourceType) {
-                                BannerAudioSourceType.DATA_URI -> {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Button(
-                                            onClick = { audioFilePickerLauncher.launch(arrayOf("audio/*")) },
-                                            enabled = !isProcessingMedia && !busy,
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    BannerAudioSourceType.entries.forEach { mode ->
+                                        val selected = bannerAudio.sourceType == mode
+                                        Surface(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .heightIn(min = 48.dp)
-                                                .testTag("admin_import_audio_button"),
-                                            shape = RoundedCornerShape(14.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = presetTheme.primaryAccent,
-                                                contentColor = presetTheme.onPrimaryAccent,
-                                            ),
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    bannerDraft = bannerDraft.copy(
+                                                        bannerAudio = when (mode) {
+                                                            BannerAudioSourceType.NONE -> BannerAudioConfig()
+                                                            BannerAudioSourceType.DATA_URI -> bannerAudio.copy(sourceType = BannerAudioSourceType.DATA_URI)
+                                                            BannerAudioSourceType.HTTPS_URL -> bannerAudio.copy(
+                                                                sourceType = BannerAudioSourceType.HTTPS_URL,
+                                                                audioValue = bannerDraft.audioUrlInput.trim(),
+                                                            )
+                                                        },
+                                                    )
+                                                },
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (selected) presetTheme.activePillBg else presetTheme.glassSurfaceElevated,
+                                            border = BorderStroke(1.dp, if (selected) presetTheme.primaryAccent else presetTheme.glassBorder),
                                         ) {
-                                            Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Elegir audio (≤ 240 KB)")
-                                        }
-                                        if (bannerAudio.hasAudio) {
-                                            OutlinedButton(
-                                                onClick = { bannerAudio = BannerAudioConfig() },
-                                                modifier = Modifier.heightIn(min = 48.dp),
-                                                shape = RoundedCornerShape(14.dp),
-                                            ) {
-                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Quitar audio", tint = KoriPalette.ErrorRed)
+                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                                                Text(
+                                                    text = mode.label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (selected) presetTheme.primaryAccent else KoriPalette.TextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
                                             }
                                         }
                                     }
-                                    if (bannerAudio.hasAudio) {
-                                        Text(
-                                            text = "Pista lista: ${bannerAudio.title.ifBlank { "Audio importado" }}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = KoriPalette.BadgeEmerald,
-                                        )
-                                    }
                                 }
 
-                                BannerAudioSourceType.HTTPS_URL -> {
-                                    OutlinedTextField(
-                                        value = audioUrlInput,
-                                        onValueChange = {
-                                            audioUrlInput = it
-                                            bannerAudio = bannerAudio.copy(
-                                                sourceType = BannerAudioSourceType.HTTPS_URL,
-                                                audioValue = it.trim(),
-                                                title = bannerAudio.title.ifBlank { "Audio externo" },
+                                when (bannerAudio.sourceType) {
+                                    BannerAudioSourceType.DATA_URI -> {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Button(
+                                                onClick = { audioFilePickerLauncher.launch(arrayOf("audio/*")) },
+                                                enabled = !isProcessingMedia && !busy,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("admin_import_audio_button"),
+                                                shape = RoundedCornerShape(14.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = presetTheme.primaryAccent,
+                                                    contentColor = presetTheme.onPrimaryAccent,
+                                                ),
+                                            ) {
+                                                Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Elegir audio (≤ 240 KB)")
+                                            }
+                                            if (bannerAudio.hasAudio) {
+                                                OutlinedButton(
+                                                    onClick = { bannerDraft = bannerDraft.copy(bannerAudio = BannerAudioConfig()) },
+                                                    modifier = Modifier.heightIn(min = 48.dp),
+                                                    shape = RoundedCornerShape(14.dp),
+                                                ) {
+                                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Quitar audio", tint = KoriPalette.ErrorRed)
+                                                }
+                                            }
+                                        }
+                                        if (bannerAudio.hasAudio) {
+                                            Text(
+                                                text = "Pista lista: ${bannerAudio.title.ifBlank { "Audio importado" }}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = KoriPalette.BadgeEmerald,
                                             )
+                                        }
+                                    }
+
+                                    BannerAudioSourceType.HTTPS_URL -> {
+                                        AdminMediaUrlInputField(
+                                            value = bannerDraft.audioUrlInput,
+                                            label = "URL pública https:// (MP3/OGG/M4A)",
+                                            expectAudio = true,
+                                            allowVideoToggle = false,
+                                            testTag = "admin_audio_url_input",
+                                            onValueChange = { raw ->
+                                                bannerDraft = bannerDraft.copy(
+                                                    audioUrlInput = raw,
+                                                    bannerAudio = bannerAudio.copy(
+                                                        sourceType = BannerAudioSourceType.HTTPS_URL,
+                                                        audioValue = raw.trim(),
+                                                        title = bannerAudio.title.ifBlank { "Audio externo" },
+                                                    ),
+                                                )
+                                            },
+                                        )
+                                    }
+
+                                    BannerAudioSourceType.NONE -> Unit
+                                }
+
+                                if (bannerAudio.hasAudio) {
+                                    OutlinedTextField(
+                                        value = bannerAudio.title,
+                                        onValueChange = { next ->
+                                            if (next.length <= 60) {
+                                                bannerDraft = bannerDraft.copy(bannerAudio = bannerAudio.copy(title = next))
+                                            }
                                         },
-                                        label = { Text("URL pública https:// (MP3/OGG/M4A)") },
+                                        label = { Text("Nombre de la pista") },
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(14.dp),
                                         colors = adminInputColors(),
                                     )
-                                }
-
-                                BannerAudioSourceType.NONE -> Unit
-                            }
-
-                            if (bannerAudio.hasAudio) {
-                                OutlinedTextField(
-                                    value = bannerAudio.title,
-                                    onValueChange = { if (it.length <= 60) bannerAudio = bannerAudio.copy(title = it) },
-                                    label = { Text("Nombre de la pista") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = adminInputColors(),
-                                )
-                                Text(
-                                    text = "Volumen predeterminado: ${(bannerAudio.volume * 100).toInt()}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = KoriPalette.TextSecondary,
-                                )
-                                Slider(
-                                    value = bannerAudio.volume,
-                                    onValueChange = { bannerAudio = bannerAudio.copy(volume = it) },
-                                    valueRange = 0.05f..1.0f,
-                                    colors = SliderDefaults.colors(thumbColor = presetTheme.primaryAccent, activeTrackColor = presetTheme.primaryAccent),
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text("Repetir en bucle", style = MaterialTheme.typography.labelMedium, color = KoriPalette.TextPrimary)
-                                    Switch(
-                                        checked = bannerAudio.loop,
-                                        onCheckedChange = { bannerAudio = bannerAudio.copy(loop = it) },
-                                        colors = SwitchDefaults.colors(checkedThumbColor = presetTheme.onPrimaryAccent, checkedTrackColor = presetTheme.primaryAccent),
+                                    Text(
+                                        text = "Volumen predeterminado: ${(bannerAudio.volume * 100).toInt()}%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = KoriPalette.TextSecondary,
                                     )
+                                    Slider(
+                                        value = bannerAudio.volume,
+                                        onValueChange = { vol -> bannerDraft = bannerDraft.copy(bannerAudio = bannerAudio.copy(volume = vol)) },
+                                        valueRange = 0.05f..1.0f,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = presetTheme.primaryAccent,
+                                            activeTrackColor = presetTheme.primaryAccent,
+                                        ),
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("Repetir en bucle", style = MaterialTheme.typography.labelMedium, color = KoriPalette.TextPrimary)
+                                        Switch(
+                                            checked = bannerAudio.loop,
+                                            onCheckedChange = { loop -> bannerDraft = bannerDraft.copy(bannerAudio = bannerAudio.copy(loop = loop)) },
+                                            colors = SwitchDefaults.colors(
+                                                checkedThumbColor = presetTheme.onPrimaryAccent,
+                                                checkedTrackColor = presetTheme.primaryAccent,
+                                            ),
+                                        )
+                                    }
                                 }
-                            }
                             }
                         }
                     }
                 }
             }
 
-            // 5. Dual Placement Calibration Card (Profile & Comments independently)
-            if (category != StoreCategory.EFFECT) {
-                item(key = "editor_placement_calibration") {
-                    AdminPlacementCalibrationCard(
-                        category = category,
-                        previewTarget = previewTarget,
-                        placementConfig = safePlacement,
-                        onSelectPreviewTarget = { previewTarget = it },
-                        onChange = { placementConfig = it.clamped() },
-                    )
-                }
+            // 5. Dual Placement Calibration Card
+            item(key = "editor_placement_calibration") {
+                AdminPlacementCalibrationCard(
+                    activeSlotCategory = editingSlotCategory,
+                    isBundleMode = isBundleMode,
+                    previewTarget = previewTarget,
+                    placementConfig = safePlacement,
+                    onSelectPreviewTarget = { previewTarget = it },
+                    onChange = { next ->
+                        val clamped = next.clamped()
+                        if (isBundleMode) {
+                            bundlePlacementConfig = clamped
+                        } else {
+                            updateDraft(editingSlotCategory) { it.copy(placementConfig = clamped) }
+                        }
+                    },
+                )
             }
 
             // 6. Publish & Visibility Actions Card
@@ -1270,7 +1574,10 @@ fun AdminCosmeticEditorScreen(
                             Switch(
                                 checked = activeFlag,
                                 onCheckedChange = { activeFlag = it },
-                                colors = SwitchDefaults.colors(checkedThumbColor = presetTheme.onPrimaryAccent, checkedTrackColor = presetTheme.primaryAccent),
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = presetTheme.onPrimaryAccent,
+                                    checkedTrackColor = presetTheme.primaryAccent,
+                                ),
                             )
                         }
                         Row(
@@ -1282,7 +1589,10 @@ fun AdminCosmeticEditorScreen(
                             Switch(
                                 checked = featuredFlag,
                                 onCheckedChange = { featuredFlag = it },
-                                colors = SwitchDefaults.colors(checkedThumbColor = presetTheme.onPrimaryAccent, checkedTrackColor = presetTheme.primaryAccent),
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = presetTheme.onPrimaryAccent,
+                                    checkedTrackColor = presetTheme.primaryAccent,
+                                ),
                             )
                         }
 
@@ -1310,77 +1620,165 @@ fun AdminCosmeticEditorScreen(
                                         formError = "El título debe tener al menos 2 caracteres."
                                         return@Button
                                     }
-                                    if (category in listOf(StoreCategory.AVATAR, StoreCategory.BANNER, StoreCategory.FRAME)) {
-                                        when (mediaType) {
+
+                                    fun validateSlotMedia(slot: StoreCategory, draft: CosmeticSlotDraft): String? {
+                                        val allowVideo = slot == StoreCategory.BANNER
+                                        return when (draft.mediaType) {
                                             MediaSourceType.DATA_URI -> {
-                                                val allowVideo = category == StoreCategory.BANNER
-                                                if (!ProfileMediaFormatUtils.isValidVisualMediaDataUri(mediaValue, allowVideo)) {
+                                                if (!ProfileMediaFormatUtils.isValidVisualMediaDataUri(draft.mediaValue, allowVideo)) {
                                                     formError = if (allowVideo) {
-                                                        "Importa una imagen, animación o video WebM antes de guardar."
+                                                        "Importa una imagen, animación o video WebM para el ${slot.singularLabel}."
                                                     } else {
-                                                        "Importa un archivo de imagen o animación antes de guardar."
+                                                        "Importa un archivo de imagen o animación para el ${slot.singularLabel}."
                                                     }
-                                                    return@Button
+                                                    null
+                                                } else {
+                                                    draft.mediaValue
                                                 }
                                             }
                                             MediaSourceType.HTTPS_URL -> {
-                                                val validated = UrlSecurity.validatePublicHttpsUrl(httpsUrlInput)
-                                                if (validated == null) {
-                                                    formError = "Ingresa una URL https:// válida y pública."
-                                                    return@Button
+                                                val norm = MediaUrlNormalizer.normalize(draft.httpsUrlInput, expectAudio = false)
+                                                val resolved = norm.resolvedUrl
+                                                if (resolved == null) {
+                                                    formError = norm.warning ?: "Ingresa una URL https:// válida y pública para el ${slot.singularLabel}."
+                                                    null
+                                                } else {
+                                                    resolved
                                                 }
-                                                mediaValue = validated
                                             }
-                                            MediaSourceType.PRESET -> Unit
+                                            MediaSourceType.PRESET -> draft.mediaValue
                                         }
                                     }
 
-                                    val finalIsVideoBanner = category == StoreCategory.BANNER &&
-                                        mediaType != MediaSourceType.PRESET &&
-                                        ProfileMediaFormatUtils.isVideoMediaValue(mediaValue)
-                                    val finalAudio = if (category == StoreCategory.BANNER && !finalIsVideoBanner) {
-                                        when (bannerAudio.sourceType) {
+                                    fun validateBannerAudio(isVideo: Boolean): BannerAudioConfig? {
+                                        if (isVideo) return BannerAudioConfig()
+                                        val audio = bannerDraft.bannerAudio
+                                        return when (audio.sourceType) {
                                             BannerAudioSourceType.NONE -> BannerAudioConfig()
                                             BannerAudioSourceType.DATA_URI -> {
-                                                if (!bannerAudio.audioValue.startsWith("data:audio/")) {
+                                                if (!audio.audioValue.startsWith("data:audio/")) {
                                                     formError = "Importa un archivo de audio válido o elige Sin sonido."
-                                                    return@Button
+                                                    null
+                                                } else {
+                                                    audio.clamped()
                                                 }
-                                                bannerAudio.clamped()
                                             }
                                             BannerAudioSourceType.HTTPS_URL -> {
-                                                val validAudioUrl = UrlSecurity.validatePublicHttpsUrl(audioUrlInput)
+                                                val norm = MediaUrlNormalizer.normalize(bannerDraft.audioUrlInput, expectAudio = true)
+                                                val validAudioUrl = norm.resolvedUrl
                                                 if (validAudioUrl == null) {
-                                                    formError = "Ingresa una URL https:// válida para el audio del banner."
-                                                    return@Button
+                                                    formError = norm.warning ?: "Ingresa una URL https:// válida para el audio del banner."
+                                                    null
+                                                } else {
+                                                    audio.copy(audioValue = validAudioUrl).clamped()
                                                 }
-                                                bannerAudio.copy(audioValue = validAudioUrl).clamped()
                                             }
                                         }
-                                    } else {
-                                        BannerAudioConfig()
                                     }
 
-                                    formError = null
-                                    onSave(
-                                        StoreCosmeticItem(
-                                            itemId = initialItem?.itemId.orEmpty(),
-                                            category = category,
-                                            title = cleanTitle,
-                                            description = description.trim(),
-                                            rarity = rarity,
-                                            pricePoints = priceText.toIntOrNull()?.coerceIn(0, 100_000) ?: 0,
-                                            mediaType = mediaType,
-                                            mediaValue = mediaValue,
-                                            frameConfig = frameConfig.clamped(),
-                                            effectConfig = effectConfig.clamped(),
-                                            placementConfig = placementConfig.clamped(),
+                                    val cleanPrice = priceText.toIntOrNull()?.coerceIn(0, 100_000) ?: 0
+                                    if (isBundleMode) {
+                                        if (includedBundleSlots.isEmpty()) {
+                                            formError = "Selecciona al menos un componente (Banner, Avatar o Marco) para el paquete."
+                                            return@Button
+                                        }
+                                        val finalBannerVal = if (bundleIncludeBanner) {
+                                            validateSlotMedia(StoreCategory.BANNER, bannerDraft) ?: return@Button
+                                        } else {
+                                            ProfileArtworkCatalog.DEFAULT_BANNER_ID
+                                        }
+                                        val finalAvatarVal = if (bundleIncludeAvatar) {
+                                            validateSlotMedia(StoreCategory.AVATAR, avatarDraft) ?: return@Button
+                                        } else {
+                                            ProfileArtworkCatalog.DEFAULT_AVATAR_ID
+                                        }
+                                        val finalFrameVal = if (bundleIncludeFrame) {
+                                            validateSlotMedia(StoreCategory.FRAME, frameDraft) ?: return@Button
+                                        } else {
+                                            ""
+                                        }
+                                        val bundleIsVideoBanner = bundleIncludeBanner &&
+                                            bannerDraft.mediaType != MediaSourceType.PRESET &&
+                                            ProfileMediaFormatUtils.isVideoMediaValue(finalBannerVal)
+                                        val finalAudio = if (bundleIncludeBanner) {
+                                            validateBannerAudio(bundleIsVideoBanner) ?: return@Button
+                                        } else {
+                                            BannerAudioConfig()
+                                        }
+                                        val bundle = StoreBundleConfig(
+                                            includeAvatar = bundleIncludeAvatar,
+                                            avatarType = avatarDraft.mediaType,
+                                            avatarValue = finalAvatarVal,
+                                            includeBanner = bundleIncludeBanner,
+                                            bannerType = bannerDraft.mediaType,
+                                            bannerValue = finalBannerVal,
                                             bannerAudio = finalAudio,
-                                            active = activeFlag,
-                                            featured = featuredFlag,
-                                            createdBy = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
-                                        ),
-                                    )
+                                            includeFrame = bundleIncludeFrame,
+                                            frameMediaType = frameDraft.mediaType,
+                                            frameMediaValue = if (frameDraft.mediaType == MediaSourceType.PRESET) "" else finalFrameVal,
+                                            frameConfig = frameDraft.frameConfig.clamped(),
+                                            placementConfig = bundlePlacementConfig.clamped(),
+                                        ).clamped()
+
+                                        if (bundle.estimatedMediaChars > StoreBundleConfig.MAX_COMBINED_MEDIA_CHARS) {
+                                            formError = "El paquete supera el tamaño máximo combinado (${StoreBundleConfig.MAX_COMBINED_MEDIA_CHARS / 1024} KB). Usa enlaces https:// o archivos más ligeros."
+                                            return@Button
+                                        }
+
+                                        formError = null
+                                        onSave(
+                                            StoreCosmeticItem(
+                                                itemId = initialItem?.itemId.orEmpty(),
+                                                category = StoreCategory.BUNDLE,
+                                                title = cleanTitle,
+                                                description = description.trim().ifBlank { "Paquete: ${bundle.summaryLabel}" },
+                                                rarity = rarity,
+                                                pricePoints = cleanPrice,
+                                                mediaType = MediaSourceType.PRESET,
+                                                mediaValue = "",
+                                                frameConfig = bundle.frameConfig,
+                                                effectConfig = ModularEffectConfig(effectType = ProfileEffectType.NONE),
+                                                placementConfig = bundle.placementConfig,
+                                                bannerAudio = BannerAudioConfig(),
+                                                bundleConfig = bundle,
+                                                active = activeFlag,
+                                                featured = featuredFlag,
+                                                createdBy = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
+                                            ),
+                                        )
+                                    } else {
+                                        val draft = draftFor(category)
+                                        val validatedMedia = validateSlotMedia(category, draft) ?: return@Button
+                                        val finalIsVideoBanner = category == StoreCategory.BANNER &&
+                                            draft.mediaType != MediaSourceType.PRESET &&
+                                            ProfileMediaFormatUtils.isVideoMediaValue(validatedMedia)
+                                        val finalAudio = if (category == StoreCategory.BANNER) {
+                                            validateBannerAudio(finalIsVideoBanner) ?: return@Button
+                                        } else {
+                                            BannerAudioConfig()
+                                        }
+
+                                        formError = null
+                                        onSave(
+                                            StoreCosmeticItem(
+                                                itemId = initialItem?.itemId.orEmpty(),
+                                                category = category,
+                                                title = cleanTitle,
+                                                description = description.trim(),
+                                                rarity = rarity,
+                                                pricePoints = cleanPrice,
+                                                mediaType = draft.mediaType,
+                                                mediaValue = validatedMedia,
+                                                frameConfig = frameDraft.frameConfig.clamped(),
+                                                effectConfig = ModularEffectConfig(effectType = ProfileEffectType.NONE),
+                                                placementConfig = draft.placementConfig.clamped(),
+                                                bannerAudio = finalAudio,
+                                                active = activeFlag,
+                                                featured = featuredFlag,
+                                                createdBy = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
+                                            ),
+                                        )
+                                    }
                                 },
                                 enabled = !busy && !isProcessingMedia,
                                 modifier = Modifier
@@ -1393,243 +1791,15 @@ fun AdminCosmeticEditorScreen(
                                     contentColor = presetTheme.onPrimaryAccent,
                                 ),
                             ) {
-                                Text("Guardar artículo", fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = if (isBundleMode) "Publicar paquete" else "Guardar artículo",
+                                    fontWeight = FontWeight.Bold,
+                                )
                             }
                         }
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun AdminPlacementCalibrationCard(
-    category: StoreCategory,
-    previewTarget: AdminCosmeticPreviewTarget,
-    placementConfig: CosmeticPlacementConfig,
-    onSelectPreviewTarget: (AdminCosmeticPreviewTarget) -> Unit,
-    onChange: (CosmeticPlacementConfig) -> Unit,
-) {
-    val presetTheme = LocalArcticTheme.current
-    val isProfileMode = previewTarget == AdminCosmeticPreviewTarget.PROFILE
-
-    GlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        contentPadding = PaddingValues(16.dp),
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Calibrar Tamaño y Posición",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = KoriPalette.TextPrimary,
-                    )
-                    Text(
-                        text = if (isProfileMode) {
-                            "Editando cómo se verá en Perfil de usuario"
-                        } else {
-                            "Editando cómo se verá en Comentarios"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = presetTheme.primaryAccent,
-                    )
-                }
-
-                if (!isProfileMode) {
-                    OutlinedButton(
-                        onClick = {
-                            onChange(
-                                placementConfig.copy(
-                                    commentScale = placementConfig.profileScale,
-                                    commentOffsetX = placementConfig.profileOffsetX,
-                                    commentOffsetY = placementConfig.profileOffsetY,
-                                    commentBannerAlignX = placementConfig.bannerAlignX,
-                                    commentBannerAlignY = placementConfig.bannerAlignY,
-                                    commentBannerZoom = placementConfig.bannerZoom,
-                                ),
-                            )
-                        },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, presetTheme.glassBorder),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                    ) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp), tint = presetTheme.primaryAccent)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Copiar perfil", style = MaterialTheme.typography.labelSmall, color = KoriPalette.TextPrimary)
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = { onChange(CosmeticPlacementConfig()) },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, presetTheme.glassBorder),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                    ) {
-                        Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(15.dp), tint = KoriPalette.TextSecondary)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Restablecer", style = MaterialTheme.typography.labelSmall, color = KoriPalette.TextSecondary)
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AdminCosmeticPreviewTarget.entries.forEach { target ->
-                    val selected = previewTarget == target
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelectPreviewTarget(target) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) presetTheme.activePillBg else presetTheme.glassSurfaceElevated,
-                        border = BorderStroke(1.dp, if (selected) presetTheme.primaryAccent else presetTheme.glassBorder),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = target.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (selected) presetTheme.primaryAccent else KoriPalette.TextSecondary,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (category == StoreCategory.FRAME || category == StoreCategory.AVATAR) {
-                val scale = if (isProfileMode) placementConfig.profileScale else placementConfig.commentScale
-                val offsetX = if (isProfileMode) placementConfig.profileOffsetX else placementConfig.commentOffsetX
-                val offsetY = if (isProfileMode) placementConfig.profileOffsetY else placementConfig.commentOffsetY
-
-                CalibrationSlider(
-                    label = "Tamaño del marco (${(scale * 100).toInt()}%)",
-                    value = scale,
-                    valueRange = CosmeticPlacementBounds.MIN_FRAME_SCALE..CosmeticPlacementBounds.MAX_FRAME_SCALE,
-                    onValueChange = { v ->
-                        onChange(
-                            if (isProfileMode) {
-                                placementConfig.copy(profileScale = v)
-                            } else {
-                                placementConfig.copy(commentScale = v)
-                            },
-                        )
-                    },
-                )
-                CalibrationSlider(
-                    label = "Posición horizontal X (${(offsetX * 100).toInt()}%)",
-                    value = offsetX,
-                    valueRange = -CosmeticPlacementBounds.MAX_FRAME_OFFSET..CosmeticPlacementBounds.MAX_FRAME_OFFSET,
-                    onValueChange = { v ->
-                        onChange(
-                            if (isProfileMode) {
-                                placementConfig.copy(profileOffsetX = v)
-                            } else {
-                                placementConfig.copy(commentOffsetX = v)
-                            },
-                        )
-                    },
-                )
-                CalibrationSlider(
-                    label = "Posición vertical Y (${(offsetY * 100).toInt()}%)",
-                    value = offsetY,
-                    valueRange = -CosmeticPlacementBounds.MAX_FRAME_OFFSET..CosmeticPlacementBounds.MAX_FRAME_OFFSET,
-                    onValueChange = { v ->
-                        onChange(
-                            if (isProfileMode) {
-                                placementConfig.copy(profileOffsetY = v)
-                            } else {
-                                placementConfig.copy(commentOffsetY = v)
-                            },
-                        )
-                    },
-                )
-            }
-
-            if (category == StoreCategory.BANNER) {
-                val zoom = if (isProfileMode) placementConfig.bannerZoom else placementConfig.commentBannerZoom
-                val alignX = if (isProfileMode) placementConfig.bannerAlignX else placementConfig.commentBannerAlignX
-                val alignY = if (isProfileMode) placementConfig.bannerAlignY else placementConfig.commentBannerAlignY
-
-                CalibrationSlider(
-                    label = "Zoom del banner (${String.format("%.2fx", zoom)})",
-                    value = zoom,
-                    valueRange = CosmeticPlacementBounds.MIN_BANNER_ZOOM..CosmeticPlacementBounds.MAX_BANNER_ZOOM,
-                    onValueChange = { v ->
-                        onChange(
-                            if (isProfileMode) {
-                                placementConfig.copy(bannerZoom = v)
-                            } else {
-                                placementConfig.copy(commentBannerZoom = v)
-                            },
-                        )
-                    },
-                )
-                CalibrationSlider(
-                    label = "Encuadre horizontal (${(alignX * 100).toInt()}%)",
-                    value = alignX,
-                    valueRange = -1.0f..1.0f,
-                    onValueChange = { v ->
-                        onChange(
-                            if (isProfileMode) {
-                                placementConfig.copy(bannerAlignX = v)
-                            } else {
-                                placementConfig.copy(commentBannerAlignX = v)
-                            },
-                        )
-                    },
-                )
-                CalibrationSlider(
-                    label = "Encuadre vertical (${(alignY * 100).toInt()}%)",
-                    value = alignY,
-                    valueRange = -1.0f..1.0f,
-                    onValueChange = { v ->
-                        onChange(
-                            if (isProfileMode) {
-                                placementConfig.copy(bannerAlignY = v)
-                            } else {
-                                placementConfig.copy(commentBannerAlignY = v)
-                            },
-                        )
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CalibrationSlider(
-    label: String,
-    value: Float,
-    valueRange: ClosedFloatingPointRange<Float>,
-    onValueChange: (Float) -> Unit,
-) {
-    val presetTheme = LocalArcticTheme.current
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = KoriPalette.TextSecondary,
-        )
-        Slider(
-            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
-            valueRange = valueRange,
-            colors = SliderDefaults.colors(
-                thumbColor = presetTheme.primaryAccent,
-                activeTrackColor = presetTheme.primaryAccent,
-            ),
-        )
     }
 }

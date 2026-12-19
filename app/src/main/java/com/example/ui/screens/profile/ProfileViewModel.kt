@@ -384,7 +384,7 @@ class ProfileViewModel(
         val remoteIds = remoteItems.map { it.itemId }.toSet()
         val starters = StarterCosmeticsCatalog.storeStarterItems
             .filterNot { it.itemId in remoteIds || it.itemId in deletedIds }
-        (remoteItems + starters).filter { it.active }
+        (remoteItems + starters).filter { it.active && it.category != StoreCategory.EFFECT }
     }
         .flowOn(AppDispatchers.compute)
         .stateIn(
@@ -636,11 +636,20 @@ class ProfileViewModel(
                     profile.activeFrame.strokeStyle == item.frameConfig.strokeStyle &&
                     profile.activeFrame.ornament == item.frameConfig.ornament
             }
-            StoreCategory.EFFECT -> when {
-                !profile.hasVisibleEffect -> false
-                profile.equippedEffectId.isNotBlank() -> profile.equippedEffectId == item.itemId
-                else -> profile.activeEffect.effectType == item.effectConfig.effectType
+            StoreCategory.BUNDLE -> {
+                val bundle = item.bundleConfig
+                if (bundle.includedCount == 0) {
+                    false
+                } else {
+                    val avatarOk = !bundle.includeAvatar || profile.equippedAvatarId == item.itemId
+                    val bannerOk = !bundle.includeBanner || profile.equippedBannerId == item.itemId
+                    val frameOk = !bundle.includeFrame ||
+                        (!ModularFrameConfig.isNoFrame(profile.frameMediaType, profile.frameMediaValue) &&
+                            profile.equippedFrameId == item.itemId)
+                    avatarOk && bannerOk && frameOk
+                }
             }
+            StoreCategory.EFFECT -> false
             StoreCategory.ALL -> false
         }
 
@@ -815,6 +824,19 @@ class ProfileViewModel(
                         frameMediaValue = ModularFrameConfig.NO_FRAME_VALUE,
                         equippedFrameId = "",
                     )
+                    StoreCategory.BUNDLE -> current.copy(
+                        avatarType = MediaSourceType.PRESET,
+                        avatarValue = ProfileArtworkCatalog.DEFAULT_AVATAR_ID,
+                        equippedAvatarId = "",
+                        bannerType = MediaSourceType.PRESET,
+                        bannerValue = ProfileArtworkCatalog.DEFAULT_BANNER_ID,
+                        bannerAudio = BannerAudioConfig(),
+                        equippedBannerId = "",
+                        activeFrame = ModularFrameConfig(),
+                        frameMediaType = MediaSourceType.PRESET,
+                        frameMediaValue = ModularFrameConfig.NO_FRAME_VALUE,
+                        equippedFrameId = "",
+                    )
                     StoreCategory.EFFECT -> current.copy(
                         activeEffect = ModularEffectConfig(effectType = com.example.domain.model.ProfileEffectType.NONE),
                         equippedEffectId = "",
@@ -827,7 +849,7 @@ class ProfileViewModel(
                 preferences.saveLocalProfileFor(currentUserId, updated)
                 val actionMessage = when (category) {
                     StoreCategory.FRAME -> "Marco quitado."
-                    StoreCategory.EFFECT -> "Efecto quitado."
+                    StoreCategory.BUNDLE -> "Paquete quitado."
                     else -> "${category.singularLabel} restablecido."
                 }
                 if (!isGuest) {
@@ -900,9 +922,66 @@ class ProfileViewModel(
                 ).clamped(),
                 equippedFrameId = item.itemId,
             )
+            StoreCategory.BUNDLE -> {
+                val bundle = item.bundleConfig.clamped()
+                val bundlePlacement = bundle.placementConfig.clamped()
+                var nextProfile = current
+                if (bundle.includeAvatar) {
+                    nextProfile = nextProfile.copy(
+                        avatarType = bundle.avatarType,
+                        avatarValue = bundle.avatarValue.ifBlank { ProfileArtworkCatalog.DEFAULT_AVATAR_ID },
+                        equippedAvatarId = item.itemId,
+                    )
+                }
+                if (bundle.includeBanner) {
+                    val nextBannerValue = bundle.bannerValue.ifBlank { ProfileArtworkCatalog.DEFAULT_BANNER_ID }
+                    val nextAudio = if (com.example.core.media.ProfileMediaFormatUtils.isVideoMediaValue(nextBannerValue)) {
+                        BannerAudioConfig()
+                    } else {
+                        bundle.bannerAudio.clamped()
+                    }
+                    nextProfile = nextProfile.copy(
+                        bannerType = bundle.bannerType,
+                        bannerValue = nextBannerValue,
+                        bannerAudio = nextAudio,
+                        bannerAlignX = bundlePlacement.bannerAlignX,
+                        bannerAlignY = bundlePlacement.bannerAlignY,
+                        placementConfig = nextProfile.placementConfig.copy(
+                            bannerAlignX = bundlePlacement.bannerAlignX,
+                            bannerAlignY = bundlePlacement.bannerAlignY,
+                            bannerZoom = bundlePlacement.bannerZoom,
+                            commentBannerAlignX = bundlePlacement.commentBannerAlignX,
+                            commentBannerAlignY = bundlePlacement.commentBannerAlignY,
+                            commentBannerZoom = bundlePlacement.commentBannerZoom,
+                        ).clamped(),
+                        equippedBannerId = item.itemId,
+                    )
+                }
+                if (bundle.includeFrame) {
+                    nextProfile = nextProfile.copy(
+                        activeFrame = bundle.frameConfig.clamped(),
+                        frameMediaType = bundle.frameMediaType,
+                        frameMediaValue = if (bundle.frameMediaType == MediaSourceType.PRESET) "" else bundle.frameMediaValue,
+                        frameScale = bundlePlacement.profileScale,
+                        placementConfig = nextProfile.placementConfig.copy(
+                            profileScale = bundlePlacement.profileScale,
+                            profileOffsetX = bundlePlacement.profileOffsetX,
+                            profileOffsetY = bundlePlacement.profileOffsetY,
+                            commentScale = bundlePlacement.commentScale,
+                            commentOffsetX = bundlePlacement.commentOffsetX,
+                            commentOffsetY = bundlePlacement.commentOffsetY,
+                        ).clamped(),
+                        equippedFrameId = item.itemId,
+                    )
+                }
+                nextProfile.copy(
+                    activeEffect = ModularEffectConfig(effectType = com.example.domain.model.ProfileEffectType.NONE),
+                    equippedEffectId = "",
+                )
+            }
             StoreCategory.EFFECT -> current.copy(
-                activeEffect = item.effectConfig.clamped(),
-                equippedEffectId = item.itemId,
+                activeEffect = ModularEffectConfig(effectType = com.example.domain.model.ProfileEffectType.NONE),
+                equippedEffectId = "",
             )
             StoreCategory.ALL -> current
         }.copy(
@@ -1114,9 +1193,6 @@ class ProfileViewModel(
     fun saveCustomizationAdjustments(
         framePrimaryHex: String,
         frameSecondaryHex: String,
-        effectAccentHex: String,
-        effectIntensity: Float,
-        effectSpeed: Float,
         bannerAlignX: Float,
         bannerAlignY: Float,
         frameScale: Float,
@@ -1134,12 +1210,6 @@ class ProfileViewModel(
                         primaryColorHex = normalizeHexColor(framePrimaryHex, current.activeFrame.primaryColorHex),
                         secondaryColorHex = normalizeHexColor(frameSecondaryHex, current.activeFrame.secondaryColorHex),
                     ).clamped()
-                    val updatedEffect = current.activeEffect.copy(
-                        accentColorHex = normalizeHexColor(effectAccentHex, current.activeEffect.accentColorHex),
-                        secondaryColorHex = normalizeHexColor(frameSecondaryHex, current.activeEffect.secondaryColorHex),
-                        intensity = effectIntensity.coerceIn(0.1f, 1.0f),
-                        speedMultiplier = effectSpeed.coerceIn(0.25f, 3.0f),
-                    ).clamped()
                     val updatedGradient = bannerGradient.clamped()
                     val updatedPlacement = (placementConfig ?: current.placementConfig.copy(
                         bannerAlignX = bannerAlignX,
@@ -1156,7 +1226,8 @@ class ProfileViewModel(
                         placementConfig = updatedPlacement,
                         bannerAudio = updatedAudio,
                         activeFrame = updatedFrame,
-                        activeEffect = updatedEffect,
+                        activeEffect = ModularEffectConfig(effectType = com.example.domain.model.ProfileEffectType.NONE),
+                        equippedEffectId = "",
                         bannerGradient = updatedGradient,
                         updatedAtMs = System.currentTimeMillis(),
                     )

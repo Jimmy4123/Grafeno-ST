@@ -268,7 +268,7 @@ private fun AdminCatalogActionsCard(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        StoreCategory.entries.forEach { cat ->
+                        StoreCategory.visibleCategories.forEach { cat ->
                             val selected = batchCategory == cat
                             Surface(
                                 modifier = Modifier
@@ -406,36 +406,70 @@ private fun AdminStoreCatalogRow(
                     .border(1.dp, rarityColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center,
             ) {
+                val isBundle = item.category == StoreCategory.BUNDLE
+                val bundle = item.bundleConfig
+                val previewBannerType = when {
+                    isBundle && bundle.includeBanner -> bundle.bannerType
+                    item.category == StoreCategory.BANNER -> item.mediaType
+                    else -> ownProfile.bannerType
+                }
+                val previewBannerVal = when {
+                    isBundle && bundle.includeBanner -> bundle.bannerValue
+                    item.category == StoreCategory.BANNER -> item.mediaValue
+                    else -> ownProfile.bannerValue
+                }
+                val showAvatar = isBundle || item.category == StoreCategory.AVATAR || item.category == StoreCategory.FRAME
                 ProfileBannerBackdrop(
-                    bannerType = if (item.category == StoreCategory.BANNER) item.mediaType else ownProfile.bannerType,
-                    bannerValue = if (item.category == StoreCategory.BANNER) item.mediaValue else ownProfile.bannerValue,
-                    effectConfig = if (item.category == StoreCategory.EFFECT) item.effectConfig else ownProfile.activeEffect,
-                    bannerAlignX = if (item.category == StoreCategory.BANNER) itemPlacement.bannerAlignX else 0f,
-                    bannerAlignY = if (item.category == StoreCategory.BANNER) itemPlacement.bannerAlignY else 0f,
-                    bannerZoom = if (item.category == StoreCategory.BANNER) itemPlacement.bannerZoom else 1f,
+                    bannerType = previewBannerType,
+                    bannerValue = previewBannerVal,
+                    bannerAlignX = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerAlignX else 0f,
+                    bannerAlignY = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerAlignY else 0f,
+                    bannerZoom = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerZoom else 1f,
                     animate = false,
                     playVideo = false,
                     modifier = Modifier.fillMaxSize(),
                 )
-                if (item.category == StoreCategory.AVATAR || item.category == StoreCategory.FRAME) {
+                if (showAvatar) {
                     ModularFramedAvatar(
-                        avatarType = if (item.category == StoreCategory.AVATAR) item.mediaType else ownProfile.avatarType,
-                        avatarValue = if (item.category == StoreCategory.AVATAR) item.mediaValue else ownProfile.avatarValue,
-                        username = ownProfile.username,
-                        frameConfig = if (item.category == StoreCategory.FRAME) item.frameConfig else ownProfile.activeFrame,
+                        avatarType = when {
+                            isBundle && bundle.includeAvatar -> bundle.avatarType
+                            item.category == StoreCategory.AVATAR -> item.mediaType
+                            else -> ownProfile.avatarType
+                        },
+                        avatarValue = when {
+                            isBundle && bundle.includeAvatar -> bundle.avatarValue
+                            item.category == StoreCategory.AVATAR -> item.mediaValue
+                            else -> ownProfile.avatarValue
+                        },
+                        username = ownProfile.displayIdentity,
+                        frameConfig = when {
+                            isBundle && bundle.includeFrame -> bundle.frameConfig
+                            item.category == StoreCategory.FRAME -> item.frameConfig
+                            else -> ownProfile.activeFrame
+                        },
                         size = 42.dp,
-                        frameScale = if (item.category == StoreCategory.FRAME) itemPlacement.profileScale else 1f,
-                        frameOffsetX = if (item.category == StoreCategory.FRAME) itemPlacement.profileOffsetX else 0f,
-                        frameOffsetY = if (item.category == StoreCategory.FRAME) itemPlacement.profileOffsetY else 0f,
-                        frameMediaType = if (item.category == StoreCategory.FRAME) item.mediaType else ownProfile.frameMediaType,
-                        frameMediaValue = if (item.category == StoreCategory.FRAME) item.mediaValue else ownProfile.frameMediaValue,
+                        frameScale = if (item.category == StoreCategory.FRAME || (isBundle && bundle.includeFrame)) itemPlacement.profileScale else 1f,
+                        frameOffsetX = if (item.category == StoreCategory.FRAME || (isBundle && bundle.includeFrame)) itemPlacement.profileOffsetX else 0f,
+                        frameOffsetY = if (item.category == StoreCategory.FRAME || (isBundle && bundle.includeFrame)) itemPlacement.profileOffsetY else 0f,
+                        frameMediaType = when {
+                            isBundle && bundle.includeFrame -> bundle.frameMediaType
+                            item.category == StoreCategory.FRAME -> item.mediaType
+                            else -> ownProfile.frameMediaType
+                        },
+                        frameMediaValue = when {
+                            isBundle && bundle.includeFrame -> bundle.frameMediaValue
+                            item.category == StoreCategory.FRAME -> item.mediaValue
+                            else -> ownProfile.frameMediaValue
+                        },
                         animate = false,
                     )
                 }
-                val formatBadge = if (item.mediaType != MediaSourceType.PRESET) {
-                    ProfileMediaFormatUtils.badgeLabelForMedia(item.mediaValue)
-                } else {
-                    null
+                val formatBadge = when {
+                    isBundle && bundle.includeBanner && bundle.bannerType != MediaSourceType.PRESET ->
+                        ProfileMediaFormatUtils.badgeLabelForMedia(bundle.bannerValue)
+                    item.mediaType != MediaSourceType.PRESET ->
+                        ProfileMediaFormatUtils.badgeLabelForMedia(item.mediaValue)
+                    else -> null
                 }
                 if (formatBadge != null) {
                     Surface(
@@ -455,7 +489,9 @@ private fun AdminStoreCatalogRow(
                         )
                     }
                 }
-                if (item.category == StoreCategory.BANNER && item.bannerAudio.hasAudio) {
+                val hasAudio = (item.category == StoreCategory.BANNER && item.bannerAudio.hasAudio) ||
+                    (isBundle && bundle.includeBanner && bundle.bannerAudio.hasAudio)
+                if (hasAudio) {
                     Icon(
                         imageVector = Icons.Rounded.MusicNote,
                         contentDescription = "Incluye sonido",

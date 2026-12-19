@@ -30,6 +30,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
@@ -192,6 +193,14 @@ fun ProfileBannerVideoSurface(
                     if (videoSize.width > 0 && videoSize.height > 0) {
                         videoWidth = videoSize.width
                         videoHeight = videoSize.height
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    // Leave the static poster visible if a concurrent codec slot fails on low-end devices.
+                    runCatching {
+                        stop()
+                        clearMediaItems()
                     }
                 }
             })
@@ -365,6 +374,8 @@ private fun applyCenterCropMatrix(
     textureView.setTransform(matrix)
 }
 
+private val videoCacheLock = Any()
+
 private fun materializeVideoDataUriToCache(
     context: Context,
     dataUri: String,
@@ -384,10 +395,21 @@ private fun materializeVideoDataUriToCache(
     }
     val hash = sha256VideoShortHex(bytes)
     val targetFile = File(cacheFolder, "banner_$hash.$ext")
-    if (!targetFile.exists() || targetFile.length() != bytes.size.toLong()) {
-        targetFile.writeBytes(bytes)
+    synchronized(videoCacheLock) {
+        if (!targetFile.exists() || targetFile.length() != bytes.size.toLong()) {
+            val tmpFile = File(cacheFolder, "banner_${hash}_${Thread.currentThread().id}.tmp")
+            try {
+                tmpFile.writeBytes(bytes)
+                if (!tmpFile.renameTo(targetFile)) {
+                    targetFile.writeBytes(bytes)
+                }
+            } finally {
+                if (tmpFile.exists()) tmpFile.delete()
+            }
+        }
+        targetFile.setLastModified(System.currentTimeMillis())
+        trimVideoCache(cacheFolder, maxFiles = 16, keepFile = targetFile)
     }
-    trimVideoCache(cacheFolder, maxFiles = 8, keepFile = targetFile)
     Uri.fromFile(targetFile)
 }.getOrNull()
 
@@ -401,10 +423,11 @@ private fun sha256VideoShortHex(bytes: ByteArray): String {
 }
 
 private fun trimVideoCache(folder: File, maxFiles: Int, keepFile: File) {
-    val files = folder.listFiles()?.toList().orEmpty()
+    val files = folder.listFiles()?.toList().orEmpty().filter { it.extension != "tmp" }
     if (files.size <= maxFiles) return
+    val activeCutoffMs = System.currentTimeMillis() - 30_000L
     files
-        .filter { it.absolutePath != keepFile.absolutePath }
+        .filter { it.absolutePath != keepFile.absolutePath && it.lastModified() < activeCutoffMs }
         .sortedBy { it.lastModified() }
         .take((files.size - maxFiles).coerceAtLeast(0))
         .forEach { it.delete() }

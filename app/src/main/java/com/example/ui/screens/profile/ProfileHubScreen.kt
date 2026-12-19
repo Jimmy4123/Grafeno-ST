@@ -64,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -173,6 +174,7 @@ fun ProfileHubScreen(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var selectedStoreCategory by remember { mutableStateOf(StoreCategory.ALL) }
+    val storeVideoSlots = remember { mutableStateListOf<String>() }
     var selectedLibraryStatus by remember { mutableStateOf<WatchStatus?>(null) }
 
     var showEditSheet by remember { mutableStateOf(false) }
@@ -706,6 +708,7 @@ fun ProfileHubScreen(
                         onUnequipCategory = viewModel::unequipStoreCategory,
                         isItemOwned = { item -> viewModel.isItemOwned(item, walletState) },
                         isItemEquipped = { item -> viewModel.isItemEquipped(item, ownProfile) },
+                        activeVideoSlots = storeVideoSlots,
                     )
                 }
 

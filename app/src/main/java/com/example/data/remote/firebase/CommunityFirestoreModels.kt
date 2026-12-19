@@ -25,6 +25,7 @@ import com.example.domain.model.ProfileEffectType
 import com.example.domain.model.PublicLibraryItem
 import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.PurchaseReceiptRecord
+import com.example.domain.model.StoreBundleConfig
 import com.example.domain.model.StoreCategory
 import com.example.domain.model.StoreCosmeticItem
 import com.example.domain.model.StoreItemRarity
@@ -87,6 +88,43 @@ fun modularEffectFromMap(raw: Map<String, Any?>?): ModularEffectConfig {
         secondaryColorHex = normalizeHexColor(raw["secondaryColorHex"] as? String, "#7B4DFF"),
         speedMultiplier = (raw["speedMultiplier"] as? Number)?.toFloat() ?: 1.0f,
         intensity = (raw["intensity"] as? Number)?.toFloat() ?: 0.7f,
+    ).clamped()
+}
+
+fun StoreBundleConfig.toFirestoreMap(): Map<String, Any> {
+    val safe = clamped()
+    return mapOf(
+        "includeAvatar" to safe.includeAvatar,
+        "avatarType" to safe.avatarType.name,
+        "avatarValue" to safe.avatarValue.take(380_000),
+        "includeBanner" to safe.includeBanner,
+        "bannerType" to safe.bannerType.name,
+        "bannerValue" to safe.bannerValue.take(380_000),
+        "bannerAudio" to safe.bannerAudio.toFirestoreMap(),
+        "includeFrame" to safe.includeFrame,
+        "frameMediaType" to safe.frameMediaType.name,
+        "frameMediaValue" to safe.frameMediaValue.take(380_000),
+        "frameConfig" to safe.frameConfig.toFirestoreMap(),
+        "placementConfig" to safe.placementConfig.toFirestoreMap(),
+    )
+}
+
+@Suppress("UNCHECKED_CAST")
+fun storeBundleFromMap(raw: Map<String, Any?>?): StoreBundleConfig {
+    if (raw.isNullOrEmpty()) return StoreBundleConfig()
+    return StoreBundleConfig(
+        includeAvatar = (raw["includeAvatar"] as? Boolean) ?: false,
+        avatarType = MediaSourceType.fromName(raw["avatarType"] as? String),
+        avatarValue = (raw["avatarValue"] as? String) ?: ProfileArtworkCatalog.DEFAULT_AVATAR_ID,
+        includeBanner = (raw["includeBanner"] as? Boolean) ?: false,
+        bannerType = MediaSourceType.fromName(raw["bannerType"] as? String),
+        bannerValue = (raw["bannerValue"] as? String) ?: ProfileArtworkCatalog.DEFAULT_BANNER_ID,
+        bannerAudio = bannerAudioFromMap(raw["bannerAudio"] as? Map<String, Any?>),
+        includeFrame = (raw["includeFrame"] as? Boolean) ?: false,
+        frameMediaType = MediaSourceType.fromName(raw["frameMediaType"] as? String),
+        frameMediaValue = (raw["frameMediaValue"] as? String).orEmpty(),
+        frameConfig = modularFrameFromMap(raw["frameConfig"] as? Map<String, Any?>),
+        placementConfig = cosmeticPlacementFromMap(raw["placementConfig"] as? Map<String, Any?>),
     ).clamped()
 }
 
@@ -639,6 +677,7 @@ data class StoreCosmeticDoc(
     val effectConfig: Map<String, Any?> = ModularEffectConfig().toFirestoreMap(),
     val placementConfig: Map<String, Any?> = CosmeticPlacementConfig().toFirestoreMap(),
     val bannerAudio: Map<String, Any?> = BannerAudioConfig().toFirestoreMap(),
+    val bundleConfig: Map<String, Any?>? = null,
     val active: Boolean = true,
     val featured: Boolean = false,
     val createdBy: String = "",
@@ -656,9 +695,10 @@ data class StoreCosmeticDoc(
         mediaType = MediaSourceType.fromName(mediaType),
         mediaValue = mediaValue,
         frameConfig = modularFrameFromMap(frameConfig),
-        effectConfig = modularEffectFromMap(effectConfig),
+        effectConfig = ModularEffectConfig(effectType = ProfileEffectType.NONE),
         placementConfig = cosmeticPlacementFromMap(placementConfig),
         bannerAudio = bannerAudioFromMap(bannerAudio),
+        bundleConfig = storeBundleFromMap(bundleConfig),
         active = active,
         featured = featured,
         createdBy = createdBy,
@@ -669,9 +709,10 @@ data class StoreCosmeticDoc(
         val cleanTitle = title.trim().ifBlank { "Artículo" }.let {
             if (it.length < 2) it.padEnd(2, '_') else it.take(50)
         }
-        return mapOf(
+        val safeCategory = StoreCategory.fromName(category)
+        val base = linkedMapOf<String, Any>(
             "itemId" to sanitizeFirestoreDocId(itemId),
-            "category" to StoreCategory.fromName(category).name,
+            "category" to safeCategory.name,
             "title" to cleanTitle,
             "description" to description.trim().take(180),
             "rarity" to StoreItemRarity.fromName(rarity).name,
@@ -679,7 +720,7 @@ data class StoreCosmeticDoc(
             "mediaType" to MediaSourceType.fromName(mediaType).name,
             "mediaValue" to mediaValue.take(380_000),
             "frameConfig" to modularFrameFromMap(frameConfig).toFirestoreMap(),
-            "effectConfig" to modularEffectFromMap(effectConfig).toFirestoreMap(),
+            "effectConfig" to ModularEffectConfig(effectType = ProfileEffectType.NONE).toFirestoreMap(),
             "placementConfig" to cosmeticPlacementFromMap(placementConfig).toFirestoreMap(),
             "bannerAudio" to bannerAudioFromMap(bannerAudio).toFirestoreMap(),
             "active" to active,
@@ -689,14 +730,19 @@ data class StoreCosmeticDoc(
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp(),
         )
+        if (safeCategory == StoreCategory.BUNDLE || !bundleConfig.isNullOrEmpty()) {
+            base["bundleConfig"] = storeBundleFromMap(bundleConfig).toFirestoreMap()
+        }
+        return base
     }
 
     fun toUpdateMap(): Map<String, Any> {
         val cleanTitle = title.trim().ifBlank { "Artículo" }.let {
             if (it.length < 2) it.padEnd(2, '_') else it.take(50)
         }
-        return mapOf(
-            "category" to StoreCategory.fromName(category).name,
+        val safeCategory = StoreCategory.fromName(category)
+        val base = linkedMapOf<String, Any>(
+            "category" to safeCategory.name,
             "title" to cleanTitle,
             "description" to description.trim().take(180),
             "rarity" to StoreItemRarity.fromName(rarity).name,
@@ -704,7 +750,7 @@ data class StoreCosmeticDoc(
             "mediaType" to MediaSourceType.fromName(mediaType).name,
             "mediaValue" to mediaValue.take(380_000),
             "frameConfig" to modularFrameFromMap(frameConfig).toFirestoreMap(),
-            "effectConfig" to modularEffectFromMap(effectConfig).toFirestoreMap(),
+            "effectConfig" to ModularEffectConfig(effectType = ProfileEffectType.NONE).toFirestoreMap(),
             "placementConfig" to cosmeticPlacementFromMap(placementConfig).toFirestoreMap(),
             "bannerAudio" to bannerAudioFromMap(bannerAudio).toFirestoreMap(),
             "active" to active,
@@ -712,6 +758,10 @@ data class StoreCosmeticDoc(
             "updatedAtMs" to System.currentTimeMillis(),
             "updatedAt" to FieldValue.serverTimestamp(),
         )
+        if (safeCategory == StoreCategory.BUNDLE || !bundleConfig.isNullOrEmpty()) {
+            base["bundleConfig"] = storeBundleFromMap(bundleConfig).toFirestoreMap()
+        }
+        return base
     }
 
     companion object {
@@ -725,9 +775,14 @@ data class StoreCosmeticDoc(
             mediaType = item.mediaType.name,
             mediaValue = item.mediaValue,
             frameConfig = item.frameConfig.toFirestoreMap(),
-            effectConfig = item.effectConfig.toFirestoreMap(),
+            effectConfig = ModularEffectConfig(effectType = ProfileEffectType.NONE).toFirestoreMap(),
             placementConfig = item.placementConfig.toFirestoreMap(),
             bannerAudio = item.bannerAudio.toFirestoreMap(),
+            bundleConfig = if (item.category == StoreCategory.BUNDLE) {
+                item.bundleConfig.toFirestoreMap()
+            } else {
+                null
+            },
             active = item.active,
             featured = item.featured,
             createdBy = creator.take(128).ifBlank { "admin" },

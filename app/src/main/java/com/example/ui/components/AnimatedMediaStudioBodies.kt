@@ -98,6 +98,7 @@ internal fun VideoBannerImportStudioBody(
     ) -> Unit,
 ) {
     val presetTheme = LocalArcticTheme.current
+    val maxBannerSec = ProfileMediaLimits.MAX_BANNER_VIDEO_DURATION_MS / 1000L
     val maxDurMs = min(metadata.durationMs, ProfileMediaLimits.MAX_BANNER_VIDEO_DURATION_MS).coerceAtLeast(500L)
     var trimStartMs by remember(metadata) { mutableFloatStateOf(0f) }
     var trimDurationMs by remember(metadata) { mutableFloatStateOf(maxDurMs.toFloat()) }
@@ -150,7 +151,7 @@ internal fun VideoBannerImportStudioBody(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "Máx. 5 s • Compresión VP8 + Opus optimizada",
+                    text = "Máx. $maxBannerSec s • Compresión VP8 + Opus optimizada",
                     style = MaterialTheme.typography.labelSmall,
                     color = presetTheme.primaryAccent,
                     maxLines = 1,
@@ -285,7 +286,7 @@ internal fun VideoBannerImportStudioBody(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Recorte (máximo 5 segundos)",
+                        text = "Recorte (máximo $maxBannerSec segundos)",
                         style = MaterialTheme.typography.labelLarge,
                         color = KoriPalette.TextPrimary,
                     )
@@ -471,7 +472,12 @@ internal fun AnimatedImageImportStudioBody(
 ) {
     val presetTheme = LocalArcticTheme.current
     val context = LocalContext.current
-    val maxDurMs = min(metadata.durationMs, ProfileMediaLimits.MAX_ANIMATED_IMAGE_DURATION_MS).coerceAtLeast(500L)
+    val maxAllowedDurationMs = ProfileMediaLimits.maxDurationMsFor(
+        isBanner = kind == ProfileImageKind.BANNER,
+        isVideo = metadata.sourceKind == AnimatedSourceKind.VIDEO,
+    )
+    val maxAllowedSec = maxAllowedDurationMs / 1000L
+    val maxDurMs = min(metadata.durationMs, maxAllowedDurationMs).coerceAtLeast(500L)
     var trimStartMs by remember(metadata) { mutableFloatStateOf(0f) }
     var trimDurationMs by remember(metadata) { mutableFloatStateOf(maxDurMs.toFloat()) }
     var alignX by remember(initialPlacement) { mutableFloatStateOf(0f) }
@@ -637,7 +643,7 @@ internal fun AnimatedImageImportStudioBody(
                         )
                     }
                     Text(
-                        text = "Formatos admitidos: GIF, WebP animado, HEIF/HEIC, APNG y clips MP4/WebM/MOV (≤ 5 s). Si supera ${ProfileMediaFormatUtils.formatByteSize(maxRawBytes.toLong())}, se comprime automáticamente a WebP animado${if (kind.preserveAlpha) " con transparencia" else ""}.",
+                        text = "Formatos admitidos: GIF, WebP animado, HEIF/HEIC, APNG y clips MP4/WebM/MOV (≤ $maxAllowedSec s). Si supera ${ProfileMediaFormatUtils.formatByteSize(maxRawBytes.toLong())}, se comprime automáticamente a WebP animado${if (kind.preserveAlpha) " con transparencia" else ""}.",
                         style = MaterialTheme.typography.bodySmall,
                         color = KoriPalette.TextSecondary,
                     )
@@ -652,7 +658,7 @@ internal fun AnimatedImageImportStudioBody(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Recorte de animación (máx. 5 s)",
+                            text = "Recorte de animación (máx. $maxAllowedSec s)",
                             style = MaterialTheme.typography.labelLarge,
                             color = KoriPalette.TextPrimary,
                         )

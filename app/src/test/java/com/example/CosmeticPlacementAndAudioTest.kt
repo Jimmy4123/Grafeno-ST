@@ -1,9 +1,14 @@
 package com.example
 
+import com.example.core.media.MediaLinkKind
+import com.example.core.media.MediaUrlNormalizer
+import com.example.core.media.ProfileMediaFormatUtils
+import com.example.core.media.ProfileMediaLimits
 import com.example.data.remote.firebase.PublicUserProfileDoc
 import com.example.data.remote.firebase.StoreCosmeticDoc
 import com.example.data.remote.firebase.bannerAudioFromMap
 import com.example.data.remote.firebase.cosmeticPlacementFromMap
+import com.example.data.remote.firebase.storeBundleFromMap
 import com.example.data.remote.firebase.toFirestoreMap
 import com.example.domain.model.BannerAudioConfig
 import com.example.domain.model.BannerAudioSourceType
@@ -13,6 +18,8 @@ import com.example.domain.model.MediaSourceType
 import com.example.domain.model.ModularEffectConfig
 import com.example.domain.model.ProfileEffectType
 import com.example.domain.model.PublicUserProfile
+import com.example.domain.model.StarterCosmeticsCatalog
+import com.example.domain.model.StoreBundleConfig
 import com.example.domain.model.StoreCategory
 import com.example.domain.model.StoreCosmeticItem
 import com.example.domain.model.StoreItemRarity
@@ -193,5 +200,89 @@ class CosmeticPlacementAndAudioTest {
             handleLower = "",
         )
         assertEquals("Explorador", blankProfile.displayIdentity)
+    }
+
+    @Test
+    fun `banner video duration limit is 10s while avatars and frames remain 5s`() {
+        assertEquals(10_000L, ProfileMediaLimits.MAX_BANNER_VIDEO_DURATION_MS)
+        assertEquals(5_000L, ProfileMediaLimits.MAX_ANIMATED_IMAGE_DURATION_MS)
+
+        assertEquals(10_000L, ProfileMediaLimits.maxDurationMsFor(isBanner = true, isVideo = true))
+        assertEquals(5_000L, ProfileMediaLimits.maxDurationMsFor(isBanner = true, isVideo = false))
+        assertEquals(5_000L, ProfileMediaLimits.maxDurationMsFor(isBanner = false, isVideo = true))
+        assertEquals(5_000L, ProfileMediaLimits.maxDurationMsFor(isBanner = false, isVideo = false))
+    }
+
+    @Test
+    fun `store categories hide EFFECT everywhere and expose BUNDLE`() {
+        assertFalse(StoreCategory.EFFECT in StoreCategory.visibleCategories)
+        assertFalse(StoreCategory.EFFECT in StoreCategory.purchasableCategories)
+        assertTrue(StoreCategory.BUNDLE in StoreCategory.visibleCategories)
+        assertTrue(StoreCategory.BUNDLE in StoreCategory.purchasableCategories)
+        assertTrue(StarterCosmeticsCatalog.storeStarterItems.none { it.category == StoreCategory.EFFECT })
+    }
+
+    @Test
+    fun `bundle config round-trips through firestore maps and tracks combined size`() {
+        val bundle = StoreBundleConfig(
+            includeAvatar = true,
+            avatarType = MediaSourceType.HTTPS_URL,
+            avatarValue = "https://example.com/avatar.png",
+            includeBanner = true,
+            bannerType = MediaSourceType.HTTPS_URL,
+            bannerValue = "https://example.com/banner.webm",
+            includeFrame = true,
+            frameMediaType = MediaSourceType.PRESET,
+            frameMediaValue = "",
+            placementConfig = CosmeticPlacementConfig(profileScale = 1.2f, bannerZoom = 1.3f),
+        )
+        assertEquals(3, bundle.includedCount)
+        assertEquals("Banner • Avatar • Marco", bundle.summaryLabel)
+        assertTrue(bundle.isVideoBanner)
+
+        val restored = storeBundleFromMap(bundle.toFirestoreMap())
+        assertEquals(bundle.includeAvatar, restored.includeAvatar)
+        assertEquals(bundle.avatarValue, restored.avatarValue)
+        assertEquals(bundle.includeBanner, restored.includeBanner)
+        assertEquals(bundle.bannerValue, restored.bannerValue)
+        assertEquals(bundle.includeFrame, restored.includeFrame)
+        assertEquals(bundle.placementConfig.profileScale, restored.placementConfig.profileScale, 0.001f)
+    }
+
+    @Test
+    fun `media url normalizer rewrites share links and enforces public https security`() {
+        val gh = MediaUrlNormalizer.normalize("https://github.com/user/repo/blob/main/art/banner.webm")
+        assertTrue(gh.isValidPublicHttps)
+        assertTrue(gh.wasRewritten)
+        assertEquals("https://raw.githubusercontent.com/user/repo/main/art/banner.webm", gh.resolvedUrl)
+        assertEquals(MediaLinkKind.VIDEO, gh.detectedKind)
+
+        val dbx = MediaUrlNormalizer.normalize("https://www.dropbox.com/scl/fi/abc123/test.gif?rlkey=xyz&dl=0")
+        assertTrue(dbx.isValidPublicHttps)
+        assertTrue(dbx.resolvedUrl!!.startsWith("https://dl.dropboxusercontent.com/"))
+        assertFalse(dbx.resolvedUrl.contains("dl=0"))
+        assertEquals(MediaLinkKind.GIF, dbx.detectedKind)
+
+        val drive = MediaUrlNormalizer.normalize("https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrSt/view?usp=sharing")
+        assertTrue(drive.isValidPublicHttps)
+        assertEquals("https://drive.google.com/uc?export=download&id=1AbCdEfGhIjKlMnOpQrSt", drive.resolvedUrl)
+
+        val gifv = MediaUrlNormalizer.normalize("https://i.imgur.com/abc123.gifv")
+        assertEquals("https://i.imgur.com/abc123.mp4", gifv.resolvedUrl)
+        assertEquals(MediaLinkKind.VIDEO, gifv.detectedKind)
+
+        val pageWarn = MediaUrlNormalizer.normalize("https://tenor.com/view/some-gif-123456")
+        assertEquals(MediaLinkKind.PAGE_WARNING, pageWarn.detectedKind)
+        assertTrue(pageWarn.warning != null)
+
+        val httpBlocked = MediaUrlNormalizer.normalize("http://example.com/a.png")
+        assertFalse(httpBlocked.isValidPublicHttps)
+        assertEquals(MediaLinkKind.INVALID, httpBlocked.detectedKind)
+
+        val privateIpBlocked = MediaUrlNormalizer.normalize("https://192.168.1.10/banner.png")
+        assertFalse(privateIpBlocked.isValidPublicHttps)
+
+        val hinted = MediaUrlNormalizer.applyVideoHint("https://drive.google.com/uc?export=download&id=1AbCdEfGhIjKlMnOpQrSt", true)
+        assertTrue(ProfileMediaFormatUtils.isVideoUrl(hinted))
     }
 }

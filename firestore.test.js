@@ -1813,7 +1813,7 @@ test("PublicUserProfile & StoreCosmeticItem: placementConfig, bannerAudio, and c
       itemId: "banner_webm_01",
       category: "BANNER",
       title: "Banner WebM",
-      description: "Banner de video WebM comprimido (<=5s).",
+      description: "Banner de video WebM comprimido (<=10s).",
       rarity: "LIMITED",
       pricePoints: 420,
       mediaType: "DATA_URI",
@@ -1832,6 +1832,159 @@ test("PublicUserProfile & StoreCosmeticItem: placementConfig, bannerAudio, and c
       active: true,
       featured: true,
       createdBy: ADMIN_EMAIL,
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Admin can publish a combined BUNDLE (Avatar + Banner + Frame) within 700,000 combined chars
+  const validBundleConfig = {
+    includeAvatar: true,
+    avatarType: "HTTPS_URL",
+    avatarValue: "https://example.com/avatar.png",
+    includeBanner: true,
+    bannerType: "HTTPS_URL",
+    bannerValue: "https://example.com/banner.webm",
+    bannerAudio: {
+      sourceType: "NONE",
+      audioValue: "",
+      title: "",
+      mimeType: "",
+      volume: 0.72,
+      loop: true,
+    },
+    includeFrame: true,
+    frameMediaType: "PRESET",
+    frameMediaValue: "",
+    frameConfig: validFrameConfig(),
+    placementConfig: validPlacement,
+  };
+  await assertSucceeds(
+    superAdminDb.collection("store_cosmetics").doc("bundle_combo_01").set({
+      itemId: "bundle_combo_01",
+      category: "BUNDLE",
+      title: "Combo Nocturno",
+      description: "Banner, avatar y marco en un solo paquete.",
+      rarity: "LIMITED",
+      pricePoints: 500,
+      mediaType: "PRESET",
+      mediaValue: "",
+      frameConfig: validFrameConfig(),
+      effectConfig: validEffectConfig(),
+      placementConfig: validPlacement,
+      bannerAudio: {
+        sourceType: "NONE",
+        audioValue: "",
+        title: "",
+        mimeType: "",
+        volume: 0.72,
+        loop: true,
+      },
+      bundleConfig: validBundleConfig,
+      active: true,
+      featured: true,
+      createdBy: ADMIN_EMAIL,
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // BUNDLE without bundleConfig or with oversized combined media (> 700,000 chars) is rejected
+  await assertFails(
+    superAdminDb.collection("store_cosmetics").doc("bundle_missing_cfg").set({
+      itemId: "bundle_missing_cfg",
+      category: "BUNDLE",
+      title: "Combo Incompleto",
+      description: "Sin configuración de paquete.",
+      rarity: "LIMITED",
+      pricePoints: 300,
+      mediaType: "PRESET",
+      mediaValue: "",
+      frameConfig: validFrameConfig(),
+      effectConfig: validEffectConfig(),
+      placementConfig: validPlacement,
+      bannerAudio: {
+        sourceType: "NONE",
+        audioValue: "",
+        title: "",
+        mimeType: "",
+        volume: 0.72,
+        loop: true,
+      },
+      active: true,
+      featured: false,
+      createdBy: ADMIN_EMAIL,
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertFails(
+    superAdminDb.collection("store_cosmetics").doc("bundle_too_big").set({
+      itemId: "bundle_too_big",
+      category: "BUNDLE",
+      title: "Combo Enorme",
+      description: "Excede el límite combinado.",
+      rarity: "LIMITED",
+      pricePoints: 300,
+      mediaType: "PRESET",
+      mediaValue: "",
+      frameConfig: validFrameConfig(),
+      effectConfig: validEffectConfig(),
+      placementConfig: validPlacement,
+      bannerAudio: {
+        sourceType: "NONE",
+        audioValue: "",
+        title: "",
+        mimeType: "",
+        volume: 0.72,
+        loop: true,
+      },
+      bundleConfig: {
+        ...validBundleConfig,
+        avatarType: "DATA_URI",
+        avatarValue: "data:image/png;base64," + "A".repeat(360000),
+        bannerType: "DATA_URI",
+        bannerValue: "data:video/webm;base64," + "B".repeat(360000),
+      },
+      active: true,
+      featured: false,
+      createdBy: ADMIN_EMAIL,
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Regular user cannot publish BUNDLE
+  await assertFails(
+    aliceDb.collection("store_cosmetics").doc("bundle_hacker_01").set({
+      itemId: "bundle_hacker_01",
+      category: "BUNDLE",
+      title: "Hack Combo",
+      description: "No permitido.",
+      rarity: "ESSENTIAL",
+      pricePoints: 0,
+      mediaType: "PRESET",
+      mediaValue: "",
+      frameConfig: validFrameConfig(),
+      effectConfig: validEffectConfig(),
+      placementConfig: validPlacement,
+      bannerAudio: {
+        sourceType: "NONE",
+        audioValue: "",
+        title: "",
+        mimeType: "",
+        volume: 0.72,
+        loop: true,
+      },
+      bundleConfig: validBundleConfig,
+      active: true,
+      featured: false,
+      createdBy: ALICE_UID,
       updatedAtMs: Date.now(),
       createdAt: ts,
       updatedAt: ts,
