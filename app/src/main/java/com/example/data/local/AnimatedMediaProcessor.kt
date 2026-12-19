@@ -195,7 +195,7 @@ object AnimatedMediaProcessor {
         trimStartMs: Long = 0L,
         trimDurationMs: Long = ProfileMediaLimits.MAX_ANIMATED_IMAGE_DURATION_MS,
         onProgress: ((Float, String) -> Unit)? = null,
-    ): Result<EncodedAnimatedMedia> = withContext(AppDispatchers.compute) {
+    ): Result<EncodedAnimatedMedia> = withContext(AppDispatchers.io) {
         runCatching {
             val maxChars = when (kind) {
                 ProfileImageKind.AVATAR -> ProfileMediaLimits.MAX_AVATAR_DATA_URI_CHARS
@@ -277,6 +277,7 @@ object AnimatedMediaProcessor {
                         alignX = alignX,
                         alignY = alignY,
                         zoom = zoom,
+                        startMs = safeTrimStartMs.toInt(),
                         maxDurationMs = clampedDurationMs.toInt(),
                         targetFrameCount = targetFrames,
                     )
@@ -457,6 +458,7 @@ object AnimatedMediaProcessor {
         alignX: Float,
         alignY: Float,
         zoom: Float,
+        startMs: Int,
         maxDurationMs: Int,
         targetFrameCount: Int,
     ): List<AnimatedFrame> {
@@ -464,6 +466,7 @@ object AnimatedMediaProcessor {
             bytes = webpBytes,
             maxDurationMs = maxDurationMs,
             maxSampleFrames = targetFrameCount,
+            startMs = startMs,
         ) { fullFrame ->
             transformBitmap(fullFrame, outW, outH, preserveAlpha, alignX, alignY, zoom)
         }
@@ -593,8 +596,8 @@ object AnimatedMediaProcessor {
         return pos
     }
 
-    private fun readBytesLimited(context: Context, uri: Uri, maxBytes: Int): ByteArray? = runCatching {
-        context.contentResolver.openInputStream(uri)?.use { input ->
+    private fun readBytesLimited(context: Context, uri: Uri, maxBytes: Int): ByteArray? {
+        return context.contentResolver.openInputStream(uri)?.use { input ->
             val out = ByteArrayOutputStream()
             val buf = ByteArray(16 * 1024)
             var total = 0
@@ -602,12 +605,14 @@ object AnimatedMediaProcessor {
                 val read = input.read(buf)
                 if (read <= 0) break
                 total += read
-                if (total > maxBytes) error("El archivo excede el máximo de ${ProfileMediaFormatUtils.formatByteSize(maxBytes.toLong())}.")
+                if (total > maxBytes) {
+                    error("El archivo excede el máximo de ${ProfileMediaFormatUtils.formatByteSize(maxBytes.toLong())}.")
+                }
                 out.write(buf, 0, read)
             }
             out.toByteArray()
         }
-    }.getOrNull()
+    }
 
     private fun queryFileSize(context: Context, uri: Uri): Long = runCatching {
         context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->

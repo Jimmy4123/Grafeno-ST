@@ -45,29 +45,65 @@ data class HttpProbeResult(
     val latencyMs: Long,
 )
 
-class InMemoryCookieJar : CookieJar {
+class InMemoryCookieJar(
+    private val maxHosts: Int = 128,
+    private val maxCookiesPerHost: Int = 64,
+) : CookieJar {
     private val store = ConcurrentHashMap<String, MutableList<Cookie>>()
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         if (cookies.isEmpty()) return
         val host = url.host
+        val now = System.currentTimeMillis()
+        if (!store.containsKey(host) && store.size >= maxHosts) {
+            pruneExpiredAndEmpty(now)
+            if (!store.containsKey(host) && store.size >= maxHosts) {
+                store.keys.firstOrNull()?.let { store.remove(it) }
+            }
+        }
         val existing = store.getOrPut(host) { mutableListOf() }
         synchronized(existing) {
+            existing.removeAll { it.expiresAt <= now }
             cookies.forEach { fresh ->
                 existing.removeAll { it.name == fresh.name }
-                if (fresh.expiresAt > System.currentTimeMillis()) {
+                if (fresh.expiresAt > now) {
                     existing.add(fresh)
                 }
+            }
+            if (existing.size > maxCookiesPerHost) {
+                existing.subList(0, existing.size - maxCookiesPerHost).clear()
+            }
+            if (existing.isEmpty()) {
+                store.remove(host, existing)
             }
         }
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         val now = System.currentTimeMillis()
-        val existing = store[url.host] ?: return emptyList()
+        val host = url.host
+        val existing = store[host] ?: return emptyList()
         return synchronized(existing) {
             existing.removeAll { it.expiresAt <= now }
-            existing.filter { it.matches(url) }
+            if (existing.isEmpty()) {
+                store.remove(host, existing)
+                emptyList()
+            } else {
+                existing.filter { it.matches(url) }
+            }
+        }
+    }
+
+    private fun pruneExpiredAndEmpty(now: Long) {
+        val iter = store.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            synchronized(entry.value) {
+                entry.value.removeAll { it.expiresAt <= now }
+                if (entry.value.isEmpty()) {
+                    iter.remove()
+                }
+            }
         }
     }
 
@@ -151,16 +187,18 @@ class AnimeAv1HttpClient(context: Context) {
         url: String,
         referer: String? = null,
         bypassCache: Boolean = false,
+        userAgent: String? = null,
     ): HttpFetchResult = withContext(AppDispatchers.io) {
         val safeUrl = UrlSecurity.validatePublicHttpsUrl(url)
             ?: throw ScraperException.Network("URL rechazada por política HTTPS público.")
         val safeReferer = referer?.let { UrlSecurity.validatePublicHttpsUrl(it) }
+        val resolvedUserAgent = userAgent?.takeIf { it.isNotBlank() } ?: activeUserAgent
         var lastError: Throwable? = null
         repeat(2) { attempt ->
             val started = System.currentTimeMillis()
             val builder = Request.Builder()
                 .url(safeUrl)
-                .header("User-Agent", activeUserAgent)
+                .header("User-Agent", resolvedUserAgent)
                 .header(
                     "Accept",
                     "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
@@ -181,7 +219,7 @@ class AnimeAv1HttpClient(context: Context) {
                 okHttpClient.newCall(builder.build()).execute().use { response ->
                     val code = response.code
                     val contentType = response.header("Content-Type").orEmpty()
-                    val body = response.body?.string().orEmpty()
+                    val body = readBodyBounded(response.body)
                     val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
 
                     when {
@@ -334,6 +372,31 @@ class AnimeAv1HttpClient(context: Context) {
             return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         }
         return folderSize(appCacheDir)
+    }
+
+    private fun readBodyBounded(body: okhttp3.ResponseBody?, maxBytes: Long = 6L * 1024L * 1024L): String {
+        if (body == null) return ""
+        val declared = body.contentLength()
+        if (declared > maxBytes) {
+            throw ScraperException.Network("Respuesta demasiado grande ($declared bytes).")
+        }
+        val source = body.source()
+        val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+        val out = okio.Buffer()
+        var total = 0L
+        val chunk = ByteArray(16 * 1024)
+        source.inputStream().use { input ->
+            while (true) {
+                val read = input.read(chunk)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw ScraperException.Network("Respuesta excede el límite seguro de $maxBytes bytes.")
+                }
+                out.write(chunk, 0, read)
+            }
+        }
+        return out.readString(charset)
     }
 
     fun clearCaches() {

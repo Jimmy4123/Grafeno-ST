@@ -250,10 +250,10 @@ class UserPreferencesRepository(private val context: Context) {
     ) {
         val scope = scopeKeyFor(userIdOrGuest)
         val key = Keys.presetsKey(scope)
-        val encoded = context.settingsDataStore.data.first()[key]
-        val existing = if (encoded.isNullOrBlank()) emptyList() else decodeLocalPresetsJson(encoded)
-        val merged = (listOf(preset) + existing.filterNot { it.cosmeticId == preset.cosmeticId }).take(24)
         context.settingsDataStore.edit { prefs ->
+            val encoded = prefs[key]
+            val existing = if (encoded.isNullOrBlank()) emptyList() else decodeLocalPresetsJson(encoded)
+            val merged = (listOf(preset) + existing.filterNot { it.cosmeticId == preset.cosmeticId }).take(24)
             prefs.remove(Keys.LEGACY_LOCAL_PRESETS_JSON)
             prefs[key] = encodeLocalPresetsJson(merged)
         }

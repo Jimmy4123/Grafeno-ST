@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.util.Base64
 import android.view.TextureView
+import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -18,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -30,12 +32,19 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.example.KoriAnimeApp
 import com.example.core.concurrency.AppDispatchers
 import com.example.core.media.ProfileMediaFormatUtils
 import com.example.core.network.UrlSecurity
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicReference
 
 private object VideoPosterCache {
     private const val MAX_ENTRIES = 16
@@ -52,6 +61,15 @@ private object VideoPosterCache {
     fun put(key: String, value: ImageBitmap) {
         map[key] = value
     }
+
+    @Synchronized
+    fun clear() {
+        map.clear()
+    }
+}
+
+internal fun clearVideoPosterCache() {
+    VideoPosterCache.clear()
 }
 
 /**
@@ -66,17 +84,37 @@ fun rememberVideoBannerPoster(
     val cached = remember(mediaValue) { VideoPosterCache.get(mediaValue) }
     return produceState<ImageBitmap?>(initialValue = cached, key1 = mediaValue) {
         if (value != null || mediaValue.isBlank()) return@produceState
+        val appContext = context.applicationContext
         val extracted = withContext(AppDispatchers.io) {
             runCatching {
                 val uri: Uri = when {
                     ProfileMediaFormatUtils.isVideoDataUri(mediaValue) -> {
-                        materializeVideoDataUriToCache(context, mediaValue)
+                        materializeVideoDataUriToCache(appContext, mediaValue)
                     }
                     ProfileMediaFormatUtils.isVideoUrl(mediaValue) -> {
-                        UrlSecurity.validatePublicHttpsUrl(mediaValue)?.let(Uri::parse)
+                        val validUrl = UrlSecurity.validatePublicHttpsUrl(mediaValue) ?: return@runCatching null
+                        val httpClient = (appContext as? KoriAnimeApp)?.container?.httpClient
+                        if (httpClient != null) {
+                            // Ensure host resolves exclusively to public IPs before invoking native retriever
+                            httpClient.prewarmHosts(listOf(validUrl))
+                        }
+                        if (!UrlSecurity.isPublicHttpsUrl(validUrl)) return@runCatching null
+                        Uri.parse(validUrl)
                     }
                     else -> null
                 } ?: return@runCatching null
+
+                if (uri.scheme != "file") {
+                    val host = uri.host ?: return@runCatching null
+                    val addresses = java.net.InetAddress.getAllByName(host)
+                    if (addresses.isEmpty() || addresses.any {
+                            it.isAnyLocalAddress || it.isLoopbackAddress || it.isLinkLocalAddress ||
+                                it.isSiteLocalAddress || it.isMulticastAddress
+                        }
+                    ) {
+                        return@runCatching null
+                    }
+                }
 
                 val retriever = MediaMetadataRetriever()
                 try {
@@ -107,6 +145,7 @@ fun rememberVideoBannerPoster(
  * TextureView-backed Media3 ExoPlayer for looping WebM/MP4 profile banners.
  * Uses TextureView (not SurfaceView) so Compose clipping, zoom, and DstIn edge fades compose cleanly.
  */
+@OptIn(UnstableApi::class)
 @Composable
 fun ProfileBannerVideoSurface(
     mediaValue: String,
@@ -123,12 +162,29 @@ fun ProfileBannerVideoSurface(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentAlignX by rememberUpdatedState(alignX)
+    val currentAlignY by rememberUpdatedState(alignY)
+    val currentZoom by rememberUpdatedState(zoom)
 
     var videoWidth by remember { mutableIntStateOf(0) }
     var videoHeight by remember { mutableIntStateOf(0) }
+    val currentVideoWidth by rememberUpdatedState(videoWidth)
+    val currentVideoHeight by rememberUpdatedState(videoHeight)
+    val boundTextureViewRef = remember { AtomicReference<TextureView?>(null) }
 
     val player = remember(context) {
-        ExoPlayer.Builder(context.applicationContext).build().apply {
+        val appContext = context.applicationContext
+        val okHttpClient = (appContext as? KoriAnimeApp)?.container?.httpClient?.okHttpClient
+        val builder = ExoPlayer.Builder(appContext)
+        if (okHttpClient != null) {
+            val dataSourceFactory = DefaultDataSource.Factory(
+                appContext,
+                OkHttpDataSource.Factory(okHttpClient),
+            )
+            builder.setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+        }
+        builder.build().apply {
             repeatMode = Player.REPEAT_MODE_ONE
             playWhenReady = false
             addListener(object : Player.Listener {
@@ -153,7 +209,7 @@ fun ProfileBannerVideoSurface(
         val resolvedUri: Uri? = directUri ?: withContext(AppDispatchers.io) {
             when {
                 ProfileMediaFormatUtils.isVideoDataUri(mediaValue) -> {
-                    materializeVideoDataUriToCache(context, mediaValue)
+                    materializeVideoDataUriToCache(context.applicationContext, mediaValue)
                 }
                 ProfileMediaFormatUtils.isVideoUrl(mediaValue) -> {
                     UrlSecurity.validatePublicHttpsUrl(mediaValue)?.let(Uri::parse)
@@ -189,19 +245,27 @@ fun ProfileBannerVideoSurface(
         player.volume = if (muted) 0f else volume.coerceIn(0f, 1f)
     }
 
-    DisposableEffect(lifecycleOwner, player, enabled) {
+    DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> player.pause()
-                Lifecycle.Event.ON_RESUME -> if (enabled) player.play()
+                Lifecycle.Event.ON_RESUME -> if (currentEnabled) player.play()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    DisposableEffect(player) {
+        onDispose {
             runCatching {
-                player.clearVideoTextureView(null)
+                val tv = boundTextureViewRef.getAndSet(null)
+                if (tv != null) {
+                    player.clearVideoTextureView(tv)
+                }
                 player.stop()
                 player.release()
             }
@@ -215,16 +279,34 @@ fun ProfileBannerVideoSurface(
                 isOpaque = false
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                        player.setVideoTextureView(this@apply)
-                        applyCenterCropMatrix(this@apply, videoWidth, videoHeight, alignX, alignY, zoom)
+                        if (boundTextureViewRef.getAndSet(this@apply) !== this@apply) {
+                            player.setVideoTextureView(this@apply)
+                        }
+                        applyCenterCropMatrix(
+                            this@apply,
+                            currentVideoWidth,
+                            currentVideoHeight,
+                            currentAlignX,
+                            currentAlignY,
+                            currentZoom,
+                        )
                     }
 
                     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-                        applyCenterCropMatrix(this@apply, videoWidth, videoHeight, alignX, alignY, zoom)
+                        applyCenterCropMatrix(
+                            this@apply,
+                            currentVideoWidth,
+                            currentVideoHeight,
+                            currentAlignX,
+                            currentAlignY,
+                            currentZoom,
+                        )
                     }
 
                     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                        runCatching { player.clearVideoTextureView(this@apply) }
+                        if (boundTextureViewRef.compareAndSet(this@apply, null)) {
+                            runCatching { player.clearVideoTextureView(this@apply) }
+                        }
                         return true
                     }
 
@@ -234,7 +316,9 @@ fun ProfileBannerVideoSurface(
         },
         update = { textureView ->
             if (textureView.isAvailable) {
-                player.setVideoTextureView(textureView)
+                if (boundTextureViewRef.getAndSet(textureView) !== textureView) {
+                    player.setVideoTextureView(textureView)
+                }
                 applyCenterCropMatrix(textureView, videoWidth, videoHeight, alignX, alignY, zoom)
             }
         },
@@ -298,7 +382,7 @@ private fun materializeVideoDataUriToCache(
         mime.contains("quicktime") -> "mov"
         else -> "webm"
     }
-    val hash = Integer.toHexString(dataUri.hashCode())
+    val hash = sha256VideoShortHex(bytes)
     val targetFile = File(cacheFolder, "banner_$hash.$ext")
     if (!targetFile.exists() || targetFile.length() != bytes.size.toLong()) {
         targetFile.writeBytes(bytes)
@@ -306,6 +390,15 @@ private fun materializeVideoDataUriToCache(
     trimVideoCache(cacheFolder, maxFiles = 8, keepFile = targetFile)
     Uri.fromFile(targetFile)
 }.getOrNull()
+
+private fun sha256VideoShortHex(bytes: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+    return buildString(32) {
+        for (i in 0 until 16) {
+            append(((digest[i].toInt() and 0xFF) or 0x100).toString(16).substring(1))
+        }
+    }
+}
 
 private fun trimVideoCache(folder: File, maxFiles: Int, keepFile: File) {
     val files = folder.listFiles()?.toList().orEmpty()

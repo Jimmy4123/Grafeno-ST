@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">KoriAnime</string>
+    <string name="app_name">Grafeno ST</string>
     <string name="nav_home">Inicio</string>
     <string name="nav_search">Buscador</string>
     <string name="nav_collection">Mi Lista</string>
@@ -39,10 +39,7 @@
     <string name="profile_field_bio">Biografía</string>
     <string name="profile_field_status">Estado actual</string>
     <string name="profile_save_changes">Guardar cambios</string>
-    <string name="public_profile_title">Perfil público</string>
     <string name="public_library_section">Biblioteca pública</string>
-    <string name="store_tab_catalog">Catálogo</string>
-    <string name="store_tab_inventory">Mi Inventario</string>
     <string name="admin_store_title">Panel de Administración</string>
     <string name="admin_console_title">Consola de Administración</string>
     <string name="appearance_studio_title">Apariencia y estilos</string>

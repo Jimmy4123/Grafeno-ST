@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -9,6 +10,20 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val versionPropsFile = rootProject.layout.projectDirectory.file("version.properties")
+val rawVersionProps = providers.fileContents(versionPropsFile).asText.orNull.orEmpty()
+val versionProps = Properties().apply {
+  if (rawVersionProps.isNotBlank()) {
+    rawVersionProps.reader().use { load(it) }
+  }
+}
+val currentVersionCode = versionProps.getProperty("versionCode")?.trim()?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+val currentVersionTenths = versionProps.getProperty("versionTenths")?.trim()?.toIntOrNull()?.coerceAtLeast(10) ?: 10
+val currentVersionName = "${currentVersionTenths / 10}.${currentVersionTenths % 10}"
+val skipVersionBump = providers.gradleProperty("skipVersionBump")
+  .map { it.equals("true", ignoreCase = true) }
+  .orElse(false)
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -17,8 +32,8 @@ android {
     applicationId = "com.aistudio.applet.lpxvef"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = currentVersionCode
+    versionName = currentVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -105,9 +120,55 @@ val verifyReleaseFirebaseConfig by tasks.registering {
   }
 }
 
+val bumpAppVersion by tasks.registering {
+  group = "versioning"
+  description = "Incrementa versionCode (+1) y versionName (+0.1) en version.properties tras compilar un APK/AAB."
+  outputs.upToDateWhen { false }
+  val targetFile = versionPropsFile.asFile
+  val nextCode = currentVersionCode + 1
+  val nextTenths = currentVersionTenths + 1
+  val nextVersionName = "${nextTenths / 10}.${nextTenths % 10}"
+  val shouldSkip = skipVersionBump.get()
+  onlyIf { !shouldSkip }
+  mustRunAfter(
+    tasks.matching {
+      it.name in setOf(
+        "packageDebug",
+        "packageRelease",
+        "packageDebugBundle",
+        "packageReleaseBundle",
+        "signDebugBundle",
+        "signReleaseBundle",
+      )
+    }
+  )
+  doLast {
+    val content = buildString {
+      appendLine("# Grafeno ST - Versionado automático de APK/AAB")
+      appendLine("# Cada compilación exitosa de APK/AAB incrementa versionCode (+1) y versionTenths (+1 => +0.1 en versionName).")
+      appendLine("versionCode=$nextCode")
+      appendLine("versionTenths=$nextTenths")
+    }
+    val parent = targetFile.parentFile
+    if (parent != null && !parent.exists()) {
+      parent.mkdirs()
+    }
+    val tempFile = targetFile.resolveSibling("${targetFile.name}.tmp")
+    tempFile.writeText(content, Charsets.UTF_8)
+    if (!tempFile.renameTo(targetFile)) {
+      targetFile.writeText(content, Charsets.UTF_8)
+      tempFile.delete()
+    }
+    logger.lifecycle("Grafeno ST version bumped: next build will be v$nextVersionName (versionCode=$nextCode)")
+  }
+}
+
 tasks.configureEach {
   if (name == "processReleaseGoogleServices") {
     dependsOn(verifyReleaseFirebaseConfig)
+  }
+  if (name in setOf("assembleDebug", "assembleRelease", "bundleDebug", "bundleRelease")) {
+    dependsOn(bumpAppVersion)
   }
 }
 

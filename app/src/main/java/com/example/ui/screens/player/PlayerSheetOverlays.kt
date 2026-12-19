@@ -54,6 +54,8 @@ import com.example.domain.model.ResolvedPlayback
 import com.example.domain.model.ServerHealthState
 import com.example.domain.model.VideoSource
 import com.example.ui.theme.KoriPalette
+import com.example.ui.theme.LocalAppDesign
+import com.example.ui.theme.StyledDivider
 
 enum class PlayerModalSheet {
     NONE,
@@ -61,11 +63,6 @@ enum class PlayerModalSheet {
     EPISODES,
     AUDIO_AND_SERVERS,
 }
-
-private val SheetOverlayScrim = Color(0xBD000000)
-private val SheetPanelBg = Color(0xF2121214)
-private val SheetPanelCard = Color(0xFF1E1E22)
-private val SheetAccentRed = Color(0xFFE50914)
 
 @Composable
 fun PlayerSheetModalHost(
@@ -92,11 +89,14 @@ fun PlayerSheetModalHost(
     onOpenExternalBrowser: (() -> Unit)? = null,
 ) {
     if (activeSheet == PlayerModalSheet.NONE) return
+    val design = LocalAppDesign.current
+    val c = design.colors
+    val itemShape = design.shapes.cardCompact
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SheetOverlayScrim)
+            .background(c.scrimOverlay)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -105,9 +105,9 @@ fun PlayerSheetModalHost(
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = SheetPanelBg,
-            border = BorderStroke(1.dp, Color(0x26FFFFFF)),
+            shape = design.shapes.dialog,
+            color = c.surfaceContainerHigh,
+            border = BorderStroke(design.elevation.borderWidth, c.borderStrong),
             modifier = Modifier
                 .padding(horizontal = 20.dp, vertical = 16.dp)
                 .widthIn(max = 520.dp)
@@ -135,18 +135,18 @@ fun PlayerSheetModalHost(
                             PlayerModalSheet.NONE -> ""
                         },
                         style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
+                        color = c.textPrimary,
                         fontWeight = FontWeight.Bold,
                     )
                     IconButton(onClick = onDismiss) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Cerrar",
-                            tint = Color.White,
+                            tint = c.textPrimary,
                         )
                     }
                 }
-                HorizontalDivider(color = Color(0x1FFFFFFF))
+                StyledDivider()
 
                 when (activeSheet) {
                     PlayerModalSheet.SPEED -> {
@@ -158,13 +158,17 @@ fun PlayerSheetModalHost(
                             items(speeds) { speed ->
                                 val selected = kotlin.math.abs(playbackSpeed - speed) < 0.01f
                                 Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selected) Color(0xFF2B2B31) else Color.Transparent,
-                                    border = if (selected) BorderStroke(1.dp, Color.White) else null,
+                                    shape = itemShape,
+                                    color = if (selected) c.activePillBg else Color.Transparent,
+                                    border = if (selected) {
+                                        BorderStroke(design.elevation.borderWidthSelected, c.activePillBorder)
+                                    } else {
+                                        null
+                                    },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(itemShape)
                                         .clickable {
                                             onSelectSpeed(speed)
                                             onDismiss()
@@ -180,14 +184,14 @@ fun PlayerSheetModalHost(
                                         Text(
                                             text = if (speed == 1.0f) "1.0x (Normal)" else "${speed}x",
                                             style = MaterialTheme.typography.bodyMedium,
-                                            color = Color.White,
+                                            color = if (selected) c.primaryAccent else c.textPrimary,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                         )
                                         if (selected) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Check,
                                                 contentDescription = "Seleccionado",
-                                                tint = SheetAccentRed,
+                                                tint = c.primaryAccent,
                                             )
                                         }
                                     }
@@ -211,13 +215,17 @@ fun PlayerSheetModalHost(
                             items(displayEpisodes, key = { it.number }) { ep ->
                                 val isCurrent = ep.number == currentEpisodeNumber
                                 Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (isCurrent) Color(0xFF2B2B31) else SheetPanelCard,
-                                    border = if (isCurrent) BorderStroke(1.dp, SheetAccentRed) else null,
+                                    shape = itemShape,
+                                    color = if (isCurrent) c.activePillBg else c.surface,
+                                    border = if (isCurrent) {
+                                        BorderStroke(design.elevation.borderWidthSelected, c.activePillBorder)
+                                    } else {
+                                        BorderStroke(design.elevation.borderWidth, c.border)
+                                    },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(itemShape)
                                         .clickable {
                                             onSelectEpisode(ep.number)
                                             onDismiss()
@@ -237,13 +245,13 @@ fun PlayerSheetModalHost(
                                             Icon(
                                                 imageVector = Icons.Rounded.PlayArrow,
                                                 contentDescription = null,
-                                                tint = if (isCurrent) SheetAccentRed else Color.White,
+                                                tint = if (isCurrent) c.primaryAccent else c.textPrimary,
                                                 modifier = Modifier.size(20.dp),
                                             )
                                             Text(
                                                 text = "Episodio ${ep.number}",
                                                 style = MaterialTheme.typography.bodyMedium,
-                                                color = Color.White,
+                                                color = c.textPrimary,
                                                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
                                             )
                                         }
@@ -251,7 +259,7 @@ fun PlayerSheetModalHost(
                                             Text(
                                                 text = "Reproduciendo",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = SheetAccentRed,
+                                                color = c.primaryAccent,
                                                 fontWeight = FontWeight.Bold,
                                             )
                                         }
@@ -270,7 +278,7 @@ fun PlayerSheetModalHost(
                                 Text(
                                     text = "Pista de audio",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = Color(0xFFB3B3B3),
+                                    color = c.textSecondary,
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -278,13 +286,16 @@ fun PlayerSheetModalHost(
                                         val count = sources?.embedsFor(audio)?.size ?: 0
                                         val selected = selectedAudio == audio
                                         Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = if (selected) Color.White else SheetPanelCard,
-                                            border = BorderStroke(1.dp, if (selected) Color.White else Color(0x33FFFFFF)),
+                                            shape = design.shapes.chip,
+                                            color = if (selected) c.primaryAccent else c.surface,
+                                            border = BorderStroke(
+                                                design.elevation.borderWidth,
+                                                if (selected) c.primaryAccent else c.border,
+                                            ),
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .heightIn(min = 48.dp)
-                                                .clip(RoundedCornerShape(8.dp))
+                                                .clip(design.shapes.chip)
                                                 .clickable(enabled = count > 0) { onSelectAudio(audio) },
                                         ) {
                                             Box(
@@ -295,9 +306,9 @@ fun PlayerSheetModalHost(
                                                     text = "${audio.label} ($count)",
                                                     style = MaterialTheme.typography.labelLarge,
                                                     color = when {
-                                                        count == 0 -> Color(0xFF666666)
-                                                        selected -> Color.Black
-                                                        else -> Color.White
+                                                        count == 0 -> c.textMuted
+                                                        selected -> c.onPrimaryAccent
+                                                        else -> c.textPrimary
                                                     },
                                                     fontWeight = FontWeight.Bold,
                                                 )
@@ -312,18 +323,18 @@ fun PlayerSheetModalHost(
                                     Text(
                                         text = "Modo de reproducción",
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = Color(0xFFB3B3B3),
+                                        color = c.textSecondary,
                                     )
                                     Spacer(Modifier.height(8.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         if (presentationMode == PlayerPresentationMode.IFRAME_WITH_HUD && capturedNativeAvailable) {
                                             Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = SheetAccentRed,
+                                                shape = design.shapes.button,
+                                                color = c.primaryAccent,
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .heightIn(min = 48.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clip(design.shapes.button)
                                                     .clickable {
                                                         onSwitchToNative()
                                                         onDismiss()
@@ -334,20 +345,20 @@ fun PlayerSheetModalHost(
                                                     Text(
                                                         text = "Cambiar a Nativo",
                                                         style = MaterialTheme.typography.labelMedium,
-                                                        color = Color.White,
+                                                        color = c.onPrimaryAccent,
                                                         fontWeight = FontWeight.Bold,
                                                     )
                                                 }
                                             }
                                         } else if (presentationMode == PlayerPresentationMode.NATIVE_WITH_HUD) {
                                             Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = SheetPanelCard,
-                                                border = BorderStroke(1.dp, Color.White),
+                                                shape = design.shapes.button,
+                                                color = c.surface,
+                                                border = BorderStroke(design.elevation.borderWidthSelected, c.primaryAccent),
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .heightIn(min = 48.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clip(design.shapes.button)
                                                     .clickable {
                                                         onReturnToIframe()
                                                         onDismiss()
@@ -358,7 +369,7 @@ fun PlayerSheetModalHost(
                                                     Text(
                                                         text = "Volver a Iframe",
                                                         style = MaterialTheme.typography.labelMedium,
-                                                        color = Color.White,
+                                                        color = c.textPrimary,
                                                         fontWeight = FontWeight.Bold,
                                                     )
                                                 }
@@ -367,13 +378,16 @@ fun PlayerSheetModalHost(
 
                                         if (presentationMode == PlayerPresentationMode.IFRAME_WITH_HUD) {
                                             Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = if (directTouchPassthrough) Color.White else SheetPanelCard,
-                                                border = BorderStroke(1.dp, Color(0x44FFFFFF)),
+                                                shape = design.shapes.button,
+                                                color = if (directTouchPassthrough) c.primaryAccent else c.surface,
+                                                border = BorderStroke(
+                                                    design.elevation.borderWidth,
+                                                    if (directTouchPassthrough) c.primaryAccent else c.borderStrong,
+                                                ),
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .heightIn(min = 48.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clip(design.shapes.button)
                                                     .clickable {
                                                         onToggleDirectTouch()
                                                         onDismiss()
@@ -388,14 +402,14 @@ fun PlayerSheetModalHost(
                                                     Icon(
                                                         imageVector = Icons.Rounded.TouchApp,
                                                         contentDescription = null,
-                                                        tint = if (directTouchPassthrough) Color.Black else Color.White,
+                                                        tint = if (directTouchPassthrough) c.onPrimaryAccent else c.textPrimary,
                                                         modifier = Modifier.size(16.dp),
                                                     )
                                                     Spacer(Modifier.width(6.dp))
                                                     Text(
                                                         text = if (directTouchPassthrough) "Volver a HUD" else "Toque directo",
                                                         style = MaterialTheme.typography.labelMedium,
-                                                        color = if (directTouchPassthrough) Color.Black else Color.White,
+                                                        color = if (directTouchPassthrough) c.onPrimaryAccent else c.textPrimary,
                                                         fontWeight = FontWeight.SemiBold,
                                                     )
                                                 }
@@ -415,7 +429,7 @@ fun PlayerSheetModalHost(
                                         Text(
                                             text = "Servidores",
                                             style = MaterialTheme.typography.labelLarge,
-                                            color = Color(0xFFB3B3B3),
+                                            color = c.textSecondary,
                                         )
                                         if (selectedSource != null && onOpenExternalBrowser != null) {
                                             IconButton(
@@ -425,7 +439,7 @@ fun PlayerSheetModalHost(
                                                 Icon(
                                                     imageVector = Icons.Rounded.OpenInBrowser,
                                                     contentDescription = "Abrir en navegador externo",
-                                                    tint = Color.White,
+                                                    tint = c.primaryAccent,
                                                     modifier = Modifier.size(20.dp),
                                                 )
                                             }
@@ -441,13 +455,17 @@ fun PlayerSheetModalHost(
                                         ServerHealthState.UNHEALTHY -> KoriPalette.ErrorRed
                                     }
                                     Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = if (isSelected) Color(0xFF2B2B31) else SheetPanelCard,
-                                        border = if (isSelected) BorderStroke(1.dp, Color.White) else null,
+                                        shape = itemShape,
+                                        color = if (isSelected) c.activePillBg else c.surface,
+                                        border = if (isSelected) {
+                                            BorderStroke(design.elevation.borderWidthSelected, c.activePillBorder)
+                                        } else {
+                                            BorderStroke(design.elevation.borderWidth, c.border)
+                                        },
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(min = 48.dp)
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .clip(itemShape)
                                             .clickable(enabled = entry.playback != null) {
                                                 onSelectServer(entry)
                                                 onDismiss()
@@ -474,7 +492,7 @@ fun PlayerSheetModalHost(
                                                 Text(
                                                     text = entry.source.server,
                                                     style = MaterialTheme.typography.bodyMedium,
-                                                    color = if (entry.playback != null) Color.White else Color(0xFF777777),
+                                                    color = if (entry.playback != null) c.textPrimary else c.textMuted,
                                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,

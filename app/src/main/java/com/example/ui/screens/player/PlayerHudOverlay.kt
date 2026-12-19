@@ -81,6 +81,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.LocalAppDesign
 import kotlinx.coroutines.delay
 
 @Composable
@@ -200,19 +201,20 @@ fun PlayerHudOverlay(
     val cutoutModifier = if (isFullscreen) Modifier.displayCutoutPadding() else Modifier
 
     Box(modifier = modifier.fillMaxSize()) {
+        val design = LocalAppDesign.current
         // Capa de gestos del reproductor
         when {
             directTouchPassthrough && onToggleDirectTouch != null -> {
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
+                    shape = design.shapes.chip,
                     color = Color(0xE6141414),
-                    border = BorderStroke(1.dp, Color(0x88FFFFFF)),
+                    border = BorderStroke(design.elevation.borderWidth, Color(0x88FFFFFF)),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .then(cutoutModifier)
                         .padding(10.dp)
                         .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(design.shapes.chip)
                         .clickable(onClick = onToggleDirectTouch)
                         .testTag("player_exit_direct_touch"),
                 ) {
@@ -255,12 +257,12 @@ fun PlayerHudOverlay(
                             .padding(bottom = if (isFullscreen) 24.dp else 14.dp, start = 16.dp, end = 16.dp),
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(24.dp),
+                            shape = design.shapes.pill,
                             color = Color(0xE6141414),
-                            border = BorderStroke(1.dp, Color(0x66FFFFFF)),
+                            border = BorderStroke(design.elevation.borderWidth, Color(0x66FFFFFF)),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(24.dp))
+                                .clip(design.shapes.pill)
                                 .clickable {
                                     showLockedPrompt = false
                                     onToggleLock()
@@ -376,8 +378,8 @@ fun PlayerHudOverlay(
                 ),
         ) {
             Surface(
-                shape = RoundedCornerShape(4.dp),
-                color = Color.White,
+                shape = design.shapes.button,
+                color = design.colors.primaryAccent,
             ) {
                 Row(
                     modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -387,7 +389,7 @@ fun PlayerHudOverlay(
                     Text(
                         text = "Siguiente episodio (${countdownSec}s)",
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color.Black,
+                        color = design.colors.onPrimaryAccent,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -398,7 +400,7 @@ fun PlayerHudOverlay(
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Cancelar siguiente episodio",
-                            tint = Color.Black,
+                            tint = design.colors.onPrimaryAccent,
                             modifier = Modifier.size(18.dp),
                         )
                     }
@@ -874,6 +876,9 @@ private fun PlayerSeekBar(
     onSeekFraction: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val design = LocalAppDesign.current
+    val accentStart = design.colors.primaryAccent
+    val accentEnd = design.colors.secondaryAccent
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(progress) }
     val displayFraction = if (isDragging) dragFraction else progress
@@ -936,7 +941,7 @@ private fun PlayerSeekBar(
             if (activeW > 0f) {
                 drawRoundRect(
                     brush = Brush.horizontalGradient(
-                        colors = listOf(Color(0xFF2CC8F8), Color(0xFFA855F7)),
+                        colors = listOf(accentStart, accentEnd),
                         startX = 0f,
                         endX = activeW.coerceAtLeast(1f),
                     ),
@@ -948,7 +953,7 @@ private fun PlayerSeekBar(
             val thumbRadius = if (isDragging) 9.dp.toPx() else 6.5.dp.toPx()
             val thumbX = activeW.coerceIn(thumbRadius, (size.width - thumbRadius).coerceAtLeast(thumbRadius))
             drawCircle(
-                color = if (enabled) Color(0xFFB366FF) else Color(0x66FFFFFF),
+                color = if (enabled) accentEnd else Color(0x66FFFFFF),
                 radius = thumbRadius,
                 center = Offset(thumbX, centerY),
             )

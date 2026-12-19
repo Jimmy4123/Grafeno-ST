@@ -69,7 +69,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
+import coil.request.ImageRequest
 import com.example.data.local.SavedAnimeEntity
 import com.example.domain.model.AnimeSummary
 import com.example.domain.model.WatchStatus
@@ -187,32 +193,46 @@ private fun HeroSpotlightCard(
                     )
                 },
         ) {
-            SubcomposeAsyncImage(
+            AsyncPosterImage(
                 model = anime.posterUrl,
                 contentDescription = anime.title,
+                fallbackTitle = anime.title,
+                fallbackCategory = anime.categoryName,
                 contentScale = ContentScale.Crop,
                 alignment = BiasAlignment(0f, -0.25f),
                 modifier = Modifier.fillMaxSize(),
-                loading = { PosterFallbackArtwork(anime.title, anime.categoryName) },
-                error = { PosterFallbackArtwork(anime.title, anime.categoryName) },
             )
         }
 
-        // Soft contrast scrim for top pills and bottom title/synopsis (fades to Transparent at bottom)
+        // Soft contrast scrim adapting to active luminance mode (fades to Transparent at bottom)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.0f to preset.bgTop.copy(alpha = 0.58f),
-                            0.22f to Color.Transparent,
-                            0.44f to Color.Transparent,
-                            0.68f to Color(0x7A05101A),
-                            0.86f to Color(0x4D05101A),
-                            1.0f to Color.Transparent,
-                        ),
-                    ),
+                    if (preset.isDark) {
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to preset.bgTop.copy(alpha = 0.58f),
+                                0.22f to Color.Transparent,
+                                0.44f to Color.Transparent,
+                                0.68f to Color(0x7A05101A),
+                                0.86f to Color(0x4D05101A),
+                                1.0f to Color.Transparent,
+                            ),
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to preset.bgTop.copy(alpha = 0.56f),
+                                0.22f to Color.Transparent,
+                                0.40f to Color.Transparent,
+                                0.58f to preset.bgMid.copy(alpha = 0.66f),
+                                0.76f to preset.bgMid.copy(alpha = 0.90f),
+                                0.94f to preset.bgMid.copy(alpha = 0.95f),
+                                1.0f to Color.Transparent,
+                            ),
+                        )
+                    },
                 ),
         )
 
@@ -234,8 +254,8 @@ private fun HeroSpotlightCard(
             ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = Color(0xC2091824),
-                    border = BorderStroke(1.dp, preset.glassBorder),
+                    color = KoriPalette.MediaOverlaySurface,
+                    border = BorderStroke(1.dp, KoriPalette.MediaOverlayBorder),
                 ) {
                     Text(
                         text = buildString {
@@ -254,8 +274,8 @@ private fun HeroSpotlightCard(
                 if (anime.score != null && anime.score > 0.0) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = Color(0xC2091824),
-                        border = BorderStroke(1.dp, preset.glassBorder),
+                        color = KoriPalette.MediaOverlaySurface,
+                        border = BorderStroke(1.dp, KoriPalette.MediaOverlayBorder),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
@@ -342,10 +362,10 @@ private fun HeroSpotlightCard(
                         .testTag("hero_info_${anime.slug}"),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = Color(0x66091824),
+                        containerColor = KoriPalette.MediaOverlaySurface,
                         contentColor = KoriPalette.TextPrimary,
                     ),
-                    border = BorderStroke(1.dp, preset.glassBorder),
+                    border = BorderStroke(1.dp, KoriPalette.MediaOverlayBorder),
                 ) {
                     Text(
                         text = "Ficha",
@@ -357,10 +377,10 @@ private fun HeroSpotlightCard(
                 Surface(
                     modifier = Modifier.size(48.dp),
                     shape = RoundedCornerShape(16.dp),
-                    color = if (isSaved) preset.activePillBg else Color(0x88091824),
+                    color = if (isSaved) preset.activePillBg else KoriPalette.MediaOverlaySurface,
                     border = BorderStroke(
                         1.dp,
-                        if (isSaved) preset.primaryAccent.copy(alpha = 0.7f) else preset.glassBorder,
+                        if (isSaved) preset.primaryAccent.copy(alpha = 0.7f) else KoriPalette.MediaOverlayBorder,
                     ),
                 ) {
                     IconButton(
@@ -433,7 +453,7 @@ fun ContinueWatchingCarouselSection(
             Text(
                 text = "${items.size} activos",
                 style = MaterialTheme.typography.labelMedium,
-                color = preset.primaryAccent,
+                color = KoriPalette.AccentText,
             )
         }
 
@@ -461,10 +481,11 @@ private fun ContinueWatching16x9Card(
     onOpenDetail: () -> Unit,
 ) {
     val preset = LocalArcticTheme.current
+    val design = com.example.ui.theme.LocalAppDesign.current
     Column(
         modifier = Modifier
             .width(246.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(design.shapes.cardCompact)
             .clickable(onClick = onClick)
             .testTag("continue_${item.slug}_${item.targetEpisodeNumber}"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -473,18 +494,18 @@ private fun ContinueWatching16x9Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f),
-            shape = RoundedCornerShape(18.dp),
+            shape = design.shapes.cardCompact,
             color = preset.glassSurface,
-            border = BorderStroke(1.dp, preset.glassBorder),
+            border = BorderStroke(design.elevation.borderWidth, preset.glassBorder),
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                SubcomposeAsyncImage(
+                AsyncPosterImage(
                     model = item.posterUrl,
                     contentDescription = item.animeTitle,
+                    fallbackTitle = item.animeTitle,
+                    fallbackCategory = "Ep. ${item.targetEpisodeNumber}",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
-                    loading = { PosterFallbackArtwork(item.animeTitle, "Ep. ${item.targetEpisodeNumber}") },
-                    error = { PosterFallbackArtwork(item.animeTitle, "Ep. ${item.targetEpisodeNumber}") },
                 )
 
                 Box(
@@ -492,11 +513,19 @@ private fun ContinueWatching16x9Card(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(
-                                    Color(0x3305101A),
-                                    Color.Transparent,
-                                    Color(0xCC05101A),
-                                ),
+                                colors = if (preset.isDark) {
+                                    listOf(
+                                        Color(0x3305101A),
+                                        Color.Transparent,
+                                        Color(0xCC05101A),
+                                    )
+                                } else {
+                                    listOf(
+                                        Color(0x1405101A),
+                                        Color.Transparent,
+                                        Color(0x3805101A),
+                                    )
+                                },
                             ),
                         ),
                 )
@@ -505,9 +534,12 @@ private fun ContinueWatching16x9Card(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(8.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0xC7091824),
-                    border = BorderStroke(1.dp, preset.glassBorder),
+                    shape = design.shapes.badge,
+                    color = KoriPalette.MediaOverlaySurface,
+                    border = BorderStroke(
+                        if (design.style == com.example.ui.theme.AppVisualStyle.NEOBRUTALISM) 1.5.dp else 1.dp,
+                        KoriPalette.MediaOverlayBorder,
+                    ),
                 ) {
                     Text(
                         text = if (item.isNextEpisode) {
@@ -516,26 +548,35 @@ private fun ContinueWatching16x9Card(
                             "Ep. ${item.targetEpisodeNumber}"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = preset.primaryAccent,
+                        color = KoriPalette.AccentText,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
 
-                Box(
+                Surface(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xBA091824)),
-                    contentAlignment = Alignment.Center,
+                        .size(42.dp),
+                    shape = if (design.style == com.example.ui.theme.AppVisualStyle.NEOBRUTALISM) {
+                        design.shapes.badge
+                    } else {
+                        CircleShape
+                    },
+                    color = KoriPalette.MediaOverlaySurface,
+                    border = BorderStroke(
+                        if (design.style == com.example.ui.theme.AppVisualStyle.NEOBRUTALISM) 2.dp else 1.dp,
+                        KoriPalette.MediaOverlayBorder,
+                    ),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Reanudar",
-                        tint = KoriPalette.TextPrimary,
-                        modifier = Modifier.size(24.dp),
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Reanudar",
+                            tint = KoriPalette.TextPrimary,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
                 }
 
                 if (item.progressFraction > 0f) {
@@ -544,7 +585,7 @@ private fun ContinueWatching16x9Card(
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .height(4.dp)
-                            .background(Color.White.copy(alpha = 0.22f)),
+                            .background(Color.White.copy(alpha = 0.35f)),
                     ) {
                         Box(
                             modifier = Modifier
@@ -655,13 +696,13 @@ fun GenreCarouselSection(
                 Text(
                     text = "Ver todo",
                     style = MaterialTheme.typography.labelMedium,
-                    color = preset.primaryAccent,
+                    color = KoriPalette.AccentText,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     contentDescription = "Ver todo ${lane.id.title}",
-                    tint = preset.primaryAccent,
+                    tint = KoriPalette.AccentText,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -734,6 +775,7 @@ fun GenreCarouselSection(
 @Composable
 private fun LaneSkeletonRow() {
     val preset = LocalArcticTheme.current
+    val design = com.example.ui.theme.LocalAppDesign.current
     val alphaState = rememberSkeletonAlpha()
     LazyRow(
         contentPadding = PaddingValues(horizontal = 16.dp),
@@ -745,7 +787,7 @@ private fun LaneSkeletonRow() {
                 modifier = Modifier
                     .width(132.dp)
                     .aspectRatio(0.68f)
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(design.shapes.cardCompact)
                     .graphicsLayer { alpha = alphaState.value }
                     .background(preset.glassSurface),
             )
@@ -772,24 +814,28 @@ fun MinimalPosterCard(
     modifier: Modifier = Modifier.width(132.dp),
 ) {
     val preset = LocalArcticTheme.current
+    val design = com.example.ui.theme.LocalAppDesign.current
     Surface(
         modifier = modifier
             .aspectRatio(0.68f)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(design.shapes.cardCompact)
             .clickable(onClick = onClick)
             .testTag("anime_card_${anime.slug}"),
-        shape = RoundedCornerShape(16.dp),
+        shape = design.shapes.cardCompact,
         color = preset.glassSurface,
-        border = BorderStroke(1.dp, preset.glassBorder.copy(alpha = 0.55f)),
+        border = BorderStroke(
+            if (design.style == com.example.ui.theme.AppVisualStyle.NEOBRUTALISM) design.elevation.borderWidth else 1.dp,
+            if (design.style == com.example.ui.theme.AppVisualStyle.NEOBRUTALISM) design.colors.border else preset.glassBorder.copy(alpha = 0.55f),
+        ),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            SubcomposeAsyncImage(
+            AsyncPosterImage(
                 model = anime.posterUrl,
                 contentDescription = anime.title,
+                fallbackTitle = anime.title,
+                fallbackCategory = anime.categoryName,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
-                loading = { PosterFallbackArtwork(anime.title, anime.categoryName) },
-                error = { PosterFallbackArtwork(anime.title, anime.categoryName) },
             )
 
             Box(
@@ -798,8 +844,9 @@ fun MinimalPosterCard(
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0.0f to Color.Black.copy(alpha = 0.15f),
-                                0.55f to Color.Transparent,
+                                0.0f to Color.Black.copy(alpha = if (preset.isDark) 0.15f else 0.06f),
+                                0.50f to Color.Transparent,
+                                0.76f to Color(0x8805101A),
                                 1.0f to Color(0xEB05101A),
                             ),
                         ),
@@ -817,7 +864,8 @@ fun MinimalPosterCard(
                     if (watchStatus != null) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = Color(0xC7091824),
+                            color = KoriPalette.MediaOverlaySurface,
+                            border = BorderStroke(0.8.dp, KoriPalette.MediaOverlayBorder),
                         ) {
                             Text(
                                 text = watchStatus.label,
@@ -833,7 +881,8 @@ fun MinimalPosterCard(
                     if (anime.score != null && anime.score > 0.0) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = Color(0xC7091824),
+                            color = KoriPalette.MediaOverlaySurface,
+                            border = BorderStroke(0.8.dp, KoriPalette.MediaOverlayBorder),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
@@ -860,13 +909,75 @@ fun MinimalPosterCard(
             Text(
                 text = anime.title,
                 style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
-                color = KoriPalette.TextPrimary,
+                color = Color.White,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .padding(9.dp),
+            )
+        }
+    }
+}
+
+@Composable
+fun AsyncPosterImage(
+    model: String?,
+    contentDescription: String?,
+    fallbackTitle: String,
+    fallbackCategory: String,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    alignment: Alignment = Alignment.Center,
+    secondaryModel: String? = null,
+) {
+    val context = LocalContext.current
+    var useSecondary by remember(model, secondaryModel) { mutableStateOf(false) }
+    var showFallback by remember(model, secondaryModel) { mutableStateOf(true) }
+    val activeUrl = when {
+        !useSecondary && !model.isNullOrBlank() -> model
+        !secondaryModel.isNullOrBlank() -> secondaryModel
+        else -> null
+    }
+    val request = remember(activeUrl, context) {
+        activeUrl?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .crossfade(160)
+                .build()
+        }
+    }
+
+    Box(modifier = modifier) {
+        if (showFallback || request == null) {
+            PosterFallbackArtwork(
+                title = fallbackTitle,
+                category = fallbackCategory,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (request != null) {
+            AsyncImage(
+                model = request,
+                contentDescription = contentDescription,
+                contentScale = contentScale,
+                alignment = alignment,
+                modifier = Modifier.fillMaxSize(),
+                onState = { state ->
+                    when (state) {
+                        is AsyncImagePainter.State.Success -> showFallback = false
+                        is AsyncImagePainter.State.Error -> {
+                            if (!useSecondary && !secondaryModel.isNullOrBlank() && secondaryModel != model) {
+                                useSecondary = true
+                                showFallback = true
+                            } else {
+                                showFallback = true
+                            }
+                        }
+                        else -> Unit
+                    }
+                },
             )
         }
     }

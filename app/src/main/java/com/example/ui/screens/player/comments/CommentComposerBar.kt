@@ -64,6 +64,7 @@ import com.example.domain.model.PublicUserProfile
 import com.example.ui.components.ModularFramedAvatar
 import com.example.ui.theme.FrostedBackdropOverlay
 import com.example.ui.theme.KoriPalette
+import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.LocalArcticTheme
 
 @Composable
@@ -108,13 +109,22 @@ fun CommentComposerBar(
         }
     }
 
-    val pillShape = RoundedCornerShape(28.dp)
-    val contextShape = RoundedCornerShape(16.dp)
+    val design = LocalAppDesign.current
+    val pillShape = design.shapes.input
+    val contextShape = design.shapes.cardCompact
     val pillTint = KoriPalette.FloatingGlassTint.copy(
-        alpha = if (supportsRealtimeBlur && backdropLayer != null) 0.56f else 0.78f,
+        alpha = if (supportsRealtimeBlur && backdropLayer != null) {
+            if (design.isDark) 0.58f else 0.78f
+        } else {
+            if (design.isDark) 0.80f else 0.92f
+        },
     )
     val contextTint = KoriPalette.FloatingGlassTint.copy(
-        alpha = if (supportsRealtimeBlur && backdropLayer != null) 0.62f else 0.82f,
+        alpha = if (supportsRealtimeBlur && backdropLayer != null) {
+            if (design.isDark) 0.64f else 0.82f
+        } else {
+            if (design.isDark) 0.84f else 0.94f
+        },
     )
     val pillSheen = remember {
         Brush.verticalGradient(

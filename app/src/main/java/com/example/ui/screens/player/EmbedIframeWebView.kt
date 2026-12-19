@@ -41,11 +41,33 @@ import com.example.core.network.UrlSecurity
 import com.example.domain.model.WebVideoBridgeState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.ByteArrayInputStream
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+
+private fun isSameOriginUrl(candidate: String, reference: String): Boolean {
+    val a = candidate.toHttpUrlOrNull() ?: return false
+    val b = reference.toHttpUrlOrNull() ?: return false
+    return a.scheme == b.scheme && a.host.equals(b.host, ignoreCase = true) && a.port == b.port
+}
+
+private fun isSameOriginOrExactUrl(candidate: String, allowedBase: String, exactUrl: String): Boolean {
+    return isSameOriginUrl(candidate, allowedBase) || candidate == exactUrl
+}
+
+private fun safeOriginPatternFor(url: String): String? {
+    val parsed = url.toHttpUrlOrNull() ?: return null
+    val defaultPort = (parsed.scheme == "https" && parsed.port == 443) || (parsed.scheme == "http" && parsed.port == 80)
+    return if (defaultPort) {
+        "${parsed.scheme}://${parsed.host}"
+    } else {
+        "${parsed.scheme}://${parsed.host}:${parsed.port}"
+    }
+}
 
 @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
 @Composable
@@ -128,23 +150,33 @@ fun EmbedIframeWebView(
     var primaryProxyVersion by remember { mutableIntStateOf(0) }
 
     var bridgeState by remember { mutableStateOf(WebVideoBridgeState()) }
+    val currentBridgeState by rememberUpdatedState(bridgeState)
     var showControls by remember { mutableStateOf(true) }
     var interactionNonce by remember { mutableIntStateOf(0) }
+    val isDisposedRef = remember { AtomicBoolean(false) }
+    val lastReportedPosRef = remember { java.util.concurrent.atomic.AtomicLong(-1L) }
 
-    remember(embedUrl, refererBase) {
+    val replyProxies = remember { CopyOnWriteArrayList<JavaScriptReplyProxy>() }
+    val retiredProxies = remember { Collections.synchronizedSet(Collections.newSetFromMap(IdentityHashMap<JavaScriptReplyProxy, Boolean>())) }
+    val primaryVideoProxyRef = remember { AtomicReference<JavaScriptReplyProxy?>(null) }
+    val scriptHandlerRef = remember { AtomicReference<ScriptHandler?>(null) }
+
+    LaunchedEffect(embedUrl, refererBase) {
         didTriggerError = false
         hasLoaded = false
         didAutoTap = false
         didInitialSeek = false
         bridgeState = WebVideoBridgeState()
         primaryProxyVersion = 0
-        true
+        lastReportedPosRef.set(-1L)
     }
 
-    val replyProxies = remember { CopyOnWriteArrayList<JavaScriptReplyProxy>() }
-    val retiredProxies = remember { Collections.synchronizedSet(Collections.newSetFromMap(IdentityHashMap<JavaScriptReplyProxy, Boolean>())) }
-    val primaryVideoProxyRef = remember { AtomicReference<JavaScriptReplyProxy?>(null) }
-    val scriptHandlerRef = remember { AtomicReference<ScriptHandler?>(null) }
+    val allowedOriginRules = remember(refererBase, embedUrl) {
+        buildSet {
+            safeOriginPatternFor(refererBase)?.let(::add)
+            safeOriginPatternFor(embedUrl)?.let(::add)
+        }.ifEmpty { setOf("*") }
+    }
 
     val webView = remember(renderRecoveryCount) {
         WebView(context).apply {
@@ -161,7 +193,6 @@ fun EmbedIframeWebView(
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                databaseEnabled = true
                 allowFileAccess = false
                 allowContentAccess = false
                 mediaPlaybackRequiresUserGesture = false
@@ -178,7 +209,7 @@ fun EmbedIframeWebView(
                     WebViewCompat.addWebMessageListener(
                         targetWebView,
                         WebEmbedBridge.CHANNEL_OBJECT_NAME,
-                        setOf("*"),
+                        allowedOriginRules,
                     ) { _, message, sourceOrigin, _, replyProxy ->
                         if (retiredProxies.contains(replyProxy)) {
                             return@addWebMessageListener
@@ -191,9 +222,9 @@ fun EmbedIframeWebView(
                         val basePrefix = currentRefererBase.trimEnd('/')
                         val isOuterShell = when (parsed) {
                             is WebEmbedBridge.ParsedBridgeMessage.Hello ->
-                                parsed.isTopFrame && parsed.frameHref.startsWith(basePrefix)
+                                parsed.isTopFrame && isSameOriginUrl(parsed.frameHref, basePrefix)
                             is WebEmbedBridge.ParsedBridgeMessage.State ->
-                                parsed.isTopFrame && !parsed.state.hasVideo && parsed.frameHref.startsWith(basePrefix)
+                                parsed.isTopFrame && !parsed.state.hasVideo && isSameOriginUrl(parsed.frameHref, basePrefix)
                         }
                         if (isOuterShell) {
                             return@addWebMessageListener
@@ -218,7 +249,12 @@ fun EmbedIframeWebView(
                                         if (changed) primaryProxyVersion++
                                         bridgeState = parsed.state
                                         if (parsed.state.currentTimeSec > 0f || didInitialSeek || currentInitialPositionMs <= 3_000L) {
-                                            currentOnPositionChanged((parsed.state.currentTimeSec * 1000f).toLong().coerceAtLeast(0L))
+                                            val posMs = (parsed.state.currentTimeSec * 1000f).toLong().coerceAtLeast(0L)
+                                            val prev = lastReportedPosRef.get()
+                                            if (prev < 0L || kotlin.math.abs(posMs - prev) >= 500L) {
+                                                lastReportedPosRef.set(posMs)
+                                                currentOnPositionChanged(posMs)
+                                            }
                                         }
                                     }
                                 } else if (currentPrimary == null || currentPrimary === replyProxy) {
@@ -236,7 +272,7 @@ fun EmbedIframeWebView(
                     val handler = WebViewCompat.addDocumentStartJavaScript(
                         targetWebView,
                         WebEmbedBridge.buildDocumentStartScript(),
-                        setOf("*"),
+                        allowedOriginRules,
                     )
                     scriptHandlerRef.set(handler)
                 }
@@ -276,7 +312,7 @@ fun EmbedIframeWebView(
                     // Bloquea secuestros del frame raíz hacia dominios publicitarios externos
                     if (request.isForMainFrame) {
                         val allowedBase = currentRefererBase.trimEnd('/')
-                        if (!target.startsWith(allowedBase) && target != currentEmbedUrl) {
+                        if (!isSameOriginOrExactUrl(target, allowedBase, currentEmbedUrl)) {
                             return true
                         }
                     }
@@ -320,7 +356,9 @@ fun EmbedIframeWebView(
                 ) {
                     val code = errorResponse?.statusCode ?: return
                     val reqUrl = request?.url?.toString().orEmpty()
-                    if (!didTriggerError && reqUrl == currentEmbedUrl && code >= 400) {
+                    val matchesTarget = request?.isForMainFrame == true ||
+                        isSameOriginOrExactUrl(reqUrl, currentEmbedUrl, currentEmbedUrl)
+                    if (!didTriggerError && matchesTarget && code >= 400) {
                         didTriggerError = true
                         currentOnEmbedFailed("Iframe HTTP $code", code)
                     }
@@ -334,7 +372,9 @@ fun EmbedIframeWebView(
                     val reqUrl = request?.url?.toString().orEmpty()
                     val desc = error?.description?.toString().orEmpty()
                     if (desc.contains("ERR_ABORTED", ignoreCase = true)) return
-                    if (!didTriggerError && reqUrl == currentEmbedUrl) {
+                    val matchesTarget = request?.isForMainFrame == true ||
+                        isSameOriginOrExactUrl(reqUrl, currentEmbedUrl, currentEmbedUrl)
+                    if (!didTriggerError && matchesTarget) {
                         didTriggerError = true
                         currentOnEmbedFailed("Error de red en servidor (${desc.ifBlank { error?.errorCode }})", 408)
                     }
@@ -347,7 +387,7 @@ fun EmbedIframeWebView(
                 ) {
                     handler?.cancel()
                     val reqUrl = error?.url.orEmpty()
-                    if (!didTriggerError && (reqUrl == currentEmbedUrl || reqUrl.isBlank())) {
+                    if (!didTriggerError && (reqUrl.isBlank() || isSameOriginOrExactUrl(reqUrl, currentEmbedUrl, currentEmbedUrl))) {
                         didTriggerError = true
                         currentOnEmbedFailed("Certificado SSL inválido", 495)
                     }
@@ -495,10 +535,11 @@ fun EmbedIframeWebView(
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     if (!currentIsInPipMode) {
-                        if (bridgeState.durationSec > 0f && bridgeState.currentTimeSec > 0f) {
+                        val latestState = currentBridgeState
+                        if (latestState.durationSec > 0f && latestState.currentTimeSec > 0f) {
                             currentOnPersistProgress(
-                                (bridgeState.currentTimeSec * 1000f).toLong(),
-                                (bridgeState.durationSec * 1000f).toLong(),
+                                (latestState.currentTimeSec * 1000f).toLong(),
+                                (latestState.durationSec * 1000f).toLong(),
                             )
                         }
                         currentOnFlushTelemetry()
@@ -528,9 +569,6 @@ fun EmbedIframeWebView(
         didInitialSeek = false
         bridgeState = WebVideoBridgeState()
         retiredProxies.addAll(replyProxies)
-        if (retiredProxies.size > 40) {
-            retiredProxies.clear()
-        }
         replyProxies.clear()
         primaryVideoProxyRef.set(null)
 
@@ -575,11 +613,14 @@ fun EmbedIframeWebView(
     }
 
     DisposableEffect(webView) {
+        isDisposedRef.set(false)
         onDispose {
-            if (bridgeState.durationSec > 0f && bridgeState.currentTimeSec > 0f) {
+            isDisposedRef.set(true)
+            val latestState = currentBridgeState
+            if (latestState.durationSec > 0f && latestState.currentTimeSec > 0f) {
                 currentOnPersistProgress(
-                    (bridgeState.currentTimeSec * 1000f).toLong(),
-                    (bridgeState.durationSec * 1000f).toLong(),
+                    (latestState.currentTimeSec * 1000f).toLong(),
+                    (latestState.durationSec * 1000f).toLong(),
                 )
             }
             currentOnFlushTelemetry()
@@ -595,9 +636,17 @@ fun EmbedIframeWebView(
             retiredProxies.clear()
             replyProxies.clear()
             primaryVideoProxyRef.set(null)
-            webView.stopLoading()
-            webView.removeAllViews()
-            webView.destroy()
+            runCatching {
+                webView.onPause()
+                webView.stopLoading()
+                webView.webChromeClient = null
+                webView.webViewClient = WebViewClient()
+                webView.loadUrl("about:blank")
+                webView.clearHistory()
+                (webView.parent as? ViewGroup)?.removeView(webView)
+                webView.removeAllViews()
+                webView.destroy()
+            }
         }
     }
 
@@ -664,7 +713,7 @@ fun EmbedIframeWebView(
                 if (wantsPlay) {
                     coroutineScope.launch {
                         delay(450L)
-                        if (!bridgeState.isPlaying) {
+                        if (!isDisposedRef.get() && webView.isAttachedToWindow && !currentBridgeState.isPlaying) {
                             WebEmbedBridge.dispatchHumanTap(webView)
                         }
                     }

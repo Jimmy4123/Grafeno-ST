@@ -80,13 +80,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.SubcomposeAsyncImage
 import com.example.core.network.UrlSecurity
 import com.example.data.local.WatchHistoryEntity
 import com.example.domain.model.AnimeDetail
 import com.example.domain.model.EpisodeItem
 import com.example.domain.model.TelemetryCategory
 import com.example.domain.model.WatchStatus
+import com.example.ui.screens.home.AsyncPosterImage
 import com.example.ui.screens.home.PosterFallbackArtwork
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -536,8 +536,8 @@ private fun DetailTopOverlayBar(
                     } else {
                         Surface(
                             shape = RoundedCornerShape(20.dp),
-                            color = Color(0xB3091824),
-                            border = BorderStroke(1.dp, preset.glassBorder),
+                            color = KoriPalette.MediaOverlaySurface,
+                            border = BorderStroke(1.dp, KoriPalette.MediaOverlayBorder),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -572,11 +572,11 @@ private fun DetailTopOverlayBar(
                     color = when {
                         activeStatus != null -> preset.activePillBg
                         isScrolled -> preset.glassSurfaceElevated.copy(alpha = 0.92f)
-                        else -> Color(0xB3091824)
+                        else -> KoriPalette.MediaOverlaySurface
                     },
                     border = BorderStroke(
                         1.dp,
-                        if (activeStatus != null) preset.primaryAccent else preset.glassBorder,
+                        if (activeStatus != null) preset.primaryAccent else KoriPalette.MediaOverlayBorder,
                     ),
                 ) {
                     IconButton(
@@ -675,28 +675,40 @@ private fun HeroBannerHeader(
                     )
                 },
         ) {
-            SubcomposeAsyncImage(
+            AsyncPosterImage(
                 model = detail.posterUrl,
                 contentDescription = detail.title,
+                fallbackTitle = detail.title,
+                fallbackCategory = detail.categoryName,
                 contentScale = ContentScale.Crop,
                 alignment = BiasAlignment(0f, -0.2f),
                 modifier = Modifier.fillMaxSize(),
-                error = { PosterFallbackArtwork(detail.title, detail.categoryName) },
             )
         }
 
-        // Soft Atmospheric Scrim (fades to Transparent at bottom so backdrop blends natively)
+        // Soft Atmospheric Scrim adapting to luminance mode (fades to Transparent at bottom)
         Box(
             modifier = Modifier
                 .matchParentSize()
                 .background(
-                    Brush.verticalGradient(
-                        0.0f to Color(0x8806121C),
-                        0.28f to Color(0x22081622),
-                        0.60f to Color(0x52081622),
-                        0.84f to Color(0x8806121C),
-                        1.0f to Color.Transparent,
-                    ),
+                    if (preset.isDark) {
+                        Brush.verticalGradient(
+                            0.0f to Color(0x8806121C),
+                            0.28f to Color(0x22081622),
+                            0.60f to Color(0x52081622),
+                            0.84f to Color(0x8806121C),
+                            1.0f to Color.Transparent,
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            0.0f to preset.bgTop.copy(alpha = 0.48f),
+                            0.24f to Color.Transparent,
+                            0.50f to Color.Transparent,
+                            0.68f to preset.bgMid.copy(alpha = 0.68f),
+                            0.84f to preset.bgMid.copy(alpha = 0.92f),
+                            1.0f to Color.Transparent,
+                        )
+                    },
                 ),
         )
 
@@ -741,9 +753,9 @@ private fun FloatingBackButton(
         color = if (elevatedSurface) {
             preset.glassSurfaceElevated.copy(alpha = 0.92f)
         } else {
-            Color(0xB3091824)
+            KoriPalette.MediaOverlaySurface
         },
-        border = BorderStroke(1.dp, preset.glassBorder),
+        border = BorderStroke(1.dp, KoriPalette.MediaOverlayBorder),
     ) {
         IconButton(
             onClick = onBack,
@@ -760,11 +772,10 @@ private fun FloatingBackButton(
 
 @Composable
 private fun HeroMetadataChip(text: String) {
-    val preset = LocalArcticTheme.current
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = preset.glassSurface.copy(alpha = 0.85f),
-        border = BorderStroke(1.dp, preset.glassBorder),
+        color = KoriPalette.MediaOverlaySurface,
+        border = BorderStroke(1.dp, KoriPalette.MediaOverlayBorder),
     ) {
         Text(
             text = text,
@@ -856,44 +867,36 @@ private fun EpisodeThumbnailRow(
                 .background(preset.glassSurface),
         ) {
             val primaryThumb = episode.thumbnailUrl ?: posterUrl
-            SubcomposeAsyncImage(
+            AsyncPosterImage(
                 model = primaryThumb,
+                secondaryModel = posterUrl,
                 contentDescription = "$animeTitle episodio ${episode.number}",
+                fallbackTitle = animeTitle,
+                fallbackCategory = categoryName,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
-                error = {
-                    if (primaryThumb != posterUrl) {
-                        SubcomposeAsyncImage(
-                            model = posterUrl,
-                            contentDescription = "$animeTitle episodio ${episode.number}",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                            error = { PosterFallbackArtwork(animeTitle, categoryName) },
-                        )
-                    } else {
-                        PosterFallbackArtwork(animeTitle, categoryName)
-                    }
-                },
             )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0x55040B12)),
+                    .background(KoriPalette.MediaPlayScrim),
             )
-            Box(
+            Surface(
                 modifier = Modifier
                     .size(34.dp)
-                    .align(Alignment.Center)
-                    .clip(CircleShape)
-                    .background(Color(0x9906121C)),
-                contentAlignment = Alignment.Center,
+                    .align(Alignment.Center),
+                shape = CircleShape,
+                color = KoriPalette.MediaOverlaySurface,
+                border = BorderStroke(1.dp, KoriPalette.MediaOverlayBorder),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = null,
-                    tint = KoriPalette.TextPrimary,
-                    modifier = Modifier.size(20.dp),
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = KoriPalette.TextPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
             if (progress > 0f) {
                 Box(

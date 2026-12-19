@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -118,6 +119,7 @@ fun HomeScreen(
     val continueWatching by viewModel.continueWatching.collectAsStateWithLifecycle()
     val savedBySlug by viewModel.savedStatusBySlug.collectAsStateWithLifecycle()
     val preset = LocalArcticTheme.current
+    val design = com.example.ui.theme.LocalAppDesign.current
     val density = LocalDensity.current
     var showDirectLinkDialog by remember { mutableStateOf(false) }
     var headerHeightPx by remember { mutableIntStateOf(0) }
@@ -170,7 +172,7 @@ fun HomeScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(22.dp),
                     ) {
-                        item(key = "hero_spotlight") {
+                        item(key = "hero_spotlight", contentType = "hero") {
                             when {
                                 state.isHeroLoading && state.heroItems.isEmpty() -> {
                                     HeroSpotlightSkeleton(topSafePadding = heroTopSafePadding)
@@ -217,7 +219,7 @@ fun HomeScreen(
                         }
 
                         if (activeGlobalEvents.isNotEmpty()) {
-                            item(key = "home_global_events") {
+                            item(key = "home_global_events", contentType = "events") {
                                 GlobalEventsBannerStrip(
                                     events = activeGlobalEvents,
                                     maxItems = 2,
@@ -229,7 +231,7 @@ fun HomeScreen(
                         }
 
                         if (continueWatching.isNotEmpty()) {
-                            item(key = "continue_watching_lane") {
+                            item(key = "continue_watching_lane", contentType = "continue_watching") {
                                 ContinueWatchingCarouselSection(
                                     items = continueWatching,
                                     onResume = { cw ->
@@ -246,7 +248,7 @@ fun HomeScreen(
                             }
                         }
 
-                        items(state.lanes, key = { "lane_${it.id.name}" }) { lane ->
+                        items(state.lanes, key = { "lane_${it.id.name}" }, contentType = { "genre_lane" }) { lane ->
                             LaunchedEffect(lane.id) {
                                 viewModel.ensureLaneLoaded(lane.id)
                             }
@@ -306,8 +308,12 @@ fun HomeScreen(
             ) {
                 GlassCard(
                     modifier = Modifier.weight(1f),
-                    shape = CircleShape,
-                    containerColor = preset.glassSurfaceElevated.copy(alpha = 0.80f),
+                    shape = design.shapes.pill,
+                    containerColor = if (design.style == com.example.ui.theme.AppVisualStyle.NEOBRUTALISM) {
+                        design.colors.floatingGlassTint
+                    } else {
+                        preset.glassSurfaceElevated.copy(alpha = 0.80f)
+                    },
                     contentPadding = PaddingValues(4.dp),
                 ) {
                     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -324,8 +330,19 @@ fun HomeScreen(
                                 Box(
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
-                                        .clip(CircleShape)
+                                        .clip(design.shapes.chip)
                                         .background(if (selected) preset.primaryAccent else Color.Transparent)
+                                        .then(
+                                            if (selected && design.style == com.example.ui.theme.AppVisualStyle.NEOBRUTALISM) {
+                                                Modifier.border(
+                                                    width = 1.5.dp,
+                                                    color = design.colors.border,
+                                                    shape = design.shapes.chip,
+                                                )
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
                                         .clickable { viewModel.selectCategory(category) }
                                         .testTag("filter_${category.name.lowercase()}")
                                         .padding(horizontal = itemHorizontalPadding, vertical = 10.dp),
@@ -571,10 +588,11 @@ fun CatalogFallbackHeroCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            val design = com.example.ui.theme.LocalAppDesign.current
             Box(
                 modifier = Modifier
                     .size(56.dp)
-                    .clip(CircleShape)
+                    .clip(design.shapes.badge)
                     .background(
                         if (isError) KoriPalette.BadgeAmber.copy(alpha = 0.16f)
                         else preset.primaryAccent.copy(alpha = 0.16f),
@@ -584,7 +602,7 @@ fun CatalogFallbackHeroCard(
                 Icon(
                     imageVector = if (isError) Icons.Rounded.WarningAmber else Icons.Rounded.Movie,
                     contentDescription = null,
-                    tint = if (isError) KoriPalette.BadgeAmber else preset.primaryAccent,
+                    tint = if (isError) KoriPalette.BadgeAmber else KoriPalette.AccentText,
                     modifier = Modifier.size(28.dp),
                 )
             }
@@ -610,7 +628,7 @@ fun CatalogFallbackHeroCard(
                         .weight(1f)
                         .heightIn(min = 48.dp)
                         .testTag("fallback_retry_button"),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = design.shapes.button,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = preset.primaryAccent,
                         contentColor = preset.onPrimaryAccent,

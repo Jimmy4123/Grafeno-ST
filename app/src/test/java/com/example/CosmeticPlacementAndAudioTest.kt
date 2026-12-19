@@ -7,6 +7,7 @@ import com.example.data.remote.firebase.cosmeticPlacementFromMap
 import com.example.data.remote.firebase.toFirestoreMap
 import com.example.domain.model.BannerAudioConfig
 import com.example.domain.model.BannerAudioSourceType
+import com.example.domain.model.CosmeticPlacementBounds
 import com.example.domain.model.CosmeticPlacementConfig
 import com.example.domain.model.MediaSourceType
 import com.example.domain.model.PublicUserProfile
@@ -37,18 +38,18 @@ class CosmeticPlacementAndAudioTest {
             commentBannerZoom = 0.5f,
         )
         val clamped = raw.clamped()
-        assertEquals(1.45f, clamped.profileScale, 0.001f)
-        assertEquals(-0.35f, clamped.profileOffsetX, 0.001f)
-        assertEquals(0.35f, clamped.profileOffsetY, 0.001f)
+        assertEquals(CosmeticPlacementBounds.MAX_FRAME_SCALE, clamped.profileScale, 0.001f)
+        assertEquals(-CosmeticPlacementBounds.MAX_FRAME_OFFSET, clamped.profileOffsetX, 0.001f)
+        assertEquals(CosmeticPlacementBounds.MAX_FRAME_OFFSET, clamped.profileOffsetY, 0.001f)
         assertEquals(-1.0f, clamped.bannerAlignX, 0.001f)
         assertEquals(1.0f, clamped.bannerAlignY, 0.001f)
-        assertEquals(1.85f, clamped.bannerZoom, 0.001f)
-        assertEquals(0.75f, clamped.commentScale, 0.001f)
-        assertEquals(0.35f, clamped.commentOffsetX, 0.001f)
-        assertEquals(-0.35f, clamped.commentOffsetY, 0.001f)
+        assertEquals(CosmeticPlacementBounds.MAX_BANNER_ZOOM, clamped.bannerZoom, 0.001f)
+        assertEquals(CosmeticPlacementBounds.MIN_FRAME_SCALE, clamped.commentScale, 0.001f)
+        assertEquals(CosmeticPlacementBounds.MAX_FRAME_OFFSET, clamped.commentOffsetX, 0.001f)
+        assertEquals(-CosmeticPlacementBounds.MAX_FRAME_OFFSET, clamped.commentOffsetY, 0.001f)
         assertEquals(1.0f, clamped.commentBannerAlignX, 0.001f)
         assertEquals(-1.0f, clamped.commentBannerAlignY, 0.001f)
-        assertEquals(1.0f, clamped.commentBannerZoom, 0.001f)
+        assertEquals(CosmeticPlacementBounds.MIN_BANNER_ZOOM, clamped.commentBannerZoom, 0.001f)
     }
 
     @Test

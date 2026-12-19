@@ -81,6 +81,13 @@ class AppContainer(application: Application) {
         activeScopeProvider = { Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: "guest" },
     )
 
+    fun clearMemoryCaches(aggressive: Boolean) {
+        prewarmEngine.clearMemoryCaches()
+        if (aggressive) {
+            com.example.ui.components.clearCosmeticCaches()
+        }
+    }
+
     init {
         appScope.launch {
             adminControlRepository.observeEconomyConfig().collect { state ->
@@ -96,12 +103,53 @@ class KoriAnimeApp : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
         private set
 
+    private var imageLoaderRef: ImageLoader? = null
+
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!::container.isInitialized) return
+        val loader = imageLoaderRef
+        when {
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
+                loader?.memoryCache?.clear()
+                container.clearMemoryCaches(aggressive = true)
+            }
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
+                loader?.memoryCache?.trimMemory(level)
+                container.clearMemoryCaches(aggressive = true)
+            }
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                loader?.memoryCache?.trimMemory(level)
+                container.clearMemoryCaches(aggressive = false)
+            }
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+                loader?.memoryCache?.clear()
+                container.clearMemoryCaches(aggressive = true)
+            }
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                loader?.memoryCache?.trimMemory(level)
+                container.clearMemoryCaches(aggressive = true)
+            }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        if (!::container.isInitialized) return
+        imageLoaderRef?.memoryCache?.clear()
+        container.clearMemoryCaches(aggressive = true)
+    }
+
     override fun newImageLoader(): ImageLoader {
+        val am = getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val isLowRam = am?.isLowRamDevice == true
+        val memCachePercent = if (isLowRam) 0.08 else 0.14
+        val diskCacheBytes = if (isLowRam) 16L * 1024L * 1024L else 32L * 1024L * 1024L
         return ImageLoader.Builder(this)
             .okHttpClient {
                 container.httpClient.okHttpClient.newBuilder()
@@ -120,13 +168,13 @@ class KoriAnimeApp : Application(), ImageLoaderFactory {
             .transformationDispatcher(AppDispatchers.compute)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.12)
+                    .maxSizePercent(memCachePercent)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("coil_poster_cache"))
-                    .maxSizeBytes(24L * 1024L * 1024L)
+                    .maxSizeBytes(diskCacheBytes)
                     .build()
             }
             .components {
@@ -136,7 +184,8 @@ class KoriAnimeApp : Application(), ImageLoaderFactory {
                     add(coil.decode.GifDecoder.Factory())
                 }
             }
-            .crossfade(true)
+            .crossfade(180)
             .build()
+            .also { imageLoaderRef = it }
     }
 }

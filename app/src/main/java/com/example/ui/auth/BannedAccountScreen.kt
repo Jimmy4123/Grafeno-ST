@@ -38,11 +38,13 @@ fun BannedAccountScreen(
     banRecord: UserBanRecord,
     onSignOut: () -> Unit,
 ) {
-    val expiryLabel = if (banRecord.expiresAtMs > 0L) {
-        val formatter = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
-        "Suspensión vigente hasta ${formatter.format(Date(banRecord.expiresAtMs))}"
-    } else {
-        "Suspensión permanente"
+    val expiryLabel = androidx.compose.runtime.remember(banRecord.expiresAtMs) {
+        if (banRecord.expiresAtMs > 0L) {
+            val formatter = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+            "Suspensión vigente hasta ${formatter.format(Date(banRecord.expiresAtMs))}"
+        } else {
+            "Suspensión permanente"
+        }
     }
 
     ArcticBackdrop {

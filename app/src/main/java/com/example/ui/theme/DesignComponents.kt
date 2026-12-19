@@ -148,15 +148,17 @@ fun StyledCard(
     if (useHardShadow && tokens.style == AppVisualStyle.NEOBRUTALISM) {
         val sx = shadowOffset
         val sy = shadowOffset
+        val isCircularShadow = resolvedShape === CircleShape
         Box(
             modifier = modifier
                 .padding(end = sx, bottom = sy)
                 .drawBehind {
+                    val radiusPx = if (isCircularShadow) size.minDimension / 2f else cornerPx
                     drawRoundRect(
                         color = tokens.colors.shadowColor,
                         topLeft = Offset(sx.toPx(), sy.toPx()),
                         size = size,
-                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
                     )
                 },
         ) {

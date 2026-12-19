@@ -274,11 +274,12 @@ fun ProfileHeroShowcaseCard(
                     val effectiveIdentity = remember(profile, isKnownAdmin) {
                         com.example.domain.model.AdminIdentityCatalog.resolveEffective(profile, isKnownAdmin)
                     }
-                    val handleColor = remember(effectiveIdentity.handleAccentHex, presetTheme.primaryAccent) {
+                    val accentText = KoriPalette.AccentText
+                    val handleColor = remember(effectiveIdentity.handleAccentHex, accentText) {
                         if (effectiveIdentity.handleAccentHex.isNotBlank()) {
-                            parseIdentityHex(effectiveIdentity.handleAccentHex, presetTheme.primaryAccent)
+                            parseIdentityHex(effectiveIdentity.handleAccentHex, accentText)
                         } else {
-                            presetTheme.primaryAccent
+                            accentText
                         }
                     }
                     Column(
@@ -445,6 +446,8 @@ fun ProfileHeroShowcaseCard(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val design = com.example.ui.theme.LocalAppDesign.current
+                            val isNeo = design.style == com.example.ui.theme.AppVisualStyle.NEOBRUTALISM
                             if (onEditClick != null) {
                                 OutlinedButton(
                                     onClick = onEditClick,
@@ -452,8 +455,14 @@ fun ProfileHeroShowcaseCard(
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("edit_profile_button"),
-                                    shape = RoundedCornerShape(16.dp),
-                                    border = BorderStroke(1.dp, presetTheme.glassBorder),
+                                    shape = design.shapes.button,
+                                    border = BorderStroke(
+                                        if (isNeo) design.elevation.borderWidth else 1.dp,
+                                        if (isNeo) design.colors.border else presetTheme.glassBorder,
+                                    ),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (isNeo) design.colors.surface else Color.Transparent,
+                                    ),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 ) {
                                     Icon(
@@ -533,7 +542,8 @@ fun ProfileHeroShowcaseCard(
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("open_store_from_profile_button"),
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = design.shapes.button,
+                                    border = if (isNeo) BorderStroke(design.elevation.borderWidth, design.colors.border) else null,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = presetTheme.primaryAccent,
                                         contentColor = presetTheme.onPrimaryAccent,
@@ -676,6 +686,7 @@ fun ProfileStatsSection(
             color = KoriPalette.TextPrimary,
         )
 
+        val metricAccent = KoriPalette.AccentText
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -684,28 +695,28 @@ fun ProfileStatsSection(
                 icon = Icons.Rounded.PlayCircleOutline,
                 value = "$animatedEpisodes",
                 label = "Episodios",
-                accentColor = presetTheme.primaryAccent,
+                accentColor = metricAccent,
                 modifier = Modifier.weight(1f),
             )
             ProfileMetricTile(
                 icon = Icons.Rounded.CheckCircleOutline,
                 value = "$animatedCompleted",
                 label = "Completados",
-                accentColor = presetTheme.primaryAccent,
+                accentColor = metricAccent,
                 modifier = Modifier.weight(1f),
             )
             ProfileMetricTile(
                 icon = Icons.Rounded.FormatListBulleted,
                 value = "$animatedSaved",
                 label = "En lista",
-                accentColor = presetTheme.primaryAccent,
+                accentColor = metricAccent,
                 modifier = Modifier.weight(1f),
             )
             ProfileMetricTile(
                 icon = Icons.Rounded.Schedule,
                 value = watchHoursText,
                 label = "Tiempo",
-                accentColor = presetTheme.primaryAccent,
+                accentColor = metricAccent,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -730,10 +741,11 @@ private fun ProfileMetricTile(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
+            val design = com.example.ui.theme.LocalAppDesign.current
             Box(
                 modifier = Modifier
                     .size(28.dp)
-                    .clip(CircleShape)
+                    .clip(design.shapes.badge)
                     .background(accentColor.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center,
             ) {
@@ -792,7 +804,7 @@ fun ProfilePinnedShowcaseSection(
                 Icon(
                     imageVector = Icons.Rounded.Bookmark,
                     contentDescription = null,
-                    tint = presetTheme.primaryAccent,
+                    tint = KoriPalette.AccentText,
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
@@ -812,18 +824,18 @@ fun ProfilePinnedShowcaseSection(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text(
-                        text = if (pinnedFavorites.isEmpty()) "Editar" else "Editar (${pinnedFavorites.size}/$maxSlots)",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = presetTheme.primaryAccent,
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = presetTheme.primaryAccent,
-                        modifier = Modifier.size(16.dp),
-                    )
+                Text(
+                    text = if (pinnedFavorites.isEmpty()) "Editar" else "Editar (${pinnedFavorites.size}/$maxSlots)",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = KoriPalette.AccentText,
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = KoriPalette.AccentText,
+                    modifier = Modifier.size(16.dp),
+                )
                 }
             }
         }
@@ -1124,7 +1136,7 @@ private fun PinnedFavoriteCard(
                         Text(
                             text = String.format("%.1f", sc),
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = KoriPalette.TextPrimary,
+                            color = Color.White,
                         )
                     }
                 }
@@ -1193,7 +1205,7 @@ fun ProfileRecentActivityCard(
                 ) {
                     TintedIconBadgeCompact(
                         icon = Icons.Rounded.History,
-                        tint = presetTheme.primaryAccent,
+                        tint = KoriPalette.AccentText,
                     )
                     Text(
                         text = "Estado y Actividad",
@@ -1205,14 +1217,21 @@ fun ProfileRecentActivityCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    val design = com.example.ui.theme.LocalAppDesign.current
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = design.shapes.badge,
                         color = presetTheme.activePillBg,
+                        border = if (design.style == com.example.ui.theme.AppVisualStyle.NEOBRUTALISM) {
+                            BorderStroke(1.5.dp, design.colors.border)
+                        } else {
+                            null
+                        },
                     ) {
                         Text(
                             text = "$watchHoursText vistos",
                             style = MaterialTheme.typography.labelSmall,
-                            color = presetTheme.primaryAccent,
+                            fontWeight = FontWeight.SemiBold,
+                            color = KoriPalette.OnActivePill,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
@@ -1445,10 +1464,15 @@ private fun TintedIconBadgeCompact(
     icon: ImageVector,
     tint: Color,
 ) {
+    val design = com.example.ui.theme.LocalAppDesign.current
+    val isNeo = design.style == com.example.ui.theme.AppVisualStyle.NEOBRUTALISM
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = design.shapes.badge,
         color = tint.copy(alpha = 0.16f),
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.25f)),
+        border = BorderStroke(
+            width = if (isNeo) 1.5.dp else 1.dp,
+            color = if (isNeo) design.colors.border else tint.copy(alpha = 0.25f),
+        ),
     ) {
         Icon(
             imageVector = icon,

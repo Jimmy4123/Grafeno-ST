@@ -104,11 +104,13 @@ import androidx.media3.ui.compose.ContentFrame
 import com.example.core.network.UrlSecurity
 import com.example.domain.model.PlayerPresentationMode
 import com.example.domain.model.ResolvedPlayback
+import com.example.ui.theme.ArcticBackdrop
+import com.example.ui.theme.KoriPalette
+import com.example.ui.theme.LocalAppDesign
+import com.example.ui.theme.StyledDivider
 import kotlinx.coroutines.delay
 
-private val PlayerBg = Color(0xFF000000)
-private val PlayerBorder = Color(0x22FFFFFF)
-private val PlayerAccentRed = Color(0xFFE50914)
+private val PlayerVideoBg = Color(0xFF000000)
 
 @Composable
 fun PlayerScreen(
@@ -120,6 +122,7 @@ fun PlayerScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val design = LocalAppDesign.current
 
     var isFullscreen by remember { mutableStateOf(false) }
     var isInPipMode by remember { mutableStateOf(false) }
@@ -127,15 +130,15 @@ fun PlayerScreen(
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var useCropScale by remember { mutableStateOf(false) }
     var activeSheet by remember { mutableStateOf(PlayerModalSheet.NONE) }
-    var currentPlaybackPositionMs by remember { mutableLongStateOf(0L) }
+    val playbackPositionMsRef = remember { java.util.concurrent.atomic.AtomicLong(0L) }
 
     var brightness by remember {
         val current = context.findActivity()?.window?.attributes?.screenBrightness ?: -1f
         mutableFloatStateOf(if (current in 0.01f..1.0f) current else 0.55f)
     }
 
-    LaunchedEffect(state.episodeNumber) {
-        currentPlaybackPositionMs = state.savedPositionMs
+    LaunchedEffect(state.episodeNumber, state.savedPositionMs) {
+        playbackPositionMsRef.set(state.savedPositionMs)
     }
 
     LaunchedEffect(isLocked) {
@@ -235,11 +238,7 @@ fun PlayerScreen(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(PlayerBg),
-    ) {
+    val rootContent: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -259,7 +258,7 @@ fun PlayerScreen(
                         if (isFullscreen || isInPipMode) Modifier.fillMaxSize()
                         else Modifier.aspectRatio(16f / 9f),
                     )
-                    .background(PlayerBg),
+                    .background(PlayerVideoBg),
             ) {
                 when (val playback = state.resolvedPlayback) {
                     is ResolvedPlayback.DirectStream -> {
@@ -291,7 +290,7 @@ fun PlayerScreen(
                             onEnterPip = ::requestEnterPip,
                             onNextEpisode = { viewModel.loadEpisode(state.episodeNumber + 1) },
                             onPlaybackIntentChanged = { viewModel.setPlaybackIntent(it) },
-                            onPositionChanged = { pos -> currentPlaybackPositionMs = pos },
+                            onPositionChanged = { pos -> playbackPositionMsRef.set(pos) },
                             onBack = {
                                 if (isFullscreen) {
                                     isLocked = false
@@ -304,7 +303,7 @@ fun PlayerScreen(
                                 viewModel.onActivePlaybackFailed(
                                     reason = reason,
                                     statusCode = 404,
-                                    currentPositionMs = currentPlaybackPositionMs,
+                                    currentPositionMs = playbackPositionMsRef.get(),
                                 )
                             },
                         )
@@ -349,7 +348,7 @@ fun PlayerScreen(
                                 onEnterPip = ::requestEnterPip,
                                 onNextEpisode = { viewModel.loadEpisode(state.episodeNumber + 1) },
                                 onPlaybackIntentChanged = { viewModel.setPlaybackIntent(it) },
-                                onPositionChanged = { pos -> currentPlaybackPositionMs = pos },
+                                onPositionChanged = { pos -> playbackPositionMsRef.set(pos) },
                                 onBack = {
                                     if (isFullscreen) {
                                         isLocked = false
@@ -362,7 +361,7 @@ fun PlayerScreen(
                                     viewModel.onActivePlaybackFailed(
                                         reason = reason,
                                         statusCode = 403,
-                                        currentPositionMs = currentPlaybackPositionMs,
+                                        currentPositionMs = playbackPositionMsRef.get(),
                                     )
                                 },
                             )
@@ -408,14 +407,14 @@ fun PlayerScreen(
                                 onPlaybackIntentChanged = { viewModel.setPlaybackIntent(it) },
                                 onActiveTick = { deltaMs, speed -> viewModel.onEmbedActiveTick(deltaMs, speed) },
                                 onPersistProgress = { posMs, durMs -> viewModel.persistProgress(posMs, durMs) },
-                                onPositionChanged = { pos -> currentPlaybackPositionMs = pos },
+                                onPositionChanged = { pos -> playbackPositionMsRef.set(pos) },
                                 onFlushTelemetry = { viewModel.flushTelemetry(resetSegment = true) },
                                 onPassiveStreamDetected = { observed -> viewModel.onPassiveStreamDetected(observed) },
                                 onEmbedFailed = { reason, code ->
                                     viewModel.onActivePlaybackFailed(
                                         reason = reason,
                                         statusCode = code,
-                                        currentPositionMs = currentPlaybackPositionMs,
+                                        currentPositionMs = playbackPositionMsRef.get(),
                                     )
                                 },
                             )
@@ -432,7 +431,7 @@ fun PlayerScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    CircularProgressIndicator(color = PlayerAccentRed)
+                                    CircularProgressIndicator(color = design.colors.primaryAccent)
                                     Text(
                                         text = if (state.isLoadingSources) {
                                             "Cargando servidores…"
@@ -456,9 +455,10 @@ fun PlayerScreen(
                                     )
                                     Button(
                                         onClick = { viewModel.loadEpisode(state.episodeNumber, bypassCache = true) },
+                                        shape = design.shapes.button,
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = PlayerAccentRed,
-                                            contentColor = Color.White,
+                                            containerColor = design.colors.primaryAccent,
+                                            contentColor = design.colors.onPrimaryAccent,
                                         ),
                                     ) {
                                         Icon(Icons.Rounded.Refresh, contentDescription = null)
@@ -494,9 +494,9 @@ fun PlayerScreen(
                         .padding(top = 12.dp, start = 56.dp, end = 56.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = Color(0xE6141416),
-                        border = BorderStroke(1.dp, Color(0x44FFFFFF)),
+                        shape = design.shapes.badge,
+                        color = KoriPalette.MediaOverlaySurface,
+                        border = BorderStroke(design.elevation.borderWidth, KoriPalette.MediaOverlayBorder),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -506,13 +506,13 @@ fun PlayerScreen(
                             Icon(
                                 imageVector = Icons.Rounded.SwapHoriz,
                                 contentDescription = null,
-                                tint = PlayerAccentRed,
+                                tint = design.colors.primaryAccent,
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
                                 text = state.failoverNotice.orEmpty(),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
+                                color = KoriPalette.TextPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -521,7 +521,7 @@ fun PlayerScreen(
                 }
             }
 
-            // Contenido inferior en Vertical (espacio limpio reservado para comentarios)
+            // Contenido inferior en Vertical (barra de acciones tematizada + comentarios)
             if (!isFullscreen && !isInPipMode) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     PortraitPlayerActionStrip(
@@ -537,12 +537,11 @@ fun PlayerScreen(
                             { cb(state.episodeNumber, state.selectedSource?.server.orEmpty()) }
                         },
                     )
-                    HorizontalDivider(color = PlayerBorder)
+                    StyledDivider()
 
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(PlayerBg)
                             .testTag("player_comments_slot"),
                     ) {
                         commentsContent?.invoke(state.episodeNumber)
@@ -550,7 +549,9 @@ fun PlayerScreen(
                 }
             }
         }
+    }
 
+    val sheetOverlayHost: @Composable () -> Unit = {
         // Hojas modales (Velocidad, Capítulos, Audio/Subtítulos/Servidores) sobre horizontal y vertical
         PlayerSheetModalHost(
             activeSheet = activeSheet,
@@ -568,15 +569,31 @@ fun PlayerScreen(
             onDismiss = { activeSheet = PlayerModalSheet.NONE },
             onSelectSpeed = { playbackSpeed = it },
             onSelectEpisode = { epNum -> viewModel.loadEpisode(epNum) },
-            onSelectAudio = { audio -> viewModel.selectAudio(audio, currentPlaybackPositionMs) },
-            onSelectServer = { entry -> viewModel.selectPreparedServer(entry, currentPlaybackPositionMs) },
-            onSwitchToNative = { viewModel.switchToCapturedNative(currentPlaybackPositionMs) },
-            onReturnToIframe = { viewModel.returnToIframeMode(currentPlaybackPositionMs) },
+            onSelectAudio = { audio -> viewModel.selectAudio(audio, playbackPositionMsRef.get()) },
+            onSelectServer = { entry -> viewModel.selectPreparedServer(entry, playbackPositionMsRef.get()) },
+            onSwitchToNative = { viewModel.switchToCapturedNative(playbackPositionMsRef.get()) },
+            onReturnToIframe = { viewModel.returnToIframeMode(playbackPositionMsRef.get()) },
             onToggleDirectTouch = { viewModel.toggleDirectIframeTouch() },
             onOpenExternalBrowser = state.selectedSource?.let { currentSource ->
                 { UrlSecurity.openExternalHttpsUrl(context, currentSource.url) }
             },
         )
+    }
+
+    if (isFullscreen || isInPipMode) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(PlayerVideoBg),
+        ) {
+            rootContent()
+            sheetOverlayHost()
+        }
+    } else {
+        ArcticBackdrop(modifier = Modifier.fillMaxSize()) {
+            rootContent()
+            sheetOverlayHost()
+        }
     }
 }
 
@@ -592,14 +609,15 @@ private fun PortraitPlayerActionStrip(
     onToggleAspectRatio: () -> Unit,
     onReportEpisode: (() -> Unit)? = null,
 ) {
+    val design = LocalAppDesign.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF0A0A0C))
+            .background(design.colors.surfaceElevated.copy(alpha = if (design.isDark) 0.72f else 0.86f))
             .alpha(if (isLocked) 0.38f else 1f)
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PortraitActionChip(
@@ -657,19 +675,20 @@ private fun PortraitActionChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val design = LocalAppDesign.current
     Row(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(design.shapes.chip)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Color.White,
+            tint = KoriPalette.TextPrimary,
             modifier = Modifier.size(17.dp),
         )
         Text(
@@ -678,7 +697,7 @@ private fun PortraitActionChip(
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp,
             ),
-            color = Color.White,
+            color = KoriPalette.TextPrimary,
             maxLines = 1,
             softWrap = false,
         )
@@ -717,8 +736,13 @@ private fun NativeExoPlayerSurface(
     onStreamFailed: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentIsInPipMode by androidx.compose.runtime.rememberUpdatedState(isInPipMode)
+    val currentPlaybackSource by androidx.compose.runtime.rememberUpdatedState(playback.source)
+    val currentAutoPlayNext by androidx.compose.runtime.rememberUpdatedState(autoPlayNext)
+    val currentOnNextEpisode by androidx.compose.runtime.rememberUpdatedState(onNextEpisode)
+    val currentOnStreamFailed by androidx.compose.runtime.rememberUpdatedState(onStreamFailed)
 
     var showControls by remember { mutableStateOf(true) }
     var interactionNonce by remember { mutableIntStateOf(0) }
@@ -744,11 +768,14 @@ private fun NativeExoPlayerSurface(
             ProgressiveMediaSource.Factory(okHttpFactory).createMediaSource(mediaItem)
         }
 
+        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val isLowRam = am?.isLowRamDevice == true
+        val maxBufferMs = if (isLowRam) 25_000 else 45_000
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 45_000, 1_000, 2_000)
+            .setBufferDurationsMs(15_000, maxBufferMs, 1_000, 2_000)
             .build()
 
-        ExoPlayer.Builder(context)
+        ExoPlayer.Builder(appContext)
             .setLoadControl(loadControl)
             .build()
             .apply {
@@ -796,7 +823,7 @@ private fun NativeExoPlayerSurface(
                 isPlaying = playing
                 if (playing && !reportedSuccess) {
                     reportedSuccess = true
-                    viewModel.onPlaybackStarted(playback.source)
+                    viewModel.onPlaybackStarted(currentPlaybackSource)
                 } else if (!playing) {
                     viewModel.flushTelemetry()
                 }
@@ -804,16 +831,16 @@ private fun NativeExoPlayerSurface(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_ENDED && autoPlayNext) {
+                if (playbackState == Player.STATE_ENDED && currentAutoPlayNext) {
                     viewModel.persistProgress(exoPlayer.duration, exoPlayer.duration)
                     viewModel.flushTelemetry(resetSegment = true)
-                    onNextEpisode()
+                    currentOnNextEpisode()
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 viewModel.flushTelemetry(resetSegment = true)
-                onStreamFailed("ExoPlayer: ${error.errorCodeName}")
+                currentOnStreamFailed("ExoPlayer: ${error.errorCodeName}")
             }
         }
         exoPlayer.addListener(listener)
@@ -825,6 +852,15 @@ private fun NativeExoPlayerSurface(
         }
     }
 
+    val currentShowControls by androidx.compose.runtime.rememberUpdatedState(showControls)
+
+    LaunchedEffect(exoPlayer, showControls) {
+        if (showControls) {
+            currentPosition = exoPlayer.currentPosition.coerceAtLeast(0L)
+            duration = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+        }
+    }
+
     LaunchedEffect(exoPlayer) {
         var ticks = 0
         var lastWallMs = System.currentTimeMillis()
@@ -833,16 +869,20 @@ private fun NativeExoPlayerSurface(
             val wallDelta = (nowWallMs - lastWallMs).coerceIn(0L, 2_000L)
             lastWallMs = nowWallMs
 
-            currentPosition = exoPlayer.currentPosition.coerceAtLeast(0L)
-            onPositionChanged(currentPosition)
-            duration = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+            onPositionChanged(pos)
+            if (currentShowControls) {
+                if (currentPosition != pos) currentPosition = pos
+                if (duration != dur) duration = dur
+            }
             ticks++
             if (exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY) {
                 viewModel.onActivePlaybackTick(wallDelta, playbackSpeed)
             }
             if (ticks % 10 == 0 && exoPlayer.isPlaying) {
-                viewModel.persistProgress(currentPosition, duration)
-                viewModel.checkPrewarmNextEpisode(currentPosition, duration)
+                viewModel.persistProgress(pos, dur)
+                viewModel.checkPrewarmNextEpisode(pos, dur)
             }
             delay(500L)
         }

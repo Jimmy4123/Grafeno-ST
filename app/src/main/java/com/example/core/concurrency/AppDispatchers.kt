@@ -8,6 +8,8 @@ import kotlinx.coroutines.Dispatchers
  * y mantener red, E/S en disco, parsing HTML y cálculo fuera del hilo principal.
  */
 object AppDispatchers {
-    val io: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(3)
-    val compute: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(2)
+    val io: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(8)
+    val compute: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(
+        Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
+    )
 }

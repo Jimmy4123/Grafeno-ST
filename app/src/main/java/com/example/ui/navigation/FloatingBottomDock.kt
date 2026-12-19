@@ -98,39 +98,79 @@ fun FloatingBottomDock(
 
     val dockShape = tokens.shapes.dock
     val itemShape = tokens.shapes.dockItem
-    val borderBrush = when (tokens.style) {
-        AppVisualStyle.GLASSMORPHISM -> Brush.linearGradient(
+    val borderBrush = remember(
+        tokens.style,
+        tokens.colors.floatingGlassBorderTop,
+        tokens.colors.floatingGlassBorderBottom,
+        tokens.colors.border,
+    ) {
+        when (tokens.style) {
+            AppVisualStyle.GLASSMORPHISM -> Brush.linearGradient(
+                colors = listOf(
+                    tokens.colors.floatingGlassBorderTop,
+                    tokens.colors.floatingGlassBorderBottom,
+                ),
+            )
+            AppVisualStyle.NEOBRUTALISM, AppVisualStyle.MATERIAL_3 -> Brush.linearGradient(
+                colors = listOf(tokens.colors.border, tokens.colors.border),
+            )
+        }
+    }
+    val extraOverlayBrush = remember(tokens.isDark) {
+        Brush.verticalGradient(
             colors = listOf(
-                tokens.colors.floatingGlassBorderTop,
-                tokens.colors.floatingGlassBorderBottom,
+                Color.White.copy(alpha = if (tokens.isDark) 0.10f else 0.36f),
+                Color.Transparent,
             ),
         )
-        AppVisualStyle.NEOBRUTALISM -> Brush.linearGradient(
-            colors = listOf(tokens.colors.border, tokens.colors.border),
-        )
-        AppVisualStyle.MATERIAL_3 -> Brush.linearGradient(
-            colors = listOf(tokens.colors.border, tokens.colors.border),
-        )
+    }
+    val activeItemBorderBrush = remember(
+        tokens.style,
+        tokens.colors.activePillBorder,
+        tokens.colors.primaryAccent,
+        tokens.colors.border,
+    ) {
+        when (tokens.style) {
+            AppVisualStyle.GLASSMORPHISM -> Brush.linearGradient(
+                colors = listOf(
+                    tokens.colors.activePillBorder,
+                    tokens.colors.primaryAccent.copy(alpha = 0.22f),
+                ),
+            )
+            AppVisualStyle.NEOBRUTALISM -> Brush.linearGradient(
+                colors = listOf(tokens.colors.border, tokens.colors.border),
+            )
+            AppVisualStyle.MATERIAL_3 -> Brush.linearGradient(
+                colors = listOf(Color.Transparent, Color.Transparent),
+            )
+        }
     }
 
-    val shadowMod = when (tokens.style) {
-        AppVisualStyle.NEOBRUTALISM -> Modifier
-            .padding(end = 4.dp, bottom = 4.dp)
-            .drawBehind {
-                drawRoundRect(
-                    color = tokens.colors.shadowColor,
-                    topLeft = Offset(4.dp.toPx(), 4.dp.toPx()),
-                    size = size,
-                    cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
-                )
-            }
-        else -> Modifier.shadow(
-            elevation = tokens.elevation.dockShadowElevation,
-            shape = dockShape,
-            ambientColor = tokens.colors.shadowColor,
-            spotColor = tokens.colors.shadowColor,
-            clip = false,
-        )
+    val shadowMod = remember(
+        tokens.style,
+        tokens.colors.shadowColor,
+        tokens.elevation.dockShadowElevation,
+        dockShape,
+    ) {
+        when (tokens.style) {
+            AppVisualStyle.NEOBRUTALISM -> Modifier
+                .padding(end = 4.dp, bottom = 4.dp)
+                .drawBehind {
+                    drawRoundRect(
+                        color = tokens.colors.shadowColor,
+                        topLeft = Offset(4.dp.toPx(), 4.dp.toPx()),
+                        size = size,
+                        cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
+                    )
+                }
+            else -> Modifier.shadow(
+                elevation = tokens.elevation.dockShadowElevation,
+                shape = dockShape,
+                ambientColor = tokens.colors.shadowColor,
+                spotColor = tokens.colors.shadowColor,
+                clip = false,
+            )
+        }
     }
 
     Box(
@@ -147,7 +187,8 @@ fun FloatingBottomDock(
                 .then(shadowMod)
                 .onGloballyPositioned { coords ->
                     if (tokens.elevation.useOpticalBlur) {
-                        dockOrigin = coords.positionInWindow()
+                        val pos = coords.positionInWindow()
+                        if (dockOrigin != pos) dockOrigin = pos
                     }
                 }
                 .clip(dockShape),
@@ -161,12 +202,7 @@ fun FloatingBottomDock(
                     borderBrush = borderBrush,
                     borderWidth = 1.dp,
                     shape = dockShape,
-                    extraOverlay = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (tokens.isDark) 0.10f else 0.36f),
-                            Color.Transparent,
-                        ),
-                    ),
+                    extraOverlay = extraOverlayBrush,
                 )
             } else {
                 Box(
@@ -227,33 +263,16 @@ fun FloatingBottomDock(
                             .clip(itemShape)
                             .then(
                                 if (isSelected) {
+                                    val selectedBg = if (tokens.style == AppVisualStyle.NEOBRUTALISM) {
+                                        tokens.colors.primaryAccent
+                                    } else {
+                                        tokens.colors.activePillBg
+                                    }
                                     Modifier
-                                        .background(tokens.colors.activePillBg, itemShape)
+                                        .background(selectedBg, itemShape)
                                         .border(
                                             width = if (tokens.style == AppVisualStyle.NEOBRUTALISM) 2.dp else 1.dp,
-                                            brush = if (tokens.style == AppVisualStyle.GLASSMORPHISM) {
-                                                Brush.linearGradient(
-                                                    colors = listOf(
-                                                        tokens.colors.activePillBorder,
-                                                        tokens.colors.primaryAccent.copy(alpha = 0.22f),
-                                                    ),
-                                                )
-                                            } else {
-                                                Brush.linearGradient(
-                                                    listOf(
-                                                        if (tokens.style == AppVisualStyle.NEOBRUTALISM) {
-                                                            tokens.colors.border
-                                                        } else {
-                                                            Color.Transparent
-                                                        },
-                                                        if (tokens.style == AppVisualStyle.NEOBRUTALISM) {
-                                                            tokens.colors.border
-                                                        } else {
-                                                            Color.Transparent
-                                                        },
-                                                    ),
-                                                )
-                                            },
+                                            brush = activeItemBorderBrush,
                                             shape = itemShape,
                                         )
                                 } else {

@@ -206,7 +206,7 @@ fun AdminConsoleScreen(
 
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val supportsRealtimeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val supportsRealtimeBlur = com.example.ui.theme.rememberSupportsRealtimeBlur()
     val backdropLayer = if (supportsRealtimeBlur) rememberGraphicsLayer() else null
     var rootOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
     var backOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }

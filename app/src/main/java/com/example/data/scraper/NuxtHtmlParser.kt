@@ -20,6 +20,57 @@ import org.json.JSONObject
 object NuxtHtmlParser {
 
     private val categorySlugs = setOf("tv-anime", "movie", "ova", "ona", "special", "pelicula", "serie")
+    private val h1Regex = Regex("""<h1[^>]*>([^<]+)</h1>""", RegexOption.IGNORE_CASE)
+    private val titleRegex = Regex("""<title[^>]*>([^<]+)</title>""", RegexOption.IGNORE_CASE)
+    private val metaDescRegex = Regex("""<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val nuxtScriptRegex = Regex("""<script[^>]+id=["']__NUXT_DATA__["'][^>]*>(.*?)</script>""", RegexOption.DOT_MATCHES_ALL)
+    private val articleRegex = Regex("""<article\b[^>]*>(.*?)</article>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val anchorRegex = Regex(
+        """<a[^>]+href=["'](?:https?://[^/]+)?/media/([a-z0-9-]+)["'][^>]*>(.*?)</a>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val mainRegex = Regex("""<main\b[^>]*>(.*?)</main>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val stripTagRegexes = listOf("script", "style", "header", "nav", "aside", "footer").map { tag ->
+        Regex("""<$tag\b[^>]*>.*?</$tag>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    }
+    private val cardSlugHrefRegex = Regex(
+        """href=["'](?:https?://[^/]+)?/media/([a-z0-9-]+)(?:\?[^"']*)?["']""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val headingRegex = Regex("""<(?:h1|h2|h3|h4)[^>]*>(.*?)</(?:h1|h2|h3|h4)>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val imgAltRegex = Regex("""<img[^>]+alt=["']([^"']{2,140})["']""", RegexOption.IGNORE_CASE)
+    private val htmlTagStripRegex = Regex("""<[^>]+>""")
+    private val whitespaceCollapseRegex = Regex("""\s+""")
+    private val imgSrcRegex = Regex("""<img[^>]+(?:data-src|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val cardScoreRegex = Regex("""\b([0-9]\.\d{1,2})\b""")
+    private val cardYearRegex = Regex("""\b(19[89]\d|20[0-3]\d)\b""")
+    private val pageParamRegex = Regex("""[?&]page=(\d+)""", RegexOption.IGNORE_CASE)
+    private val quotedItemRegex = Regex("""["']([^"']+)["']""")
+    private val intPropRegexCache = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+    private val doublePropRegexCache = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+    private val streamUrlPatterns = listOf(
+        Regex("""(https?://[^\s"'\\<>]+\.m3u8(?:\?[^\s"'\\<>]*)?)""", RegexOption.IGNORE_CASE),
+        Regex("""file\s*:\s*["']([^"']+\.(?:m3u8|mp4)[^"']*)["']""", RegexOption.IGNORE_CASE),
+        Regex("""["']file["']\s*:\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+        Regex("""source[s]?\s*:\s*\[\s*\{\s*["']?(?:file|src)["']?\s*:\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+        Regex("""<source[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+        Regex("""(https?://[^\s"'\\<>]+\.mp4(?:\?[^\s"'\\<>]*)?)""", RegexOption.IGNORE_CASE),
+    )
+    private val atobRegex = Regex("""atob\(\s*["']([A-Za-z0-9+/=]{20,})["']\s*\)""")
+    private val pixelDrainRegex = Regex("""pixeldrain\.com/(?:u|api/file)/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
+    private val iframeFallbackRegex = Regex("""<iframe[^>]+(?:src|data-src)=["'](https://[^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val dateYearRegex = Regex("""\b(19[7-9]\d|20[0-3]\d)\b""")
+    private val episodePairRegex = Regex("""\{[^}]*?(?:id|"id")\s*:\s*(\d+)[^}]*?(?:number|num|"number"|"num")\s*:\s*(\d+)[^}]*?\}""")
+    private val episodeReversedPairRegex = Regex("""\{[^}]*?(?:number|num|"number"|"num")\s*:\s*(\d+)[^}]*?(?:id|"id")\s*:\s*(\d+)[^}]*?\}""")
+    private val episodeLinkRegex = Regex("""href=["']/media/[^/"']+/(\d+)["']""")
+    private val episodeThumbLinkRegex = Regex("""href=["'](?:https?://[^/]+)?/media/[^/"']+/(\d+)["']""", RegexOption.IGNORE_CASE)
+    private val ogImageRegex = Regex("""<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+
+    private fun cdnBaseFor(baseUrl: String): String {
+        val safeBase = UrlSecurity.normalizePublicBaseUrl(baseUrl) ?: UrlSecurity.DEFAULT_BASE_URL
+        val host = runCatching { java.net.URI(safeBase).host?.lowercase() }.getOrNull().orEmpty()
+        return if (host.isBlank() || host.startsWith("cdn.")) safeBase else "https://cdn.$host"
+    }
 
     fun parseCatalogResults(
         html: String,
@@ -172,8 +223,9 @@ object NuxtHtmlParser {
         val posterUrl = explicitPoster ?: buildDefaultPosterUrl(id, baseUrl)
 
         val htmlEpisodeThumbs = extractEpisodeThumbnailsFromHtml(html, baseUrl)
+        val cdnBase = cdnBaseFor(baseUrl)
         val defaultScreenshotBase = if (id.isNotBlank() && id != "0" && id.all { it.isDigit() }) {
-            "https://cdn.animeav1.com/screenshots/$id"
+            "$cdnBase/screenshots/$id"
         } else {
             null
         }
@@ -245,15 +297,7 @@ object NuxtHtmlParser {
         if (playerHtml.trimStart().startsWith("#EXTM3U")) {
             return null
         }
-        val patterns = listOf(
-            Regex("""(https?://[^\s"'\\<>]+\.m3u8(?:\?[^\s"'\\<>]*)?)""", RegexOption.IGNORE_CASE),
-            Regex("""file\s*:\s*["']([^"']+\.(?:m3u8|mp4)[^"']*)["']""", RegexOption.IGNORE_CASE),
-            Regex("""["']file["']\s*:\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE),
-            Regex("""source[s]?\s*:\s*\[\s*\{\s*["']?(?:file|src)["']?\s*:\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE),
-            Regex("""<source[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
-            Regex("""(https?://[^\s"'\\<>]+\.mp4(?:\?[^\s"'\\<>]*)?)""", RegexOption.IGNORE_CASE),
-        )
-        for (regex in patterns) {
+        for (regex in streamUrlPatterns) {
             val match = regex.find(playerHtml) ?: continue
             val candidate = UrlSecurity.validatePublicHttpsUrl(unescapeJsString(match.groupValues[1]))
                 ?: continue
@@ -266,7 +310,6 @@ object NuxtHtmlParser {
         }
 
         // Check base64-encoded stream hints like atob("aHR0cHM6...")
-        val atobRegex = Regex("""atob\(\s*["']([A-Za-z0-9+/=]{20,})["']\s*\)""")
         for (match in atobRegex.findAll(playerHtml)) {
             val decoded = runCatching {
                 String(Base64.decode(match.groupValues[1], Base64.DEFAULT))
@@ -282,18 +325,13 @@ object NuxtHtmlParser {
     }
 
     fun extractPixelDrainFileUrl(embedUrl: String): String? {
-        val regex = Regex("""pixeldrain\.com/(?:u|api/file)/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
-        val id = regex.find(embedUrl)?.groupValues?.getOrNull(1) ?: return null
+        val id = pixelDrainRegex.find(embedUrl)?.groupValues?.getOrNull(1) ?: return null
         return "https://pixeldrain.com/api/file/$id"
     }
 
     private fun parseEmbedIframesFallback(html: String): List<VideoSource> {
-        val iframeRegex = Regex(
-            """<iframe[^>]+(?:src|data-src)=["'](https://[^"']+)["']""",
-            RegexOption.IGNORE_CASE,
-        )
         val found = mutableListOf<VideoSource>()
-        for (match in iframeRegex.findAll(html)) {
+        for (match in iframeFallbackRegex.findAll(html)) {
             val url = UrlSecurity.validatePublicHttpsUrl(match.groupValues[1]) ?: continue
             val server = when {
                 url.contains("zilla-networks", ignoreCase = true) -> "HLS"
@@ -360,7 +398,7 @@ object NuxtHtmlParser {
         val dateKeys = listOf("airedFrom", "startDate", "releaseDate", "aired", "createdAt")
         for (key in dateKeys) {
             val raw = extractTopLevelStringProperty(topLevel, key) ?: continue
-            val year = Regex("""\b(19[7-9]\d|20[0-3]\d)\b""").find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val year = dateYearRegex.find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull()
             if (year != null) return year
         }
         return null
@@ -371,9 +409,7 @@ object NuxtHtmlParser {
     }
 
     private fun parseEpisodesFromBlock(block: String): List<EpisodeItem> {
-        val pairRegex = Regex("""\{[^}]*?(?:id|"id")\s*:\s*(\d+)[^}]*?(?:number|num|"number"|"num")\s*:\s*(\d+)[^}]*?\}""")
-        val reversedPairRegex = Regex("""\{[^}]*?(?:number|num|"number"|"num")\s*:\s*(\d+)[^}]*?(?:id|"id")\s*:\s*(\d+)[^}]*?\}""")
-        val items = pairRegex.findAll(block).map { match ->
+        val items = episodePairRegex.findAll(block).map { match ->
             EpisodeItem(
                 id = match.groupValues[1].toIntOrNull() ?: 0,
                 number = match.groupValues[2].toIntOrNull() ?: 0,
@@ -381,7 +417,7 @@ object NuxtHtmlParser {
         }.toList()
         if (items.isNotEmpty()) return items.filter { it.number >= 0 }.distinctBy { it.number }
 
-        return reversedPairRegex.findAll(block).map { match ->
+        return episodeReversedPairRegex.findAll(block).map { match ->
             EpisodeItem(
                 id = match.groupValues[2].toIntOrNull() ?: 0,
                 number = match.groupValues[1].toIntOrNull() ?: 0,
@@ -390,8 +426,7 @@ object NuxtHtmlParser {
     }
 
     private fun parseEpisodesFallback(html: String): List<EpisodeItem> {
-        val epLinkRegex = Regex("""href=["']/media/[^/"']+/(\d+)["']""")
-        return epLinkRegex.findAll(html)
+        return episodeLinkRegex.findAll(html)
             .mapNotNull { it.groupValues[1].toIntOrNull() }
             .filter { it > 0 }
             .distinct()
@@ -402,23 +437,18 @@ object NuxtHtmlParser {
 
     private fun extractEpisodeThumbnailsFromHtml(html: String, baseUrl: String): Map<Int, String> {
         val thumbnails = mutableMapOf<Int, String>()
-        val articleRegex = Regex(
-            """<article\b[^>]*>(.*?)</article>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        )
-        val epLinkRegex = Regex("""href=["'](?:https?://[^/]+)?/media/[^/"']+/(\d+)["']""", RegexOption.IGNORE_CASE)
-        val imgRegex = Regex("""<img[^>]+(?:data-src|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
 
         for (match in articleRegex.findAll(html)) {
             val block = match.groupValues[1]
-            val epNum = epLinkRegex.find(block)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: continue
-            val imgRaw = imgRegex.find(block)?.groupValues?.getOrNull(1) ?: continue
+            val epNum = episodeThumbLinkRegex.find(block)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: continue
+            val imgRaw = imgSrcRegex.find(block)?.groupValues?.getOrNull(1) ?: continue
             val safeImg = resolveUrl(imgRaw, baseUrl) ?: continue
             thumbnails.putIfAbsent(epNum, safeImg)
         }
 
+        val cdnBaseEscaped = Regex.escape(cdnBaseFor(baseUrl))
         val screenshotRegex = Regex(
-            """(https://cdn\.animeav1\.com/screenshots/\d+/(\d+)\.(?:jpg|jpeg|webp|png))""",
+            """($cdnBaseEscaped/screenshots/\d+/(\d+)\.(?:jpg|jpeg|webp|png))""",
             RegexOption.IGNORE_CASE,
         )
         for (match in screenshotRegex.findAll(html)) {
@@ -484,7 +514,7 @@ object NuxtHtmlParser {
         while (i >= 0) {
             val c = text[i]
             if (inQuote != null) {
-                if (c == inQuote && (i == 0 || text[i - 1] != '\\')) {
+                if (c == inQuote && !isEscapedBackwards(text, i)) {
                     inQuote = null
                 }
                 i--
@@ -503,6 +533,16 @@ object NuxtHtmlParser {
             i--
         }
         return -1
+    }
+
+    private fun isEscapedBackwards(text: String, index: Int): Boolean {
+        var backslashes = 0
+        var j = index - 1
+        while (j >= 0 && text[j] == '\\') {
+            backslashes++
+            j--
+        }
+        return (backslashes and 1) == 1
     }
 
     /**
@@ -564,7 +604,8 @@ object NuxtHtmlParser {
                 return resolveUrl(value, baseUrl)
             }
         }
-        val cdnRegex = Regex("""(https://cdn\.animeav1\.com/covers/[^\s"'\\]+)""")
+        val cdnBaseEscaped = Regex.escape(cdnBaseFor(baseUrl))
+        val cdnRegex = Regex("""($cdnBaseEscaped/covers/[^\s"'\\]+)""")
         return cdnRegex.find(scope)?.groupValues?.getOrNull(1)
             ?.let { UrlSecurity.validatePublicHttpsUrl(it) }
     }
@@ -573,7 +614,7 @@ object NuxtHtmlParser {
         val cleanId = id.trim()
         val safeBase = UrlSecurity.normalizePublicBaseUrl(baseUrl) ?: UrlSecurity.DEFAULT_BASE_URL
         if (cleanId.isNotEmpty() && cleanId != "0" && cleanId.all { it.isDigit() }) {
-            return "https://cdn.animeav1.com/covers/$cleanId.jpg"
+            return "${cdnBaseFor(safeBase)}/covers/$cleanId.jpg"
         }
         return "$safeBase/covers/$cleanId.jpg"
     }
@@ -583,16 +624,13 @@ object NuxtHtmlParser {
     }
 
     private fun extractOgImage(html: String, baseUrl: String): String? {
-        val regex = Regex("""<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-        val raw = regex.find(html)?.groupValues?.getOrNull(1) ?: return null
+        val raw = ogImageRegex.find(html)?.groupValues?.getOrNull(1) ?: return null
         return resolveUrl(raw, baseUrl)
     }
 
     private fun extractHtmlTitle(html: String): String? {
-        val h1Regex = Regex("""<h1[^>]*>([^<]+)</h1>""", RegexOption.IGNORE_CASE)
         val h1 = h1Regex.find(html)?.groupValues?.getOrNull(1)?.trim()
         if (!h1.isNullOrBlank()) return h1
-        val titleRegex = Regex("""<title[^>]*>([^<]+)</title>""", RegexOption.IGNORE_CASE)
         return titleRegex.find(html)?.groupValues?.getOrNull(1)
             ?.substringBefore("—")
             ?.substringBefore("|")
@@ -601,8 +639,7 @@ object NuxtHtmlParser {
     }
 
     private fun extractMetaDescription(html: String): String? {
-        val regex = Regex("""<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-        return regex.find(html)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+        return metaDescRegex.find(html)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
     }
 
     private fun parseCatalogFromNuxtDataJson(
@@ -610,8 +647,7 @@ object NuxtHtmlParser {
         baseUrl: String,
         allowLatestFallback: Boolean,
     ): List<AnimeSummary> {
-        val scriptRegex = Regex("""<script[^>]+id=["']__NUXT_DATA__["'][^>]*>(.*?)</script>""", RegexOption.DOT_MATCHES_ALL)
-        val jsonText = scriptRegex.find(html)?.groupValues?.getOrNull(1)?.trim() ?: return emptyList()
+        val jsonText = nuxtScriptRegex.find(html)?.groupValues?.getOrNull(1)?.trim() ?: return emptyList()
         return runCatching {
             val arr = JSONArray(jsonText)
             val targetKeys = if (allowLatestFallback) {
@@ -708,7 +744,6 @@ object NuxtHtmlParser {
      */
     private fun parseCatalogFromScopedHtml(html: String, baseUrl: String): List<AnimeSummary> {
         val scoped = isolateCatalogHtmlScope(html)
-        val articleRegex = Regex("""<article\b[^>]*>(.*?)</article>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         val articles = articleRegex.findAll(scoped).toList()
 
         if (articles.isNotEmpty()) {
@@ -718,10 +753,6 @@ object NuxtHtmlParser {
             if (fromArticles.isNotEmpty()) return fromArticles
         }
 
-        val anchorRegex = Regex(
-            """<a[^>]+href=["'](?:https?://[^/]+)?/media/([a-z0-9-]+)["'][^>]*>(.*?)</a>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        )
         return anchorRegex.findAll(scoped).mapNotNull { match ->
             val slug = match.groupValues[1]
             if (slug.contains("/") || slug in categorySlugs) return@mapNotNull null
@@ -730,14 +761,9 @@ object NuxtHtmlParser {
     }
 
     private fun isolateCatalogHtmlScope(html: String): String {
-        val mainRegex = Regex("""<main\b[^>]*>(.*?)</main>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         var scoped = mainRegex.find(html)?.groupValues?.getOrNull(1) ?: html
-        val stripTags = listOf("script", "style", "header", "nav", "aside", "footer")
-        for (tag in stripTags) {
-            scoped = scoped.replace(
-                Regex("""<$tag\b[^>]*>.*?</$tag>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
-                " ",
-            )
+        for (regex in stripTagRegexes) {
+            scoped = scoped.replace(regex, " ")
         }
         return scoped
     }
@@ -747,32 +773,26 @@ object NuxtHtmlParser {
         baseUrl: String,
         forcedSlug: String? = null,
     ): AnimeSummary? {
-        val slug = forcedSlug ?: Regex(
-            """href=["'](?:https?://[^/]+)?/media/([a-z0-9-]+)(?:\?[^"']*)?["']""",
-            RegexOption.IGNORE_CASE,
-        ).find(cardHtml)?.groupValues?.getOrNull(1) ?: return null
+        val slug = forcedSlug ?: cardSlugHrefRegex.find(cardHtml)?.groupValues?.getOrNull(1) ?: return null
 
         if (slug.isBlank() || slug in categorySlugs) return null
 
-        val headingRegex = Regex("""<(?:h1|h2|h3|h4)[^>]*>(.*?)</(?:h1|h2|h3|h4)>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-        val imgAltRegex = Regex("""<img[^>]+alt=["']([^"']{2,140})["']""", RegexOption.IGNORE_CASE)
         val rawTitle = headingRegex.find(cardHtml)?.groupValues?.getOrNull(1)
-            ?.replace(Regex("""<[^>]+>"""), " ")
+            ?.replace(htmlTagStripRegex, " ")
             ?.trim()
             ?.takeIf { it.isNotBlank() }
             ?: imgAltRegex.find(cardHtml)?.groupValues?.getOrNull(1)?.trim()
             ?: slug.replace('-', ' ').replaceFirstChar { it.uppercase() }
-        val title = decodeHtmlEntities(rawTitle).replace(Regex("""\s+"""), " ").trim()
+        val title = decodeHtmlEntities(rawTitle).replace(whitespaceCollapseRegex, " ").trim()
 
-        val imgRegex = Regex("""<img[^>]+(?:data-src|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-        val posterUrl = imgRegex.find(cardHtml)?.groupValues?.getOrNull(1)?.let { resolveUrl(it, baseUrl) }
+        val posterUrl = imgSrcRegex.find(cardHtml)?.groupValues?.getOrNull(1)?.let { resolveUrl(it, baseUrl) }
             ?: "$baseUrl/covers/$slug.jpg"
 
-        val plainText = decodeHtmlEntities(cardHtml.replace(Regex("""<[^>]+>"""), " "))
+        val plainText = decodeHtmlEntities(cardHtml.replace(htmlTagStripRegex, " "))
         val detectedCategory = AnimeCategory.fromRawLabelOrSlug(plainText) ?: AnimeCategory.TV_ANIME
-        val score = Regex("""\b([0-9]\.\d{1,2})\b""").find(plainText)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+        val score = cardScoreRegex.find(plainText)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
             ?.takeIf { it in 1.0..10.0 }
-        val year = Regex("""\b(19[89]\d|20[0-3]\d)\b""").find(plainText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val year = cardYearRegex.find(plainText)?.groupValues?.getOrNull(1)?.toIntOrNull()
         val status = when {
             plainText.contains("En emisión", ignoreCase = true) -> "En emisión"
             plainText.contains("Finalizado", ignoreCase = true) -> "Finalizado"
@@ -812,7 +832,7 @@ object NuxtHtmlParser {
         itemCount: Int,
         requestedPage: Int,
     ): PaginationInfo {
-        val pageNumbers = Regex("""[?&]page=(\d+)""", RegexOption.IGNORE_CASE)
+        val pageNumbers = pageParamRegex
             .findAll(html)
             .mapNotNull { it.groupValues[1].toIntOrNull() }
             .filter { it in 1..500 }
@@ -1004,12 +1024,12 @@ object NuxtHtmlParser {
     }
 
     private fun extractTopLevelIntProperty(obj: String, key: String): Int? {
-        val regex = Regex("""(?:^|[,{\s])"?$key"?\s*:\s*(\d+)""")
+        val regex = intPropRegexCache.getOrPut(key) { Regex("""(?:^|[,{\s])"?${Regex.escape(key)}"?\s*:\s*(\d+)""") }
         return regex.find(obj)?.groupValues?.getOrNull(1)?.toIntOrNull()
     }
 
     private fun extractTopLevelDoubleProperty(obj: String, key: String): Double? {
-        val regex = Regex("""(?:^|[,{\s])"?$key"?\s*:\s*(\d+(?:\.\d+)?)""")
+        val regex = doublePropRegexCache.getOrPut(key) { Regex("""(?:^|[,{\s])"?${Regex.escape(key)}"?\s*:\s*(\d+(?:\.\d+)?)""") }
         return regex.find(obj)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
     }
 
@@ -1017,8 +1037,7 @@ object NuxtHtmlParser {
         val array = extractBalancedArrayAfterToken(obj, "$key:")
             ?: extractBalancedArrayAfterToken(obj, "\"$key\":")
             ?: return emptyList()
-        val itemRegex = Regex("""["']([^"']+)["']""")
-        return itemRegex.findAll(array).map { unescapeJsString(it.groupValues[1]) }.toList()
+        return quotedItemRegex.findAll(array).map { unescapeJsString(it.groupValues[1]) }.toList()
     }
 
     private fun extractGenresFromObjectArray(obj: String): List<String> {

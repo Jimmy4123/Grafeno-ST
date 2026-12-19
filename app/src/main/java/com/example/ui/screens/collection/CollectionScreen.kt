@@ -72,11 +72,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.SubcomposeAsyncImage
 import com.example.data.local.SavedAnimeEntity
 import com.example.data.local.WatchHistoryEntity
 import com.example.domain.model.WatchStatus
-import com.example.ui.screens.home.PosterFallbackArtwork
+import com.example.ui.screens.home.AsyncPosterImage
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalArcticTheme
@@ -492,13 +491,13 @@ private fun SavedAnimeRowCard(
                 shape = RoundedCornerShape(12.dp),
                 color = preset.glassSurfaceElevated,
             ) {
-                SubcomposeAsyncImage(
+                AsyncPosterImage(
                     model = item.posterUrl,
                     contentDescription = item.title,
+                    fallbackTitle = item.title,
+                    fallbackCategory = item.categoryName,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
-                    loading = { PosterFallbackArtwork(item.title, item.categoryName) },
-                    error = { PosterFallbackArtwork(item.title, item.categoryName) },
                 )
             }
 
@@ -801,13 +800,13 @@ private fun HistoryRowCard(
                     .clip(RoundedCornerShape(10.dp))
                     .clickable(onClick = onOpenDetail),
             ) {
-                SubcomposeAsyncImage(
+                AsyncPosterImage(
                     model = entry.posterUrl,
                     contentDescription = entry.animeTitle,
+                    fallbackTitle = entry.animeTitle,
+                    fallbackCategory = "Ep. ${entry.episodeNumber}",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
-                    loading = { PosterFallbackArtwork(entry.animeTitle, "Ep. ${entry.episodeNumber}") },
-                    error = { PosterFallbackArtwork(entry.animeTitle, "Ep. ${entry.episodeNumber}") },
                 )
                 Box(
                     modifier = Modifier

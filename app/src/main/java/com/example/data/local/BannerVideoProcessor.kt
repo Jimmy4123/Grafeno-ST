@@ -17,10 +17,14 @@ import android.util.Base64
 import com.example.core.concurrency.AppDispatchers
 import com.example.core.media.ProfileMediaFormatUtils
 import com.example.core.media.ProfileMediaLimits
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.coroutines.CoroutineContext
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -64,6 +68,8 @@ object BannerVideoProcessor {
     private const val MIME_VP8 = MediaFormat.MIMETYPE_VIDEO_VP8
     private const val MIME_OPUS = MediaFormat.MIMETYPE_AUDIO_OPUS
     private const val TIMEOUT_US = 10_000L
+    private const val MAX_PASS_DURATION_MS = 25_000L
+    private const val MAX_EMPTY_OUTPUT_SPINS = 600
 
     private data class VideoPass(
         val width: Int,
@@ -186,12 +192,18 @@ object BannerVideoProcessor {
                 }
             }
 
+            if (!hasEncoderForMime(MIME_VP8)) {
+                error("Este dispositivo no tiene un codificador de video WebM (VP8) disponible.")
+            }
+
+            val callerContext = currentCoroutineContext()
             val opusSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && hasEncoderForMime(MIME_OPUS)
             val targetRawBudgetBytes = (ProfileMediaLimits.MAX_BANNER_VIDEO_RAW_BYTES * 0.96).toInt()
             val cacheDir = File(context.cacheDir, "banner_video_transcode").apply { mkdirs() }
             var lastError: Throwable? = null
 
             compressionLadder.forEachIndexed { passIdx, pass ->
+                callerContext.ensureActive()
                 val tryAudio = includeAudio && metadata.hasAudio && pass.allowAudio && opusSupported
                 val audioBps = if (tryAudio) pass.audioBitrateBps else 0
                 val totalBps = ((targetRawBudgetBytes * 8.0) / durationSec).toInt()
@@ -226,6 +238,7 @@ object BannerVideoProcessor {
                         alignX = alignX,
                         alignY = alignY,
                         zoom = zoom,
+                        coroutineContext = callerContext,
                     )
 
                     val bytes = if (outFile.exists()) outFile.readBytes() else ByteArray(0)
@@ -253,6 +266,8 @@ object BannerVideoProcessor {
                             )
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (t: Throwable) {
                     lastError = t
                 } finally {
@@ -283,6 +298,7 @@ object BannerVideoProcessor {
         alignX: Float,
         alignY: Float,
         zoom: Float,
+        coroutineContext: CoroutineContext,
     ): Boolean {
         val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM)
         var muxerStarted = false
@@ -304,12 +320,14 @@ object BannerVideoProcessor {
                         startMs = startMs,
                         durationMs = durationMs,
                         targetSampleRate = audioSampleRate,
+                        coroutineContext = coroutineContext,
                     )
                     if (pcmResult != null && pcmResult.isNotEmpty()) {
                         val encResult = encodeMonoPcmToOpus(
                             pcm = pcmResult,
                             sampleRate = audioSampleRate,
                             bitrateBps = audioBitrateBps,
+                            coroutineContext = coroutineContext,
                         )
                         if (encResult != null && encResult.samples.isNotEmpty()) {
                             audioTrackFormat = encResult.format
@@ -348,8 +366,15 @@ object BannerVideoProcessor {
                 var videoInputDone = false
                 var videoOutputDone = false
                 var nextFrameIdx = 0
+                var hasValidFrame = false
+                val passStartMs = System.currentTimeMillis()
+                var emptyOutSpins = 0
 
                 while (!videoOutputDone) {
+                    coroutineContext.ensureActive()
+                    if (System.currentTimeMillis() - passStartMs > MAX_PASS_DURATION_MS) {
+                        error("Tiempo de espera agotado al codificar video WebM.")
+                    }
                     if (!videoInputDone) {
                         val inIdx = vp8Encoder.dequeueInputBuffer(TIMEOUT_US)
                         if (inIdx >= 0) {
@@ -383,10 +408,13 @@ object BannerVideoProcessor {
                                     val cropped = cropAndScaleOpaque(rawFrame, outW, outH, alignX, alignY, zoom)
                                     try {
                                         cropped.getPixels(argbBuffer, 0, outW, 0, 0, outW, outH)
+                                        hasValidFrame = true
                                     } finally {
                                         if (cropped !== rawFrame) cropped.recycle()
                                         if (!rawFrame.isRecycled) rawFrame.recycle()
                                     }
+                                } else if (!hasValidFrame) {
+                                    argbBuffer.fill(0xFF000000.toInt())
                                 }
 
                                 val ptsUs = nextFrameIdx * frameDurationUs
@@ -396,10 +424,13 @@ object BannerVideoProcessor {
                                     vp8Encoder.queueInputBuffer(inIdx, 0, outW * outH * 3 / 2, ptsUs, 0)
                                 } else {
                                     val inputBuf = vp8Encoder.getInputBuffer(inIdx)
-                                    if (inputBuf != null) {
+                                    val needed = outW * outH * 3 / 2
+                                    if (inputBuf != null && inputBuf.capacity() >= needed) {
                                         inputBuf.clear()
                                         val written = writeI420ToBuffer(inputBuf, argbBuffer, outW, outH)
                                         vp8Encoder.queueInputBuffer(inIdx, 0, written, ptsUs, 0)
+                                    } else {
+                                        error("El codificador VP8 no expone plano YUV420 compatible.")
                                     }
                                 }
                                 nextFrameIdx++
@@ -408,6 +439,14 @@ object BannerVideoProcessor {
                     }
 
                     val outIdx = vp8Encoder.dequeueOutputBuffer(bufferInfo, TIMEOUT_US)
+                    if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                        emptyOutSpins++
+                        if (videoInputDone && emptyOutSpins > MAX_EMPTY_OUTPUT_SPINS) {
+                            error("El codificador VP8 no devolvió EOS a tiempo.")
+                        }
+                    } else {
+                        emptyOutSpins = 0
+                    }
                     when {
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             if (!muxerStarted) {
@@ -476,6 +515,7 @@ object BannerVideoProcessor {
         startMs: Long,
         durationMs: Long,
         targetSampleRate: Int,
+        coroutineContext: CoroutineContext,
     ): ShortArray? {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
@@ -495,7 +535,11 @@ object BannerVideoProcessor {
             if (audioTrackIndex < 0 || srcFormat == null) return null
 
             val srcMime = srcFormat.getString(MediaFormat.KEY_MIME).orEmpty()
-            val srcRate = srcFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+            val srcRate = if (srcFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                srcFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+            } else {
+                return null
+            }
             val srcChannels = if (srcFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                 srcFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
             } else {
@@ -520,8 +564,12 @@ object BannerVideoProcessor {
             val info = MediaCodec.BufferInfo()
             var inputEos = false
             var outputEos = false
+            val loopStartMs = System.currentTimeMillis()
+            var emptyOutSpins = 0
 
             while (!outputEos && monoCount < maxSamples) {
+                coroutineContext.ensureActive()
+                if (System.currentTimeMillis() - loopStartMs > MAX_PASS_DURATION_MS) break
                 if (!inputEos) {
                     val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
                     if (inIdx >= 0) {
@@ -540,6 +588,7 @@ object BannerVideoProcessor {
 
                 val outIdx = decoder.dequeueOutputBuffer(info, TIMEOUT_US)
                 if (outIdx >= 0) {
+                    emptyOutSpins = 0
                     val outBuf = decoder.getOutputBuffer(outIdx)
                     if (outBuf != null && info.size > 0 && info.presentationTimeUs >= startUs - 50_000L) {
                         outBuf.position(info.offset)
@@ -559,6 +608,9 @@ object BannerVideoProcessor {
                         outputEos = true
                     }
                     decoder.releaseOutputBuffer(outIdx, false)
+                } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    emptyOutSpins++
+                    if (inputEos && emptyOutSpins > MAX_EMPTY_OUTPUT_SPINS) break
                 }
             }
 
@@ -589,6 +641,7 @@ object BannerVideoProcessor {
         pcm: ShortArray,
         sampleRate: Int,
         bitrateBps: Int,
+        coroutineContext: CoroutineContext,
     ): OpusEncodeResult? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         var encoder: MediaCodec? = null
@@ -611,8 +664,12 @@ object BannerVideoProcessor {
             val info = MediaCodec.BufferInfo()
             val samples = ArrayList<EncodedAudioSample>()
             var outputFormat: MediaFormat? = null
+            val loopStartMs = System.currentTimeMillis()
+            var emptyOutSpins = 0
 
             while (!outputDone) {
+                coroutineContext.ensureActive()
+                if (System.currentTimeMillis() - loopStartMs > MAX_PASS_DURATION_MS) return null
                 if (!inputDone) {
                     val inIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
                     if (inIdx >= 0) {
@@ -643,10 +700,16 @@ object BannerVideoProcessor {
 
                 val outIdx = encoder.dequeueOutputBuffer(info, TIMEOUT_US)
                 when {
+                    outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        emptyOutSpins++
+                        if (inputDone && emptyOutSpins > MAX_EMPTY_OUTPUT_SPINS) return null
+                    }
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        emptyOutSpins = 0
                         outputFormat = ensureOpusCsd(encoder.outputFormat, sampleRate)
                     }
                     outIdx >= 0 -> {
+                        emptyOutSpins = 0
                         val outBuf = encoder.getOutputBuffer(outIdx)
                         if (outBuf != null && info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                             val copy = ByteArray(info.size)

@@ -45,7 +45,9 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.model.CommentReportReason
 import com.example.domain.model.CommentSanitizer
 import com.example.domain.model.EpisodeComment
+import androidx.compose.ui.graphics.Color
 import com.example.ui.theme.KoriPalette
+import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.LocalArcticTheme
 
 @Composable
@@ -53,9 +55,11 @@ fun CommentRulesDialog(
     onDismiss: () -> Unit,
 ) {
     val presetTheme = LocalArcticTheme.current
+    val design = LocalAppDesign.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = presetTheme.glassSurfaceElevated,
+        shape = design.shapes.dialog,
+        containerColor = design.colors.surfaceContainerHigh,
         titleContentColor = KoriPalette.TextPrimary,
         textContentColor = KoriPalette.TextSecondary,
         title = {
@@ -149,10 +153,12 @@ fun CommentDeleteConfirmDialog(
     onDismiss: () -> Unit,
 ) {
     val presetTheme = LocalArcticTheme.current
+    val design = LocalAppDesign.current
     val keepsThread = !comment.isReply && comment.repliesCount > 0
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = presetTheme.glassSurfaceElevated,
+        shape = design.shapes.dialog,
+        containerColor = design.colors.surfaceContainerHigh,
         title = {
             Text(
                 text = "Eliminar comentario",
@@ -180,9 +186,10 @@ fun CommentDeleteConfirmDialog(
         confirmButton = {
             Button(
                 onClick = onConfirm,
+                shape = design.shapes.button,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = KoriPalette.ErrorRed,
-                    contentColor = KoriPalette.TextPrimary,
+                    contentColor = Color.White,
                 ),
                 modifier = Modifier.testTag("comment_delete_confirm_button"),
             ) {
@@ -200,9 +207,11 @@ fun CommentGuestAuthDialog(
     onDismiss: () -> Unit,
 ) {
     val presetTheme = LocalArcticTheme.current
+    val design = LocalAppDesign.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = presetTheme.glassSurfaceElevated,
+        shape = design.shapes.dialog,
+        containerColor = design.colors.surfaceContainerHigh,
         title = {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -274,6 +283,7 @@ fun CommentReportSheet(
     onDismiss: () -> Unit,
 ) {
     val presetTheme = LocalArcticTheme.current
+    val design = LocalAppDesign.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedReason by remember { mutableStateOf(CommentReportReason.SPOILER) }
     var details by remember { mutableStateOf("") }
@@ -281,7 +291,8 @@ fun CommentReportSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = presetTheme.glassSurfaceElevated,
+        shape = design.shapes.sheet,
+        containerColor = design.colors.surfaceContainerHigh,
         contentColor = KoriPalette.TextPrimary,
     ) {
         Column(

@@ -539,7 +539,8 @@ private fun PublicLibraryAnimeCard(
                             .align(Alignment.TopEnd)
                             .padding(8.dp),
                         shape = RoundedCornerShape(10.dp),
-                        color = Color.Black.copy(alpha = 0.65f),
+                        color = KoriPalette.MediaOverlaySurface,
+                        border = BorderStroke(0.8.dp, KoriPalette.MediaOverlayBorder),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),

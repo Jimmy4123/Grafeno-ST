@@ -68,6 +68,7 @@ class ServerPrewarmEngine(
     private val inFlightPrepared = ConcurrentHashMap<PreparedAudioKey, ActivePrewarm>()
     private val cacheMutex = Mutex()
     private val preparedMutex = Mutex()
+    private val healthMutex = Mutex()
     private val fetchScope = CoroutineScope(SupervisorJob() + AppDispatchers.io)
 
     fun getCachedEpisodeSources(slug: String, episodeNumber: Int): EpisodeSources? {
@@ -268,7 +269,7 @@ class ServerPrewarmEngine(
             tryEmit(initialEntries)
         }
 
-        lateinit var holder: ActivePrewarm
+        val holderRef = AtomicReference<ActivePrewarm?>(null)
         val deferred = fetchScope.async {
             try {
                 val healthMap = dao.getAllServerHealth().associateBy { it.serverKey }
@@ -359,12 +360,17 @@ class ServerPrewarmEngine(
                 updates.tryEmit(finalRanked)
                 finalRanked
             } finally {
-                inFlightPrepared.remove(key, holder)
+                holderRef.get()?.let { active ->
+                    inFlightPrepared.remove(key, active)
+                }
             }
         }
 
-        holder = ActivePrewarm(snapshotRef, updates, deferred)
-        inFlightPrepared[key] = holder
+        val holder = ActivePrewarm(snapshotRef, updates, deferred)
+        holderRef.set(holder)
+        if (!deferred.isCompleted) {
+            inFlightPrepared[key] = holder
+        }
         return holder
     }
 
@@ -378,21 +384,23 @@ class ServerPrewarmEngine(
     ) {
         val serverKey = serverKeyFor(failedSource)
         val host = ServerPriority.extractHost(failedSource.url)
-        val existing = dao.getServerHealth(serverKey)
-        val now = System.currentTimeMillis()
-        dao.upsertServerHealth(
-            ServerHealthEntity(
-                serverKey = serverKey,
-                serverName = failedSource.server,
-                host = host,
-                successCount = existing?.successCount ?: 0,
-                failureCount = (existing?.failureCount ?: 0) + 1,
-                lastStatusCode = statusCode,
-                avgLatencyMs = existing?.avgLatencyMs ?: 0L,
-                lastCheckedAt = now,
-                cooldownUntil = now + cooldownDurationMs,
-            ),
-        )
+        healthMutex.withLock {
+            val existing = dao.getServerHealth(serverKey)
+            val now = System.currentTimeMillis()
+            dao.upsertServerHealth(
+                ServerHealthEntity(
+                    serverKey = serverKey,
+                    serverName = failedSource.server,
+                    host = host,
+                    successCount = existing?.successCount ?: 0,
+                    failureCount = (existing?.failureCount ?: 0) + 1,
+                    lastStatusCode = statusCode,
+                    avgLatencyMs = existing?.avgLatencyMs ?: 0L,
+                    lastCheckedAt = now,
+                    cooldownUntil = now + cooldownDurationMs,
+                ),
+            )
+        }
 
         val key = PreparedAudioKey(slug, episodeNumber, audio)
         preparedCache[key]?.let { cached ->
@@ -416,33 +424,37 @@ class ServerPrewarmEngine(
     suspend fun reportPlaybackSuccess(source: VideoSource, latencyMs: Long = 0L) {
         val serverKey = serverKeyFor(source)
         val host = ServerPriority.extractHost(source.url)
-        val existing = dao.getServerHealth(serverKey)
-        val prevSuccess = existing?.successCount ?: 0
-        val newAvg = if (latencyMs > 0L && prevSuccess > 0 && existing != null) {
-            ((existing.avgLatencyMs * prevSuccess) + latencyMs) / (prevSuccess + 1)
-        } else if (latencyMs > 0L) {
-            latencyMs
-        } else {
-            existing?.avgLatencyMs ?: 0L
+        healthMutex.withLock {
+            val existing = dao.getServerHealth(serverKey)
+            val prevSuccess = existing?.successCount ?: 0
+            val newAvg = if (latencyMs > 0L && prevSuccess > 0 && existing != null) {
+                ((existing.avgLatencyMs * prevSuccess) + latencyMs) / (prevSuccess + 1)
+            } else if (latencyMs > 0L) {
+                latencyMs
+            } else {
+                existing?.avgLatencyMs ?: 0L
+            }
+            dao.upsertServerHealth(
+                ServerHealthEntity(
+                    serverKey = serverKey,
+                    serverName = source.server,
+                    host = host,
+                    successCount = prevSuccess + 1,
+                    failureCount = existing?.failureCount ?: 0,
+                    lastStatusCode = 200,
+                    avgLatencyMs = newAvg,
+                    lastCheckedAt = System.currentTimeMillis(),
+                    cooldownUntil = 0L,
+                ),
+            )
         }
-        dao.upsertServerHealth(
-            ServerHealthEntity(
-                serverKey = serverKey,
-                serverName = source.server,
-                host = host,
-                successCount = prevSuccess + 1,
-                failureCount = existing?.failureCount ?: 0,
-                lastStatusCode = 200,
-                avgLatencyMs = newAvg,
-                lastCheckedAt = System.currentTimeMillis(),
-                cooldownUntil = 0L,
-            ),
-        )
     }
 
     fun clearMemoryCaches() {
         sourcesCache.clear()
         preparedCache.clear()
+        inFlightSources.values.forEach { it.cancel() }
+        inFlightSources.clear()
         inFlightPrepared.values.forEach { it.deferred.cancel() }
         inFlightPrepared.clear()
     }
@@ -468,43 +480,45 @@ class ServerPrewarmEngine(
     private suspend fun recordProbeOutcome(entry: PreparedServerEntry) {
         val serverKey = serverKeyFor(entry.source)
         val host = ServerPriority.extractHost(entry.source.url)
-        val existing = dao.getServerHealth(serverKey)
-        val now = System.currentTimeMillis()
-        if (entry.healthState == ServerHealthState.UNHEALTHY) {
-            dao.upsertServerHealth(
-                ServerHealthEntity(
-                    serverKey = serverKey,
-                    serverName = entry.source.server,
-                    host = host,
-                    successCount = existing?.successCount ?: 0,
-                    failureCount = (existing?.failureCount ?: 0) + 1,
-                    lastStatusCode = entry.statusCode ?: 404,
-                    avgLatencyMs = existing?.avgLatencyMs ?: (entry.latencyMs ?: 0L),
-                    lastCheckedAt = now,
-                    cooldownUntil = now + cooldownDurationMs,
-                ),
-            )
-        } else if (entry.healthState == ServerHealthState.READY || entry.healthState == ServerHealthState.EMBED_READY) {
-            val prevSuccess = existing?.successCount ?: 0
-            val latency = entry.latencyMs ?: 0L
-            val avg = if (prevSuccess > 0 && existing != null && existing.avgLatencyMs > 0L) {
-                ((existing.avgLatencyMs * prevSuccess) + latency) / (prevSuccess + 1)
-            } else {
-                latency
+        healthMutex.withLock {
+            val existing = dao.getServerHealth(serverKey)
+            val now = System.currentTimeMillis()
+            if (entry.healthState == ServerHealthState.UNHEALTHY) {
+                dao.upsertServerHealth(
+                    ServerHealthEntity(
+                        serverKey = serverKey,
+                        serverName = entry.source.server,
+                        host = host,
+                        successCount = existing?.successCount ?: 0,
+                        failureCount = (existing?.failureCount ?: 0) + 1,
+                        lastStatusCode = entry.statusCode ?: 404,
+                        avgLatencyMs = existing?.avgLatencyMs ?: (entry.latencyMs ?: 0L),
+                        lastCheckedAt = now,
+                        cooldownUntil = now + cooldownDurationMs,
+                    ),
+                )
+            } else if (entry.healthState == ServerHealthState.READY || entry.healthState == ServerHealthState.EMBED_READY) {
+                val prevSuccess = existing?.successCount ?: 0
+                val latency = entry.latencyMs ?: 0L
+                val avg = if (prevSuccess > 0 && existing != null && existing.avgLatencyMs > 0L) {
+                    ((existing.avgLatencyMs * prevSuccess) + latency) / (prevSuccess + 1)
+                } else {
+                    latency
+                }
+                dao.upsertServerHealth(
+                    ServerHealthEntity(
+                        serverKey = serverKey,
+                        serverName = entry.source.server,
+                        host = host,
+                        successCount = prevSuccess + 1,
+                        failureCount = existing?.failureCount ?: 0,
+                        lastStatusCode = entry.statusCode ?: 200,
+                        avgLatencyMs = avg,
+                        lastCheckedAt = now,
+                        cooldownUntil = 0L,
+                    ),
+                )
             }
-            dao.upsertServerHealth(
-                ServerHealthEntity(
-                    serverKey = serverKey,
-                    serverName = entry.source.server,
-                    host = host,
-                    successCount = prevSuccess + 1,
-                    failureCount = existing?.failureCount ?: 0,
-                    lastStatusCode = entry.statusCode ?: 200,
-                    avgLatencyMs = avg,
-                    lastCheckedAt = now,
-                    cooldownUntil = 0L,
-                ),
-            )
         }
     }
 

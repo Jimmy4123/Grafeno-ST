@@ -171,6 +171,7 @@ object AnimatedWebpEncoder {
         bytes: ByteArray,
         maxDurationMs: Int,
         maxSampleFrames: Int,
+        startMs: Int = 0,
         transform: (Bitmap) -> Bitmap,
     ): List<AnimatedFrame> {
         val info = inspect(bytes) ?: return emptyList()
@@ -180,21 +181,28 @@ object AnimatedWebpEncoder {
         val replacePaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC) }
         val blendPaint = Paint().apply { isFilterBitmap = true }
 
+        val safeStartMs = startMs.coerceAtLeast(0)
+        val endMs = safeStartMs.toLong() + maxDurationMs.toLong()
         val collected = ArrayList<AnimatedFrame>(maxSampleFrames.coerceAtLeast(1))
-        var elapsedMs = 0
+        var elapsedMs = 0L
         var prevDisposeBounds: Triple<Float, Float, Pair<Float, Float>>? = null
-        val frameStep = if (info.frameCount > maxSampleFrames) {
-            info.frameCount.toFloat() / maxSampleFrames.toFloat()
+        val estimatedWindowFrames = if (info.totalDurationMs > 0) {
+            ((info.frameCount.toFloat() * maxDurationMs.toFloat()) / info.totalDurationMs.toFloat()).coerceAtLeast(1f)
+        } else {
+            info.frameCount.toFloat()
+        }
+        val frameStep = if (estimatedWindowFrames > maxSampleFrames) {
+            estimatedWindowFrames / maxSampleFrames.toFloat()
         } else {
             1f
         }
         var nextCaptureIndex = 0f
-        var currentIndex = 0
+        var windowIndex = 0
         var pendingAccumDurationMs = 0
 
         try {
             var pos = 12
-            while (pos + 8 <= bytes.size && elapsedMs < maxDurationMs) {
+            while (pos + 8 <= bytes.size && elapsedMs < endMs) {
                 val fourCc = readAscii(bytes, pos)
                 val chunkSize = readU32LE(bytes, pos + 4)
                 if (chunkSize < 0) break
@@ -240,16 +248,18 @@ object AnimatedWebpEncoder {
                         null
                     }
 
-                    pendingAccumDurationMs += rawDuration
-                    elapsedMs += rawDuration
-
-                    if (currentIndex + 0.001f >= nextCaptureIndex && collected.size < maxSampleFrames) {
-                        val frameCopy = transform(canvas)
-                        collected.add(AnimatedFrame(bitmap = frameCopy, durationMs = pendingAccumDurationMs.coerceIn(25, 2_000)))
-                        pendingAccumDurationMs = 0
-                        nextCaptureIndex += frameStep
+                    val frameEndMs = elapsedMs + rawDuration
+                    if (frameEndMs > safeStartMs) {
+                        pendingAccumDurationMs += rawDuration
+                        if (windowIndex + 0.001f >= nextCaptureIndex && collected.size < maxSampleFrames) {
+                            val frameCopy = transform(canvas)
+                            collected.add(AnimatedFrame(bitmap = frameCopy, durationMs = pendingAccumDurationMs.coerceIn(25, 2_000)))
+                            pendingAccumDurationMs = 0
+                            nextCaptureIndex += frameStep
+                        }
+                        windowIndex++
                     }
-                    currentIndex++
+                    elapsedMs = frameEndMs
                 }
 
                 pos = (dataEnd + (chunkSize and 1)).toInt()

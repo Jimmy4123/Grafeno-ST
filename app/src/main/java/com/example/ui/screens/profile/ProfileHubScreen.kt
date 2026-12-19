@@ -192,22 +192,30 @@ fun ProfileHubScreen(
     }
 
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val supportsRealtimeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val supportsRealtimeBlur = com.example.ui.theme.rememberSupportsRealtimeBlur()
     val backdropLayer = if (supportsRealtimeBlur) rememberGraphicsLayer() else null
     var rootOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
     var pillOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
     var adminOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
     var pointsOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
 
-    val glassTint = presetTheme.glassSurfaceElevated.copy(
-        alpha = if (supportsRealtimeBlur) 0.44f else 0.80f,
-    )
-    val glassBorderBrush = Brush.verticalGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.24f),
-            presetTheme.glassBorder.copy(alpha = 0.55f),
-        ),
-    )
+    val design = com.example.ui.theme.LocalAppDesign.current
+    val isNeo = design.style == com.example.ui.theme.AppVisualStyle.NEOBRUTALISM
+    val glassTint = if (isNeo) {
+        design.colors.floatingGlassTint
+    } else {
+        presetTheme.glassSurfaceElevated.copy(alpha = if (supportsRealtimeBlur) 0.44f else 0.80f)
+    }
+    val glassBorderBrush = if (isNeo) {
+        Brush.verticalGradient(colors = listOf(design.colors.border, design.colors.border))
+    } else {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.24f),
+                presetTheme.glassBorder.copy(alpha = 0.55f),
+            ),
+        )
+    }
 
     val profileListState = rememberLazyListState()
     val storeListState = rememberLazyListState()
@@ -878,7 +886,7 @@ fun ProfileHubScreen(
                         .weight(1f)
                         .height(52.dp)
                         .onGloballyPositioned { pillOriginInWindow = it.positionInWindow() }
-                        .clip(CircleShape),
+                        .clip(design.shapes.pill),
                 ) {
                     FrostedBackdropOverlay(
                         backdropLayer = backdropLayer,
@@ -886,6 +894,7 @@ fun ProfileHubScreen(
                         targetOriginInWindow = pillOriginInWindow,
                         tintColor = glassTint,
                         borderBrush = glassBorderBrush,
+                        shape = design.shapes.pill,
                     )
                     Row(
                         modifier = Modifier
@@ -914,8 +923,15 @@ fun ProfileHubScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxHeight()
-                                    .clip(CircleShape)
+                                    .clip(design.shapes.chip)
                                     .background(pillBg)
+                                    .then(
+                                        if (active && isNeo) {
+                                            Modifier.border(1.5.dp, design.colors.border, design.shapes.chip)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .clickable(enabled = headerInteractive) { selectedTab = idx }
                                     .padding(horizontal = 11.dp)
                                     .testTag("profile_hub_tab_${tab.name.lowercase()}"),
@@ -936,11 +952,12 @@ fun ProfileHubScreen(
                 }
 
                 if (adminAccess.hasAnyAccess) {
+                    val adminBadgeShape = if (isNeo) design.shapes.badge else CircleShape
                     Box(
                         modifier = Modifier
                             .size(48.dp)
                             .onGloballyPositioned { adminOriginInWindow = it.positionInWindow() }
-                            .clip(CircleShape),
+                            .clip(adminBadgeShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         FrostedBackdropOverlay(
@@ -948,12 +965,17 @@ fun ProfileHubScreen(
                             rootOriginInWindow = rootOriginInWindow,
                             targetOriginInWindow = adminOriginInWindow,
                             tintColor = glassTint,
-                            borderBrush = Brush.verticalGradient(
-                                colors = listOf(
-                                    KoriPalette.BadgeAmber.copy(alpha = 0.72f),
-                                    KoriPalette.BadgeAmber.copy(alpha = 0.35f),
-                                ),
-                            ),
+                            borderBrush = if (isNeo) {
+                                Brush.verticalGradient(listOf(design.colors.border, design.colors.border))
+                            } else {
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        KoriPalette.BadgeAmber.copy(alpha = 0.72f),
+                                        KoriPalette.BadgeAmber.copy(alpha = 0.35f),
+                                    ),
+                                )
+                            },
+                            shape = adminBadgeShape,
                         )
                         IconButton(
                             onClick = onOpenAdminConsole,
@@ -983,6 +1005,7 @@ fun ProfileHubScreen(
                     pointsValue >= 1_000 -> 12.sp
                     else -> 14.sp
                 }
+                val pointsBadgeShape = if (isNeo) design.shapes.badge else CircleShape
                 Box(
                     modifier = Modifier
                         .size(48.dp)
@@ -991,7 +1014,7 @@ fun ProfileHubScreen(
                             translationX = 20.dp.toPx() * dockProgress
                         }
                         .onGloballyPositioned { pointsOriginInWindow = it.positionInWindow() }
-                        .clip(CircleShape)
+                        .clip(pointsBadgeShape)
                         .clickable(enabled = headerInteractive) {
                             showPointsPopup = true
                         }
@@ -1003,14 +1026,19 @@ fun ProfileHubScreen(
                         rootOriginInWindow = rootOriginInWindow,
                         targetOriginInWindow = pointsOriginInWindow,
                         tintColor = glassTint,
-                        borderBrush = Brush.verticalGradient(
-                            colors = listOf(
-                                KoriPalette.BadgeAmber.copy(alpha = 0.75f),
-                                KoriPalette.BadgeAmber.copy(alpha = 0.40f),
-                            ),
-                        ),
-                        borderWidth = 1.5.dp,
-                        extraOverlay = Brush.radialGradient(
+                        borderBrush = if (isNeo) {
+                            Brush.verticalGradient(listOf(design.colors.border, design.colors.border))
+                        } else {
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    KoriPalette.BadgeAmber.copy(alpha = 0.75f),
+                                    KoriPalette.BadgeAmber.copy(alpha = 0.40f),
+                                ),
+                            )
+                        },
+                        borderWidth = if (isNeo) design.elevation.borderWidth else 1.5.dp,
+                        shape = pointsBadgeShape,
+                        extraOverlay = if (isNeo) null else Brush.radialGradient(
                             colors = listOf(
                                 KoriPalette.BadgeAmber.copy(alpha = 0.16f),
                                 Color.Transparent,
@@ -1269,6 +1297,8 @@ private fun CompactSavedAnimeCard(
     }
 }
 
+private val HandleWhitespaceRegex = Regex("\\s+")
+
 @Composable
 private fun CommunityUserCard(
     user: PublicUserProfile,
@@ -1281,7 +1311,7 @@ private fun CommunityUserCard(
     }
     val handleText = remember(user.formattedHandle, user.username) {
         user.formattedHandle.ifBlank {
-            "@" + user.username.trim().lowercase().replace(Regex("\\s+"), "_")
+            "@" + user.username.trim().lowercase().replace(HandleWhitespaceRegex, "_")
         }
     }
     val hasStaffTag = userIdentity.staffTitle.isNotBlank()

@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.FrostedBackdropOverlay
 import com.example.ui.theme.KoriPalette
+import com.example.ui.theme.LocalAppDesign
 
 private data class EmojiCategory(
     val id: String,
@@ -97,7 +98,8 @@ fun CommentEmojiPanel(
         COMMENT_EMOJI_CATEGORIES.firstOrNull { it.id == selectedCategoryId }
             ?: COMMENT_EMOJI_CATEGORIES.first()
     }
-    val panelShape = RoundedCornerShape(22.dp)
+    val design = LocalAppDesign.current
+    val panelShape = design.shapes.panel
     val borderTop = KoriPalette.FloatingGlassBorderTop
     val borderBottom = KoriPalette.FloatingGlassBorderBottom
     val panelBorderBrush = remember(borderTop, borderBottom) {
@@ -141,7 +143,7 @@ fun CommentEmojiPanel(
                         Box(
                             modifier = Modifier
                                 .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(design.shapes.chip)
                                 .background(
                                     if (isSelected) KoriPalette.FloatingGlassChipBg else Color.Transparent,
                                 )

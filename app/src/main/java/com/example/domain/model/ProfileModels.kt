@@ -314,6 +314,9 @@ data class BannerAudioConfig(
 
 object HandleValidator {
     val HANDLE_REGEX = Regex("^[a-z0-9_]{3,24}$")
+    private val SEP_REGEX = Regex("[\\s.-]+")
+    private val NON_ALNUM_REGEX = Regex("[^a-z0-9_]")
+    private val MULTI_UNDERSCORE_REGEX = Regex("_+")
 
     val RESERVED_HANDLES: Set<String> = setOf(
         "admin", "superadmin", "soporte", "support", "moderador", "mod",
@@ -333,9 +336,9 @@ object HandleValidator {
         val cleaned = raw.trim()
             .removePrefix("@")
             .lowercase()
-            .replace(Regex("[\\s.-]+"), "_")
-            .replace(Regex("[^a-z0-9_]"), "")
-            .replace(Regex("_+"), "_")
+            .replace(SEP_REGEX, "_")
+            .replace(NON_ALNUM_REGEX, "")
+            .replace(MULTI_UNDERSCORE_REGEX, "_")
             .trim('_')
         return cleaned.take(24)
     }

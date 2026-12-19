@@ -84,6 +84,7 @@ import com.example.ui.auth.signOutWithCleanup
 import com.example.ui.screens.stats.StatPillCard
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.KoriPalette
+import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.LocalArcticTheme
 import com.example.ui.theme.StyledDivider
 import com.example.ui.theme.StyledPill
@@ -119,6 +120,7 @@ fun SettingsScreen(
     val diagnostic by viewModel.diagnostic.collectAsStateWithLifecycle()
     val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
     val preset = LocalArcticTheme.current
+    val design = LocalAppDesign.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -200,7 +202,7 @@ fun SettingsScreen(
         item {
             GlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
+                shape = design.shapes.cardCompact,
                 containerColor = preset.infoBannerBg,
                 borderColor = preset.primaryAccent.copy(alpha = 0.25f),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
@@ -385,7 +387,8 @@ fun SettingsScreen(
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .testTag("sync_now_button"),
-                                border = BorderStroke(1.dp, preset.glassBorder),
+                                shape = design.shapes.button,
+                                border = BorderStroke(design.elevation.borderWidth, design.colors.borderStrong),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Sync,
@@ -415,7 +418,8 @@ fun SettingsScreen(
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .testTag("sign_out_button"),
-                                border = BorderStroke(1.dp, KoriPalette.ErrorRed.copy(alpha = 0.55f)),
+                                shape = design.shapes.button,
+                                border = BorderStroke(design.elevation.borderWidth, KoriPalette.ErrorRed.copy(alpha = 0.55f)),
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.Logout,
@@ -440,7 +444,7 @@ fun SettingsScreen(
         item {
             GlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(26.dp),
+                shape = design.shapes.card,
                 contentPadding = PaddingValues(vertical = 6.dp),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -527,7 +531,9 @@ fun SettingsScreen(
     activeSheet?.let { sheetType ->
         ModalBottomSheet(
             onDismissRequest = { activeSheet = null },
-            containerColor = preset.glassSurfaceElevated,
+            shape = design.shapes.sheet,
+            containerColor = design.colors.surfaceContainerHigh,
+            contentColor = KoriPalette.TextPrimary,
         ) {
             Column(
                 modifier = Modifier
@@ -580,10 +586,10 @@ fun SettingsScreen(
                             label = { Text("Dominio base") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = design.shapes.input,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = preset.primaryAccent,
-                                unfocusedBorderColor = preset.glassBorder,
+                                unfocusedBorderColor = design.colors.borderStrong,
                                 focusedTextColor = KoriPalette.TextPrimary,
                                 unfocusedTextColor = KoriPalette.TextPrimary,
                             ),
@@ -592,6 +598,7 @@ fun SettingsScreen(
                             Button(
                                 onClick = { viewModel.setBaseUrl(urlDraft) },
                                 modifier = Modifier.weight(1f),
+                                shape = design.shapes.button,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = preset.primaryAccent,
                                     contentColor = preset.onPrimaryAccent,
@@ -602,7 +609,8 @@ fun SettingsScreen(
                             OutlinedButton(
                                 onClick = viewModel::testScraperConnection,
                                 modifier = Modifier.weight(1f),
-                                border = BorderStroke(1.dp, preset.glassBorder),
+                                shape = design.shapes.button,
+                                border = BorderStroke(design.elevation.borderWidth, design.colors.borderStrong),
                             ) {
                                 if (diagnostic.isTesting) {
                                     CircularProgressIndicator(
@@ -719,7 +727,8 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp),
-                            border = BorderStroke(1.dp, preset.glassBorder),
+                            shape = design.shapes.button,
+                            border = BorderStroke(design.elevation.borderWidth, design.colors.borderStrong),
                         ) {
                             Text("Borrar historial de episodios", color = KoriPalette.TextPrimary)
                         }
@@ -731,7 +740,8 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp),
-                            border = BorderStroke(1.dp, KoriPalette.ErrorRed.copy(alpha = 0.6f)),
+                            shape = design.shapes.button,
+                            border = BorderStroke(design.elevation.borderWidth, KoriPalette.ErrorRed.copy(alpha = 0.6f)),
                         ) {
                             Text("Vaciar Mi Lista guardada", color = KoriPalette.ErrorRed)
                         }
@@ -853,7 +863,8 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp),
-                                border = BorderStroke(1.dp, preset.glassBorder),
+                                shape = design.shapes.button,
+                                border = BorderStroke(design.elevation.borderWidth, design.colors.borderStrong),
                             ) {
                                 Text("Reiniciar salud de servidores", color = KoriPalette.TextPrimary)
                             }
@@ -866,6 +877,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp),
+                            shape = design.shapes.button,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = preset.primaryAccent,
                                 contentColor = preset.onPrimaryAccent,
@@ -946,9 +958,10 @@ private fun SelectableSheetOption(
     onClick: () -> Unit,
 ) {
     val preset = LocalArcticTheme.current
+    val design = LocalAppDesign.current
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = design.shapes.cardCompact,
         containerColor = if (selected) preset.activePillBg else preset.glassSurface,
         borderColor = if (selected) preset.primaryAccent else preset.glassBorder,
         onClick = onClick,

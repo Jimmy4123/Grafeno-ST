@@ -41,21 +41,12 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Install Android 36.1 platform
+        shell: bash
+        run: sdkmanager "platforms;android-36.1"
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-
-      - name: Resolve release tag
-        id: meta
-        shell: bash
-        run: |
-          if [[ "${{ github.event_name }}" == "push" ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          elif [[ -n "${{ inputs.tag_name }}" ]]; then
-            TAG="${{ inputs.tag_name }}"
-          else
-            TAG="v1.0.${{ github.run_number }}"
-          fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Prepare signing and build APK
         id: build
@@ -104,6 +95,7 @@ jobs:
             ./gradlew :app:assembleRelease --no-daemon
 
             APK_SOURCE=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+            META_FILE="app/build/outputs/apk/release/output-metadata.json"
             VARIANT="release"
           else
             if [[ -f "debug.keystore.base64" ]]; then
@@ -122,6 +114,7 @@ jobs:
             ./gradlew :app:assembleDebug --no-daemon
 
             APK_SOURCE=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+            META_FILE="app/build/outputs/apk/debug/output-metadata.json"
             VARIANT="debug"
           fi
 
@@ -130,16 +123,54 @@ jobs:
             exit 1
           fi
 
-          APK_NAME="KoriAnime-${{ steps.meta.outputs.tag }}-${VARIANT}.apk"
+          read -r APP_VERSION_NAME APP_VERSION_CODE < <(python3 - "$META_FILE" <<'PY'
+          import json, os, sys
+          meta_path = sys.argv[1]
+          version_name = "1.0"
+          version_code = "1"
+          if os.path.exists(meta_path):
+              with open(meta_path, "r", encoding="utf-8") as f:
+                  data = json.load(f)
+              elements = data.get("elements") or []
+              if elements:
+                  version_name = str(elements[0].get("versionName", version_name))
+                  version_code = str(elements[0].get("versionCode", version_code))
+          print(version_name, version_code)
+          PY
+          )
+
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.tag_name }}" ]]; then
+            TAG="${{ inputs.tag_name }}"
+          else
+            TAG="v${APP_VERSION_NAME}-b${{ github.run_number }}"
+          fi
+
+          APK_NAME="Grafeno-ST-v${APP_VERSION_NAME}-${VARIANT}.apk"
           cp "$APK_SOURCE" "dist/${APK_NAME}"
-          echo "apk_path=dist/${APK_NAME}" >> "$GITHUB_OUTPUT"
-          echo "variant=${VARIANT}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "apk_path=dist/${APK_NAME}"
+            echo "variant=${VARIANT}"
+            echo "version_name=${APP_VERSION_NAME}"
+            echo "version_code=${APP_VERSION_CODE}"
+            echo "tag=${TAG}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Grafeno ST Build"
+            echo "- **Version:** \`v${APP_VERSION_NAME}\` (\`versionCode=${APP_VERSION_CODE}\`)"
+            echo "- **Variant:** \`${VARIANT}\`"
+            echo "- **Tag:** \`${TAG}\`"
+            echo "- **Artifact:** \`${APK_NAME}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create GitHub Release and upload APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: "KoriAnime ${{ steps.meta.outputs.tag }} (${{ steps.build.outputs.variant }})"
+          tag_name: ${{ steps.build.outputs.tag }}
+          name: "Grafeno ST v${{ steps.build.outputs.version_name }} (${{ steps.build.outputs.variant }})"
           generate_release_notes: true
           files: |
             ${{ steps.build.outputs.apk_path }}

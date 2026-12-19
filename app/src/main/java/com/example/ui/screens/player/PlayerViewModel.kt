@@ -73,7 +73,8 @@ class PlayerViewModel(
     private var activeSessionSpeed: Float = 1.0f
     private var activeSessionEpisode: Int = initialEpisode
     private var lastTelemetryFlushMs: Long = 0L
-    private var isFlushingNewInsert: Boolean = false
+    private var inFlightInsertToken: Long? = null
+    private var nextInsertToken: Long = 0L
 
     init {
         loadEpisode(initialEpisode)
@@ -678,7 +679,7 @@ class PlayerViewModel(
             activeSessionWatchedMs += deltaMs
             activeSessionSpeed = playbackSpeed
 
-            if (activeSessionWatchedMs >= 1_000L && (now - lastTelemetryFlushMs) >= 10_000L && !isFlushingNewInsert) {
+            if (activeSessionWatchedMs >= 1_000L && (now - lastTelemetryFlushMs) >= 10_000L && inFlightInsertToken == null) {
                 lastTelemetryFlushMs = now
                 periodicFlushSnapshot = captureTelemetrySnapshotLocked(now, resetAfter = false)
             }
@@ -704,6 +705,7 @@ class PlayerViewModel(
         val watchedMs: Long,
         val speed: Float,
         val resetAfter: Boolean,
+        val insertToken: Long?,
     )
 
     private fun captureTelemetrySnapshotLocked(
@@ -722,20 +724,27 @@ class PlayerViewModel(
                 activeSessionStartMs = 0L
                 activeSessionWatchedMs = 0L
                 lastTelemetryFlushMs = 0L
-                isFlushingNewInsert = false
+                inFlightInsertToken = null
             }
             return null
         }
 
         lastTelemetryFlushMs = now
-        if (sessionId == null) {
-            isFlushingNewInsert = true
+        val token = if (sessionId == null) {
+            val generated = ++nextInsertToken
+            if (!resetAfter) {
+                inFlightInsertToken = generated
+            }
+            generated
+        } else {
+            null
         }
         if (resetAfter) {
             activeSessionId = null
             activeSessionStartMs = 0L
             activeSessionWatchedMs = 0L
             lastTelemetryFlushMs = 0L
+            inFlightInsertToken = null
         }
         return TelemetryFlushSnapshot(
             episode = ep,
@@ -745,6 +754,7 @@ class PlayerViewModel(
             watchedMs = watchedMs,
             speed = speed,
             resetAfter = resetAfter,
+            insertToken = token,
         )
     }
 
@@ -763,7 +773,9 @@ class PlayerViewModel(
             syncToCloud = snapshot.resetAfter,
             onComplete = { insertedId ->
                 synchronized(telemetryLock) {
-                    isFlushingNewInsert = false
+                    if (snapshot.insertToken != null && inFlightInsertToken == snapshot.insertToken) {
+                        inFlightInsertToken = null
+                    }
                     if (!snapshot.resetAfter &&
                         insertedId != null &&
                         insertedId > 0L &&

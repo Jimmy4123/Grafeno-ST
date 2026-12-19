@@ -3,6 +3,7 @@ package com.example.ui.screens.player.comments
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,7 +65,9 @@ import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.model.CommentSortMode
 import com.example.ui.auth.onGoogleSignInClicked
+import com.example.ui.theme.ArcticBackdrop
 import com.example.ui.theme.KoriPalette
+import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.LocalArcticTheme
 
 @Composable
@@ -83,7 +86,7 @@ fun EpisodeCommentsSection(
 
     var isSigningIn by remember { mutableStateOf(false) }
     var signInError by remember { mutableStateOf<String?>(null) }
-    val supportsRealtimeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val supportsRealtimeBlur = com.example.ui.theme.rememberSupportsRealtimeBlur()
     val backdropLayer = if (supportsRealtimeBlur) rememberGraphicsLayer() else null
     var commentsAreaOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
     val composerClearance = when {
@@ -97,13 +100,13 @@ fun EpisodeCommentsSection(
         viewModel.bindEpisode(slug = slug, episodeNumber = episodeNumber)
     }
 
-    Column(
+    ArcticBackdrop(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black)
             .imePadding()
             .testTag("player_comments_slot"),
     ) {
+        Column(modifier = Modifier.fillMaxSize()) {
             // Section header: Title + count + sort chips + rules button
             CommentsHeaderBar(
                 totalCount = state.totalVisibleCount,
@@ -141,13 +144,15 @@ fun EpisodeCommentsSection(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = KoriPalette.TextPrimary,
                             )
-                            val detail = buildString {
-                                if (!restriction?.reason.isNullOrBlank()) append("Motivo: ${restriction?.reason}")
-                                val exp = restriction?.expiresAtMs ?: 0L
-                                if (exp > 0L) {
-                                    if (isNotEmpty()) append(" • ")
-                                    val fmt = java.text.SimpleDateFormat("dd MMM yyyy HH:mm", java.util.Locale.getDefault())
-                                    append("Hasta ${fmt.format(java.util.Date(exp))}")
+                            val detail = remember(restriction?.reason, restriction?.expiresAtMs) {
+                                buildString {
+                                    if (!restriction?.reason.isNullOrBlank()) append("Motivo: ${restriction?.reason}")
+                                    val exp = restriction?.expiresAtMs ?: 0L
+                                    if (exp > 0L) {
+                                        if (isNotEmpty()) append(" • ")
+                                        val fmt = java.text.SimpleDateFormat("dd MMM yyyy HH:mm", java.util.Locale.getDefault())
+                                        append("Hasta ${fmt.format(java.util.Date(exp))}")
+                                    }
                                 }
                             }
                             if (detail.isNotBlank()) {
@@ -289,6 +294,7 @@ fun EpisodeCommentsSection(
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
+        }
     }
 
     if (state.showRulesDialog) {
@@ -373,13 +379,21 @@ private fun CommentsHeaderBar(
 
         Spacer(modifier = Modifier.weight(1f))
 
+        val design = LocalAppDesign.current
         CommentSortMode.entries.forEach { mode ->
             val selected = mode == sortMode
             Box(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(design.shapes.chip)
                     .background(if (selected) presetTheme.activePillBg else Color.Transparent)
+                    .then(
+                        if (selected && design.style == com.example.ui.theme.AppVisualStyle.NEOBRUTALISM) {
+                            Modifier.border(1.5.dp, design.colors.border, design.shapes.chip)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .clickable { onSelectSort(mode) }
                     .padding(horizontal = 10.dp, vertical = 6.dp)
                     .testTag("comments_sort_${mode.name.lowercase()}"),
@@ -388,8 +402,8 @@ private fun CommentsHeaderBar(
                 Text(
                     text = mode.label,
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (selected) presetTheme.primaryAccent else KoriPalette.TextSecondary,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    color = if (selected) KoriPalette.OnActivePill else KoriPalette.TextSecondary,
                 )
             }
         }
@@ -411,6 +425,7 @@ private fun CommentsHeaderBar(
 @Composable
 private fun CommentsLoadingSkeleton(modifier: Modifier = Modifier) {
     val presetTheme = LocalArcticTheme.current
+    val design = LocalAppDesign.current
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -419,9 +434,9 @@ private fun CommentsLoadingSkeleton(modifier: Modifier = Modifier) {
     ) {
         repeat(3) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = presetTheme.glassSurface.copy(alpha = 0.45f),
-                border = BorderStroke(1.dp, presetTheme.glassBorder),
+                shape = design.shapes.cardCompact,
+                color = presetTheme.glassSurface.copy(alpha = 0.65f),
+                border = BorderStroke(design.elevation.borderWidth, presetTheme.glassBorder),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -469,7 +484,7 @@ private fun CommentsEmptyState(modifier: Modifier = Modifier) {
         Icon(
             imageVector = Icons.Outlined.Forum,
             contentDescription = null,
-            tint = presetTheme.primaryAccent.copy(alpha = 0.72f),
+            tint = KoriPalette.AccentText.copy(alpha = 0.85f),
             modifier = Modifier.size(38.dp),
         )
         Spacer(modifier = Modifier.height(10.dp))

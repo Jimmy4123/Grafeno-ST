@@ -1,29 +1,40 @@
 package com.example.ui.components
 
+import android.content.Context
 import android.net.Uri
 import android.util.Base64
+import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.example.KoriAnimeApp
 import com.example.core.concurrency.AppDispatchers
 import com.example.core.network.UrlSecurity
 import com.example.domain.model.BannerAudioConfig
 import com.example.domain.model.BannerAudioSourceType
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.security.MessageDigest
 
 /**
  * Plays a profile's BannerAudioConfig ONLY while mounted with [enabled] = true.
  * Never mount or enable this inside comments or community directory cards.
  */
+@OptIn(UnstableApi::class)
 @Composable
 fun ProfileBannerAudioPlayer(
     audioConfig: BannerAudioConfig,
@@ -33,9 +44,21 @@ fun ProfileBannerAudioPlayer(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val safeConfig = remember(audioConfig) { audioConfig.clamped() }
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentHasAudio by rememberUpdatedState(safeConfig.hasAudio)
 
     val player = remember(context) {
-        ExoPlayer.Builder(context.applicationContext).build().apply {
+        val appContext = context.applicationContext
+        val okHttpClient = (appContext as? KoriAnimeApp)?.container?.httpClient?.okHttpClient
+        val builder = ExoPlayer.Builder(appContext)
+        if (okHttpClient != null) {
+            val dataSourceFactory = DefaultDataSource.Factory(
+                appContext,
+                OkHttpDataSource.Factory(okHttpClient),
+            )
+            builder.setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+        }
+        builder.build().apply {
             playWhenReady = false
         }
     }
@@ -55,7 +78,7 @@ fun ProfileBannerAudioPlayer(
                     UrlSecurity.validatePublicHttpsUrl(safeConfig.audioValue)?.let(Uri::parse)
                 }
                 BannerAudioSourceType.DATA_URI -> {
-                    materializeDataUriToCache(context, safeConfig.audioValue, safeConfig.mimeType)
+                    materializeDataUriToCache(context.applicationContext, safeConfig.audioValue, safeConfig.mimeType)
                 }
             }
         }
@@ -77,17 +100,22 @@ fun ProfileBannerAudioPlayer(
         player.volume = if (muted) 0f else safeConfig.volume.coerceIn(0f, 1f)
     }
 
-    DisposableEffect(lifecycleOwner, player, enabled) {
+    DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> player.pause()
-                Lifecycle.Event.ON_RESUME -> if (enabled && safeConfig.hasAudio) player.play()
+                Lifecycle.Event.ON_RESUME -> if (currentEnabled && currentHasAudio) player.play()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    DisposableEffect(player) {
+        onDispose {
             runCatching {
                 player.stop()
                 player.release()
@@ -97,7 +125,7 @@ fun ProfileBannerAudioPlayer(
 }
 
 private fun materializeDataUriToCache(
-    context: android.content.Context,
+    context: Context,
     dataUri: String,
     mimeType: String,
 ): Uri? = runCatching {
@@ -113,7 +141,7 @@ private fun materializeDataUriToCache(
         mimeType.contains("wav") -> "wav"
         else -> "mp3"
     }
-    val hash = Integer.toHexString(dataUri.hashCode())
+    val hash = sha256ShortHex(bytes)
     val targetFile = File(cacheFolder, "banner_$hash.$ext")
     if (!targetFile.exists() || targetFile.length() != bytes.size.toLong()) {
         targetFile.writeBytes(bytes)
@@ -121,6 +149,15 @@ private fun materializeDataUriToCache(
     trimAudioCache(cacheFolder, maxFiles = 8, keepFile = targetFile)
     Uri.fromFile(targetFile)
 }.getOrNull()
+
+private fun sha256ShortHex(bytes: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+    return buildString(32) {
+        for (i in 0 until 16) {
+            append(((digest[i].toInt() and 0xFF) or 0x100).toString(16).substring(1))
+        }
+    }
+}
 
 private fun trimAudioCache(folder: File, maxFiles: Int, keepFile: File) {
     val files = folder.listFiles()?.toList().orEmpty()

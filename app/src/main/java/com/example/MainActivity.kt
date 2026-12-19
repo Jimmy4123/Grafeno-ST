@@ -293,7 +293,7 @@ private fun KoriAnimeRoot(
 
     val tokens = LocalAppDesign.current
     val backdropCapture = rememberBackdropCaptureState(
-        enabled = tokens.elevation.useOpticalBlur,
+        enabled = tokens.elevation.useOpticalBlur && currentTab != null,
     )
 
     CompositionLocalProvider(LocalBackdropCapture provides backdropCapture) {

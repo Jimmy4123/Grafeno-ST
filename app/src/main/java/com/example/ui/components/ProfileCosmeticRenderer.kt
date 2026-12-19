@@ -94,37 +94,67 @@ import kotlin.math.min
 import kotlin.math.sin
 
 private object DataUriBitmapCache {
-    private const val MAX_ENTRIES = 24
-    private val map = object : LinkedHashMap<String, ImageBitmap>(MAX_ENTRIES, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean {
-            return size > MAX_ENTRIES
+    // Cap decoded static data-URI bitmaps at 6 MB total to stay safe on low-RAM devices
+    private const val MAX_BYTES_KB = 6 * 1024
+    private val cache = object : android.util.LruCache<String, ImageBitmap>(MAX_BYTES_KB) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int {
+            val bytes = value.width.toLong() * value.height.toLong() * 4L
+            return (bytes / 1024L).toInt().coerceAtLeast(1)
         }
     }
 
-    @Synchronized
-    fun get(key: String): ImageBitmap? = map[key]
+    fun get(key: String): ImageBitmap? = cache.get(key)
 
-    @Synchronized
     fun put(key: String, value: ImageBitmap) {
-        map[key] = value
+        cache.put(key, value)
+    }
+
+    fun clear() {
+        cache.evictAll()
     }
 }
 
+private fun calculateInSampleSize(
+    outWidth: Int,
+    outHeight: Int,
+    maxDimensionPx: Int,
+): Int {
+    var sampleSize = 1
+    if (outHeight > maxDimensionPx || outWidth > maxDimensionPx) {
+        val halfHeight = outHeight / 2
+        val halfWidth = outWidth / 2
+        while ((halfHeight / sampleSize) >= maxDimensionPx && (halfWidth / sampleSize) >= maxDimensionPx) {
+            sampleSize *= 2
+        }
+    }
+    return sampleSize.coerceAtLeast(1)
+}
+
 @Composable
-fun rememberDecodedDataUriBitmap(dataUri: String): ImageBitmap? {
-    val cached = remember(dataUri) { DataUriBitmapCache.get(dataUri) }
-    val state by produceState<ImageBitmap?>(initialValue = cached, key1 = dataUri) {
+fun rememberDecodedDataUriBitmap(
+    dataUri: String,
+    maxDimensionPx: Int = 512,
+): ImageBitmap? {
+    val cacheKey = remember(dataUri, maxDimensionPx) { "$maxDimensionPx|$dataUri" }
+    val cached = remember(cacheKey) { DataUriBitmapCache.get(cacheKey) }
+    val state by produceState<ImageBitmap?>(initialValue = cached, key1 = cacheKey) {
         if (value != null || !dataUri.startsWith("data:image/", ignoreCase = true)) return@produceState
-        val decoded = withContext(AppDispatchers.io) {
+        val decoded = withContext(AppDispatchers.compute) {
             runCatching {
                 val base64Part = dataUri.substringAfter("base64,", "")
                 if (base64Part.isBlank()) return@runCatching null
                 val bytes = Base64.decode(base64Part, Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDimensionPx)
+                    inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+                }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)?.asImageBitmap()
             }.getOrNull()
         }
         if (decoded != null) {
-            DataUriBitmapCache.put(dataUri, decoded)
+            DataUriBitmapCache.put(cacheKey, decoded)
             value = decoded
         }
     }
@@ -132,20 +162,27 @@ fun rememberDecodedDataUriBitmap(dataUri: String): ImageBitmap? {
 }
 
 private object DataUriBytesCache {
-    private const val MAX_ENTRIES = 16
-    private val map = object : LinkedHashMap<String, ByteArray>(MAX_ENTRIES, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean {
-            return size > MAX_ENTRIES
-        }
+    // Cap raw animated data-URI byte payloads at 4 MB total
+    private const val MAX_BYTES_KB = 4 * 1024
+    private val cache = object : android.util.LruCache<String, ByteArray>(MAX_BYTES_KB) {
+        override fun sizeOf(key: String, value: ByteArray): Int = (value.size / 1024).coerceAtLeast(1)
     }
 
-    @Synchronized
-    fun get(key: String): ByteArray? = map[key]
+    fun get(key: String): ByteArray? = cache.get(key)
 
-    @Synchronized
     fun put(key: String, value: ByteArray) {
-        map[key] = value
+        cache.put(key, value)
     }
+
+    fun clear() {
+        cache.evictAll()
+    }
+}
+
+fun clearCosmeticCaches() {
+    DataUriBitmapCache.clear()
+    DataUriBytesCache.clear()
+    clearVideoPosterCache()
 }
 
 @Composable
@@ -153,7 +190,7 @@ fun rememberDecodedDataUriBytes(dataUri: String): ByteArray? {
     val cached = remember(dataUri) { DataUriBytesCache.get(dataUri) }
     val state by produceState<ByteArray?>(initialValue = cached, key1 = dataUri) {
         if (value != null || !dataUri.startsWith("data:image/", ignoreCase = true)) return@produceState
-        val decoded = withContext(AppDispatchers.io) {
+        val decoded = withContext(AppDispatchers.compute) {
             runCatching {
                 val base64Part = dataUri.substringAfter("base64,", "")
                 if (base64Part.isBlank()) return@runCatching null
@@ -175,11 +212,14 @@ fun parseHexColorOrFallback(hex: String?, fallback: Color): Color {
     }.getOrElse { fallback }
 }
 
+private val HexagonPolygonShape: Shape = regularPolygonShape(sides = 6, rotationDeg = -90f)
+private val OctagonPolygonShape: Shape = regularPolygonShape(sides = 8, rotationDeg = -22.5f)
+
 fun frameShapeFor(shape: FrameShape, sizeDp: Dp): Shape = when (shape) {
     FrameShape.CIRCLE -> CircleShape
     FrameShape.SQUIRCLE -> RoundedCornerShape(sizeDp * 0.27f)
-    FrameShape.HEXAGON -> regularPolygonShape(sides = 6, rotationDeg = -90f)
-    FrameShape.OCTAGON -> regularPolygonShape(sides = 8, rotationDeg = -22.5f)
+    FrameShape.HEXAGON -> HexagonPolygonShape
+    FrameShape.OCTAGON -> OctagonPolygonShape
 }
 
 private fun regularPolygonShape(sides: Int, rotationDeg: Float): Shape = GenericShape { size, _ ->
@@ -207,8 +247,16 @@ fun ProfileAvatarImage(
 ) {
     val presetTheme = LocalArcticTheme.current
     val fallbackPreset = remember(avatarValue) { ProfileArtworkCatalog.findAvatar(avatarValue) }
-    val gradStart = parseHexColorOrFallback(fallbackPreset.gradientStartHex, presetTheme.bgTop)
-    val gradEnd = parseHexColorOrFallback(fallbackPreset.gradientEndHex, presetTheme.primaryAccent)
+    val bgBrush = remember(
+        fallbackPreset.gradientStartHex,
+        fallbackPreset.gradientEndHex,
+        presetTheme.bgTop,
+        presetTheme.primaryAccent,
+    ) {
+        val gradStart = parseHexColorOrFallback(fallbackPreset.gradientStartHex, presetTheme.bgTop)
+        val gradEnd = parseHexColorOrFallback(fallbackPreset.gradientEndHex, presetTheme.primaryAccent)
+        Brush.linearGradient(colors = listOf(gradStart, gradEnd))
+    }
     val initialText = remember(username, avatarType, fallbackPreset) {
         if (avatarType == MediaSourceType.PRESET && fallbackPreset.drawableRes == null) {
             fallbackPreset.glyphTag
@@ -218,9 +266,7 @@ fun ProfileAvatarImage(
     }
 
     Box(
-        modifier = modifier.background(
-            Brush.linearGradient(colors = listOf(gradStart, gradEnd)),
-        ),
+        modifier = modifier.background(bgBrush),
         contentAlignment = Alignment.Center,
     ) {
         // Fallback monogram underneath remote/decoded layers

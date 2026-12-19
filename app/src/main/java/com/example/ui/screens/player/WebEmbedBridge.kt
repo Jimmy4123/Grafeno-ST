@@ -468,6 +468,7 @@ object WebEmbedBridge {
         normalizedX: Float = 0.5f,
         normalizedY: Float = 0.5f,
     ): Boolean {
+        if (!webView.isAttachedToWindow) return false
         val width = webView.width
         val height = webView.height
         if (width <= 0 || height <= 0) return false
@@ -478,59 +479,88 @@ object WebEmbedBridge {
         val tapY = (height * normalizedY + jitterY).coerceIn(8f, (height - 8).toFloat())
 
         val downTime = SystemClock.uptimeMillis()
-        val downEvent = MotionEvent.obtain(
-            downTime,
-            downTime,
-            MotionEvent.ACTION_DOWN,
-            tapX,
-            tapY,
-            0,
-        ).apply {
-            source = InputDevice.SOURCE_TOUCHSCREEN
-        }
+        var sentDown = false
+        var completed = false
+
         try {
-            webView.dispatchTouchEvent(downEvent)
+            val downEvent = MotionEvent.obtain(
+                downTime,
+                downTime,
+                MotionEvent.ACTION_DOWN,
+                tapX,
+                tapY,
+                0,
+            ).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
+            try {
+                if (!webView.isAttachedToWindow) return false
+                webView.dispatchTouchEvent(downEvent)
+                sentDown = true
+            } finally {
+                downEvent.recycle()
+            }
+
+            val pressDurationMs = Random.nextLong(55L, 95L)
+            delay(pressDurationMs / 2L)
+
+            if (!webView.isAttachedToWindow) return false
+            val moveTime = SystemClock.uptimeMillis()
+            val moveEvent = MotionEvent.obtain(
+                downTime,
+                moveTime,
+                MotionEvent.ACTION_MOVE,
+                tapX + 0.8f,
+                tapY + 0.6f,
+                0,
+            ).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
+            try {
+                webView.dispatchTouchEvent(moveEvent)
+            } finally {
+                moveEvent.recycle()
+            }
+
+            delay(pressDurationMs - (pressDurationMs / 2L))
+
+            if (!webView.isAttachedToWindow) return false
+            val upTime = SystemClock.uptimeMillis()
+            val upEvent = MotionEvent.obtain(
+                downTime,
+                upTime,
+                MotionEvent.ACTION_UP,
+                tapX + 0.8f,
+                tapY + 0.6f,
+                0,
+            ).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
+            return try {
+                val handled = webView.dispatchTouchEvent(upEvent)
+                completed = true
+                handled
+            } finally {
+                upEvent.recycle()
+            }
         } finally {
-            downEvent.recycle()
-        }
-
-        val pressDurationMs = Random.nextLong(55L, 95L)
-        delay(pressDurationMs / 2L)
-
-        val moveTime = SystemClock.uptimeMillis()
-        val moveEvent = MotionEvent.obtain(
-            downTime,
-            moveTime,
-            MotionEvent.ACTION_MOVE,
-            tapX + 0.8f,
-            tapY + 0.6f,
-            0,
-        ).apply {
-            source = InputDevice.SOURCE_TOUCHSCREEN
-        }
-        try {
-            webView.dispatchTouchEvent(moveEvent)
-        } finally {
-            moveEvent.recycle()
-        }
-
-        delay(pressDurationMs - (pressDurationMs / 2L))
-
-        val upTime = SystemClock.uptimeMillis()
-        val upEvent = MotionEvent.obtain(
-            downTime,
-            upTime,
-            MotionEvent.ACTION_UP,
-            tapX + 0.8f,
-            tapY + 0.6f,
-            0,
-        ).apply {
-            source = InputDevice.SOURCE_TOUCHSCREEN
-        }
-        return try {
-            webView.dispatchTouchEvent(upEvent)
-        } finally {
-            upEvent.recycle()
+            if (sentDown && !completed && webView.isAttachedToWindow) {
+                val cancelEvent = MotionEvent.obtain(
+                    downTime,
+                    SystemClock.uptimeMillis(),
+                    MotionEvent.ACTION_CANCEL,
+                    tapX,
+                    tapY,
+                    0,
+                ).apply {
+                    source = InputDevice.SOURCE_TOUCHSCREEN
+                }
+                try {
+                    runCatching { webView.dispatchTouchEvent(cancelEvent) }
+                } finally {
+                    cancelEvent.recycle()
+                }
+            }
         }
     }
 }

@@ -1,5 +1,7 @@
 package com.example.ui.theme
 
+import android.app.ActivityManager
+import android.content.Context
 import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -16,6 +18,7 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalContext
 
 /**
  * Shared single-layer backdrop capture state for real-time optical blur
@@ -36,8 +39,18 @@ class BackdropCaptureState(
 val LocalBackdropCapture = staticCompositionLocalOf<BackdropCaptureState?> { null }
 
 @Composable
+fun rememberSupportsRealtimeBlur(enabled: Boolean = LocalAppDesign.current.elevation.useOpticalBlur): Boolean {
+    if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+    val context = LocalContext.current
+    val isLowRam = remember(context) {
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
+    }
+    return !isLowRam
+}
+
+@Composable
 fun rememberBackdropCaptureState(enabled: Boolean): BackdropCaptureState? {
-    if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+    if (!rememberSupportsRealtimeBlur(enabled)) return null
     val layer = rememberGraphicsLayer()
     return remember(layer) { BackdropCaptureState(layer) }
 }
@@ -46,7 +59,10 @@ fun Modifier.backdropSource(captureState: BackdropCaptureState?): Modifier {
     val layer = captureState?.layer ?: return this
     return this
         .onGloballyPositioned { coords ->
-            captureState.rootOriginInWindow = coords.positionInWindow()
+            val pos = coords.positionInWindow()
+            if (captureState.rootOriginInWindow != pos) {
+                captureState.rootOriginInWindow = pos
+            }
         }
         .drawWithContent {
             layer.record {

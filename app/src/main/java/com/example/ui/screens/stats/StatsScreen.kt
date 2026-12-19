@@ -74,6 +74,7 @@ import com.example.domain.model.TelemetryCategory
 import com.example.domain.model.TopTitleMetric
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.KoriPalette
+import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.LocalArcticTheme
 import kotlin.math.abs
 
@@ -894,9 +895,10 @@ fun StatPillCard(
     modifier: Modifier = Modifier,
 ) {
     val preset = LocalArcticTheme.current
+    val design = LocalAppDesign.current
     GlassCard(
         modifier = modifier,
-        shape = RoundedCornerShape(20.dp),
+        shape = design.shapes.cardCompact,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

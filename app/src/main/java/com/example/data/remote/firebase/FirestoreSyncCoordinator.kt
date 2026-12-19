@@ -85,13 +85,28 @@ class FirestoreSyncCoordinator(
                 val previousUid = preferences.getLastSyncedUid()
                 val lastScope = preferences.getLastActiveScope()
 
-                // Probe cloud before deciding whether local Room/guest draft belongs to this account
-                val remoteProfileProbe = firestoreRepo.getUserProfile(uid).getOrNull()
-                val remotePublicProbe = communityRepo?.getOwnPublicProfileOnce()?.getOrNull()
+                // Probe cloud before deciding whether local Room/guest draft belongs to this account.
+                // Never treat a network/offline read error as a missing remote profile.
+                val remoteProfileResult = firestoreRepo.getUserProfile(uid)
+                val remotePublicResult = communityRepo?.getOwnPublicProfileOnce()
+                val sameAccount = previousUid == uid
+                if (remoteProfileResult.isFailure || remotePublicResult?.isFailure == true) {
+                    val failure = remoteProfileResult.exceptionOrNull()
+                        ?: remotePublicResult?.exceptionOrNull()
+                    if (!sameAccount) {
+                        _syncState.value = CloudSyncState.Error(
+                            failure?.localizedMessage ?: "Sin conexión para verificar tu cuenta en la nube.",
+                        )
+                        return
+                    }
+                    throw failure ?: IllegalStateException("No se pudo leer el perfil remoto.")
+                }
+
+                val remoteProfileProbe = remoteProfileResult.getOrNull()
+                val remotePublicProbe = remotePublicResult?.getOrNull()
                 val isGuestOnboardingNewAccount = lastScope == "guest" &&
                     remoteProfileProbe == null &&
                     remotePublicProbe == null
-                val sameAccount = previousUid == uid
 
                 if (!sameAccount && !isGuestOnboardingNewAccount) {
                     dao.clearSavedAnime()
@@ -167,6 +182,7 @@ class FirestoreSyncCoordinator(
             dao.clearSavedAnime()
             dao.clearWatchHistory()
             dao.clearPlaybackSessions()
+            dao.clearSearchHistory()
             _syncState.value = CloudSyncState.Idle
         }
     }

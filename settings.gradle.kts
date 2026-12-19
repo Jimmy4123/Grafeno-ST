@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "KoriAnime"
+rootProject.name = "Grafeno ST"
 
 include(":app")

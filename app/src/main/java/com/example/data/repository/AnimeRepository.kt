@@ -155,7 +155,7 @@ class AnimeRepository(
             slug = slug,
             bypassCache = bypassCache,
         )
-        if (detail.genres.isNotEmpty() && dao.getSavedEntry(slug) != null) {
+        if (detail.genres.isNotEmpty() && (dao.getSavedEntry(detail.slug) != null || dao.getSavedEntry(slug) != null)) {
             preferences.saveAnimeGenres(detail.slug, detail.genres)
         }
         return detail
@@ -810,6 +810,12 @@ class AnimeRepository(
     suspend fun clearAllCache() = withContext(AppDispatchers.io) {
         httpClient.clearCaches()
         prewarmEngine.clearMemoryCaches()
+        com.example.ui.components.clearCosmeticCaches()
+        listOf("banner_audio", "banner_video", "banner_video_transcode").forEach { dirName ->
+            runCatching {
+                java.io.File(context.cacheDir, dirName).takeIf { it.exists() }?.deleteRecursively()
+            }
+        }
         runCatching {
             val loader = context.imageLoader
             loader.memoryCache?.clear()
