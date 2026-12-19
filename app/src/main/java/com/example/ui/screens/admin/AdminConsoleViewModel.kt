@@ -597,6 +597,44 @@ class AdminConsoleViewModel(
         }
     }
 
+    // --- Admin Identity & Exclusive Customization ---
+
+    fun saveAdminIdentityStyle(
+        targetUserId: String,
+        style: com.example.domain.model.AdminIdentityStyle,
+        resetToGoldDefault: Boolean = false,
+        onSaved: (com.example.domain.model.AdminIdentityStyle) -> Unit = {},
+    ) {
+        if (!requireCap({ it.canCustomizeIdentity }, "Sin permisos para personalizar identidad.")) return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = adminRepo.updateAdminIdentityStyle(
+                targetUserId = targetUserId,
+                style = style,
+                resetToGoldDefault = resetToGoldDefault,
+            )
+            if (res.isSuccess) {
+                postNotice(
+                    message = if (resetToGoldDefault) {
+                        "Identidad restaurada al dorado predeterminado."
+                    } else {
+                        "Personalización exclusiva guardada."
+                    },
+                    severity = NotificationSeverity.SUCCESS,
+                    dedupKey = "admin_identity_save",
+                )
+                onSaved(res.getOrThrow())
+            } else {
+                postNotice(
+                    message = res.exceptionOrNull()?.localizedMessage ?: "No se pudo guardar la personalización.",
+                    severity = NotificationSeverity.ERROR,
+                    dedupKey = "admin_identity_err",
+                )
+            }
+            _busy.value = false
+        }
+    }
+
     companion object {
         fun factory(
             communityRepo: CommunityProfileRepository,

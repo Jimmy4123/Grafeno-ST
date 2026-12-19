@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.core.concurrency.AppDispatchers
+import com.example.core.media.ProfileMediaFormatUtils
 import com.example.core.network.UrlSecurity
 import com.example.domain.model.BannerGradientConfig
 import com.example.domain.model.BannerGradientStyle
@@ -124,6 +125,43 @@ fun rememberDecodedDataUriBitmap(dataUri: String): ImageBitmap? {
         }
         if (decoded != null) {
             DataUriBitmapCache.put(dataUri, decoded)
+            value = decoded
+        }
+    }
+    return state
+}
+
+private object DataUriBytesCache {
+    private const val MAX_ENTRIES = 16
+    private val map = object : LinkedHashMap<String, ByteArray>(MAX_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean {
+            return size > MAX_ENTRIES
+        }
+    }
+
+    @Synchronized
+    fun get(key: String): ByteArray? = map[key]
+
+    @Synchronized
+    fun put(key: String, value: ByteArray) {
+        map[key] = value
+    }
+}
+
+@Composable
+fun rememberDecodedDataUriBytes(dataUri: String): ByteArray? {
+    val cached = remember(dataUri) { DataUriBytesCache.get(dataUri) }
+    val state by produceState<ByteArray?>(initialValue = cached, key1 = dataUri) {
+        if (value != null || !dataUri.startsWith("data:image/", ignoreCase = true)) return@produceState
+        val decoded = withContext(AppDispatchers.io) {
+            runCatching {
+                val base64Part = dataUri.substringAfter("base64,", "")
+                if (base64Part.isBlank()) return@runCatching null
+                Base64.decode(base64Part, Base64.DEFAULT)
+            }.getOrNull()
+        }
+        if (decoded != null) {
+            DataUriBytesCache.put(dataUri, decoded)
             value = decoded
         }
     }
@@ -216,14 +254,33 @@ fun ProfileAvatarImage(
             }
 
             MediaSourceType.DATA_URI -> {
-                val bitmap = rememberDecodedDataUriBitmap(avatarValue)
-                if (bitmap != null) {
-                    Image(
-                        bitmap = bitmap,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                if (ProfileMediaFormatUtils.isPotentiallyAnimatedImageValue(avatarValue)) {
+                    val bytes = rememberDecodedDataUriBytes(avatarValue)
+                    if (bytes != null) {
+                        val context = LocalContext.current
+                        val request = remember(bytes, context) {
+                            ImageRequest.Builder(context)
+                                .data(bytes)
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = request,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                } else {
+                    val bitmap = rememberDecodedDataUriBitmap(avatarValue)
+                    if (bitmap != null) {
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             }
 
@@ -310,7 +367,13 @@ fun ModularFramedAvatar(
         else -> (cfg.strokeWidthDp + if (cfg.doubleRing) 4f else 2f).dp
     }
     val innerSize = (baseSize - (paddingForFrame * 2)).coerceAtLeast(22.dp)
-    val innerShape = remember(cfg.shape, innerSize) { frameShapeFor(cfg.shape, innerSize) }
+    val innerShape = remember(cfg.shape, innerSize, isNoFrame, hasCustomFrameMedia) {
+        if (isNoFrame || hasCustomFrameMedia) {
+            CircleShape
+        } else {
+            frameShapeFor(cfg.shape, innerSize)
+        }
+    }
 
     val clickModifier = if (onClick != null) {
         Modifier
@@ -357,14 +420,33 @@ fun ModularFramedAvatar(
         } else if (hasCustomFrameMedia) {
             when (frameMediaType) {
                 MediaSourceType.DATA_URI -> {
-                    val bitmap = rememberDecodedDataUriBitmap(frameMediaValue)
-                    if (bitmap != null) {
-                        Image(
-                            bitmap = bitmap,
-                            contentDescription = null,
-                            contentScale = ContentScale.Fit,
-                            modifier = frameLayerModifier,
-                        )
+                    if (ProfileMediaFormatUtils.isPotentiallyAnimatedImageValue(frameMediaValue)) {
+                        val bytes = rememberDecodedDataUriBytes(frameMediaValue)
+                        if (bytes != null) {
+                            val context = LocalContext.current
+                            val request = remember(bytes, context) {
+                                ImageRequest.Builder(context)
+                                    .data(bytes)
+                                    .crossfade(false)
+                                    .build()
+                            }
+                            AsyncImage(
+                                model = request,
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = frameLayerModifier,
+                            )
+                        }
+                    } else {
+                        val bitmap = rememberDecodedDataUriBitmap(frameMediaValue)
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap,
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = frameLayerModifier,
+                            )
+                        }
                     }
                 }
 
@@ -651,6 +733,9 @@ fun ProfileBannerBackdrop(
     animate: Boolean = true,
     drawBottomScrim: Boolean = true,
     seamlessEdgeFade: Boolean = false,
+    playVideo: Boolean = true,
+    videoMuted: Boolean = true,
+    videoVolume: Float = 0.8f,
 ) {
     val presetTheme = LocalArcticTheme.current
     val bannerPreset = remember(bannerValue) { ProfileArtworkCatalog.findBanner(bannerValue) }
@@ -723,8 +808,37 @@ fun ProfileBannerBackdrop(
                 scaleY = safeZoom
             }
 
-        when (bannerType) {
-            MediaSourceType.PRESET -> {
+        val isVideoBanner = (bannerType == MediaSourceType.DATA_URI && ProfileMediaFormatUtils.isVideoDataUri(bannerValue)) ||
+            (bannerType == MediaSourceType.HTTPS_URL && ProfileMediaFormatUtils.isVideoUrl(bannerValue))
+
+        when {
+            isVideoBanner -> {
+                val context = LocalContext.current
+                val poster by rememberVideoBannerPoster(context, bannerValue)
+                if (poster != null) {
+                    Image(
+                        bitmap = poster!!,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alignment = focalAlignment,
+                        modifier = mediaZoomModifier,
+                    )
+                }
+                if (playVideo) {
+                    ProfileBannerVideoSurface(
+                        mediaValue = bannerValue,
+                        enabled = true,
+                        muted = videoMuted,
+                        volume = videoVolume,
+                        alignX = bannerAlignX,
+                        alignY = bannerAlignY,
+                        zoom = safeZoom,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
+            bannerType == MediaSourceType.PRESET -> {
                 val resId = bannerPreset.drawableRes
                 if (resId != null) {
                     val context = LocalContext.current
@@ -744,20 +858,40 @@ fun ProfileBannerBackdrop(
                 }
             }
 
-            MediaSourceType.DATA_URI -> {
-                val bitmap = rememberDecodedDataUriBitmap(bannerValue)
-                if (bitmap != null) {
-                    Image(
-                        bitmap = bitmap,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        alignment = focalAlignment,
-                        modifier = mediaZoomModifier,
-                    )
+            bannerType == MediaSourceType.DATA_URI -> {
+                if (ProfileMediaFormatUtils.isPotentiallyAnimatedImageValue(bannerValue)) {
+                    val bytes = rememberDecodedDataUriBytes(bannerValue)
+                    if (bytes != null) {
+                        val context = LocalContext.current
+                        val request = remember(bytes, context) {
+                            ImageRequest.Builder(context)
+                                .data(bytes)
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = request,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alignment = focalAlignment,
+                            modifier = mediaZoomModifier,
+                        )
+                    }
+                } else {
+                    val bitmap = rememberDecodedDataUriBitmap(bannerValue)
+                    if (bitmap != null) {
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alignment = focalAlignment,
+                            modifier = mediaZoomModifier,
+                        )
+                    }
                 }
             }
 
-            MediaSourceType.HTTPS_URL -> {
+            bannerType == MediaSourceType.HTTPS_URL -> {
                 val safeUrl = remember(bannerValue) { UrlSecurity.validatePublicHttpsUrl(bannerValue) }
                 if (safeUrl != null) {
                     val context = LocalContext.current
@@ -1334,24 +1468,53 @@ fun GlobalCommentIdentityHeader(
     subtitle: String = "Hace un momento",
     modifier: Modifier = Modifier,
     animate: Boolean = true,
+    shape: Shape = RoundedCornerShape(14.dp),
+    showBorder: Boolean = true,
+    compactCommentMode: Boolean = false,
+    isKnownAdmin: Boolean = false,
+    identityOverride: com.example.domain.model.AdminIdentityStyle? = null,
     onAuthorClick: (() -> Unit)? = null,
 ) {
     val presetTheme = LocalArcticTheme.current
-    val primaryColor = parseHexColorOrFallback(profile.activeFrame.primaryColorHex, presetTheme.primaryAccent)
-    val badgeText = profile.badges.firstOrNull { !it.equals("Otaku", ignoreCase = true) }
+    val identity = remember(profile, identityOverride, isKnownAdmin) {
+        identityOverride ?: com.example.domain.model.AdminIdentityCatalog.resolveEffective(profile, isKnownAdmin)
+    }
+    val primaryColor = remember(identity.commentHeaderAccentHex, profile.activeFrame.primaryColorHex, presetTheme.primaryAccent) {
+        if (identity.commentHeaderAccentHex.isNotBlank()) {
+            parseIdentityHex(identity.commentHeaderAccentHex, presetTheme.primaryAccent)
+        } else {
+            parseHexColorOrFallback(profile.activeFrame.primaryColorHex, presetTheme.primaryAccent)
+        }
+    }
+    val veilTint = remember(identity.bannerVeilHex, identity.bannerVeilAlpha) {
+        if (identity.bannerVeilHex.isNotBlank() && identity.bannerVeilAlpha > 0.01f) {
+            parseIdentityHex(identity.bannerVeilHex, Color.Transparent).copy(alpha = identity.bannerVeilAlpha)
+        } else {
+            Color.Transparent
+        }
+    }
     val placement = remember(profile.placementConfig, profile.frameScale, profile.bannerAlignX, profile.bannerAlignY) {
         profile.effectiveProfilePlacement
+    }
+    val handleText = remember(profile.formattedHandle, profile.username) {
+        profile.formattedHandle.ifBlank { profile.username }
     }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .border(1.dp, primaryColor.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
+            .clip(shape)
+            .then(
+                if (showBorder) {
+                    Modifier.border(0.75.dp, primaryColor.copy(alpha = 0.24f), shape)
+                } else {
+                    Modifier
+                },
+            )
             .then(
                 if (onAuthorClick != null) {
                     Modifier
-                        .heightIn(min = 52.dp)
+                        .heightIn(min = 48.dp)
                         .clickable(role = Role.Button, onClick = onAuthorClick)
                 } else {
                     Modifier
@@ -1366,6 +1529,8 @@ fun GlobalCommentIdentityHeader(
             bannerAlignY = placement.commentBannerAlignY,
             bannerZoom = placement.commentBannerZoom,
             animate = animate,
+            playVideo = false,
+            videoMuted = true,
             modifier = Modifier.matchParentSize(),
         )
         Box(
@@ -1374,18 +1539,25 @@ fun GlobalCommentIdentityHeader(
                 .background(
                     Brush.horizontalGradient(
                         colorStops = arrayOf(
-                            0.0f to presetTheme.bgBottom.copy(alpha = 0.86f),
-                            0.55f to presetTheme.bgMid.copy(alpha = 0.72f),
-                            1.0f to presetTheme.bgTop.copy(alpha = 0.56f),
+                            0.0f to presetTheme.bgBottom.copy(alpha = 0.88f),
+                            0.55f to presetTheme.bgMid.copy(alpha = 0.74f),
+                            1.0f to presetTheme.bgTop.copy(alpha = 0.58f),
                         ),
                     ),
                 ),
         )
+        if (veilTint != Color.Transparent) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(veilTint),
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 10.dp, vertical = if (compactCommentMode) 8.dp else 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ModularFramedAvatar(
@@ -1393,7 +1565,7 @@ fun GlobalCommentIdentityHeader(
                 avatarValue = profile.avatarValue,
                 username = profile.username,
                 frameConfig = profile.activeFrame,
-                size = 44.dp,
+                size = 32.dp,
                 frameScale = placement.commentScale,
                 frameOffsetX = placement.commentOffsetX,
                 frameOffsetY = placement.commentOffsetY,
@@ -1401,56 +1573,51 @@ fun GlobalCommentIdentityHeader(
                 frameMediaValue = profile.frameMediaValue,
                 animate = animate,
             )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            if (compactCommentMode) {
+                VerifiedIdentityName(
+                    text = handleText,
+                    profile = profile,
+                    styleOverride = identity,
+                    isKnownAdmin = isKnownAdmin,
+                    textStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
+                    defaultColor = KoriPalette.TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    badgeSize = 14.dp,
+                    animateBadge = animate,
+                    showPresenceDot = false,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
-                    Text(
+                    VerifiedIdentityName(
                         text = profile.username,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = KoriPalette.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        profile = profile,
+                        styleOverride = identity,
+                        isKnownAdmin = isKnownAdmin,
+                        textStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                        defaultColor = KoriPalette.TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        badgeSize = 14.dp,
+                        animateBadge = animate,
                     )
-                    if (profile.formattedHandle.isNotBlank()) {
-                        Text(
-                            text = profile.formattedHandle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = presetTheme.primaryAccent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
-                    if (!badgeText.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = primaryColor.copy(alpha = 0.18f),
-                            border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.45f)),
-                        ) {
-                            Text(
-                                text = badgeText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = primaryColor,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                            )
+                    val metaLine = remember(profile.formattedHandle, subtitle) {
+                        if (profile.formattedHandle.isNotBlank() && subtitle.isNotBlank()) {
+                            "${profile.formattedHandle} · $subtitle"
+                        } else {
+                            profile.formattedHandle.ifBlank { subtitle }
                         }
                     }
+                    Text(
+                        text = metaLine,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = KoriPalette.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = KoriPalette.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
     }

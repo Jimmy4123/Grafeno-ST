@@ -1728,6 +1728,88 @@ test("PublicUserProfile & StoreCosmeticItem: placementConfig, bannerAudio, and c
       updatedAt: ts,
     })
   );
+
+  // Admin can publish WebM video banner up to 380,000 chars
+  const validWebmBanner = "data:video/webm;base64," + "A".repeat(280000);
+  await assertSucceeds(
+    superAdminDb.collection("store_cosmetics").doc("banner_webm_01").set({
+      itemId: "banner_webm_01",
+      category: "BANNER",
+      title: "Banner WebM",
+      description: "Banner de video WebM comprimido (<=5s).",
+      rarity: "LIMITED",
+      pricePoints: 420,
+      mediaType: "DATA_URI",
+      mediaValue: validWebmBanner,
+      frameConfig: validFrameConfig(),
+      effectConfig: validEffectConfig(),
+      placementConfig: validPlacement,
+      bannerAudio: {
+        sourceType: "NONE",
+        audioValue: "",
+        title: "",
+        mimeType: "",
+        volume: 0.72,
+        loop: true,
+      },
+      active: true,
+      featured: true,
+      createdBy: ADMIN_EMAIL,
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Oversized store mediaValue (> 380,000 chars) is rejected
+  await assertFails(
+    superAdminDb.collection("store_cosmetics").doc("banner_webm_too_big").set({
+      itemId: "banner_webm_too_big",
+      category: "BANNER",
+      title: "Banner Enorme",
+      description: "Excede el límite.",
+      rarity: "LIMITED",
+      pricePoints: 420,
+      mediaType: "DATA_URI",
+      mediaValue: "data:video/webm;base64," + "A".repeat(380000),
+      frameConfig: validFrameConfig(),
+      effectConfig: validEffectConfig(),
+      placementConfig: validPlacement,
+      bannerAudio: {
+        sourceType: "NONE",
+        audioValue: "",
+        title: "",
+        mimeType: "",
+        volume: 0.72,
+        loop: true,
+      },
+      active: true,
+      featured: false,
+      createdBy: ADMIN_EMAIL,
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Profile owner can save WebM video banner <= 380,000 chars, and > 380,000 chars is rejected
+  await assertSucceeds(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).update({
+      bannerType: "DATA_URI",
+      bannerValue: validWebmBanner,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).update({
+      bannerType: "DATA_URI",
+      bannerValue: "data:video/webm;base64," + "A".repeat(380000),
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(90),
+    })
+  );
 });
 
 test("episode_comments: public read, auth/anti-injection/rate-limit/ban enforcement, likes, replies, soft-delete, and reports", async () => {
@@ -2163,3 +2245,235 @@ test("public_profiles: full 40-field Android payload create, update, atomic hand
 
 
 
+
+test("AdminIdentity: regular users cannot forge adminIdentity; Super Admin and canCustomizeIdentity admins can write validated style", async () => {
+  const ADMIN_EMAIL = "saoblood77@gmail.com";
+  const adminDb = testEnv
+    .authenticatedContext("super_admin_id", {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+  const modUid = "mod_custom_id";
+  const modDb = testEnv
+    .authenticatedContext(modUid, {
+      email: "mod@example.com",
+      email_verified: true,
+    })
+    .firestore();
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, {
+      email: "alice@example.com",
+      email_verified: true,
+    })
+    .firestore();
+
+  const sampleIdentity = {
+    enabled: true,
+    isAdminIdentity: true,
+    iconId: "crown_classic",
+    iconPrimaryHex: "#F5B942",
+    iconSecondaryHex: "#FFE082",
+    iconUseGradient: true,
+    iconContainer: "GLOW_HALO",
+    iconScale: 1.12,
+    iconAnimation: "SHIMMER_SWEEP",
+    nameColorMode: "GRADIENT",
+    namePrimaryHex: "#FFE082",
+    nameSecondaryHex: "#F59E0B",
+    nameGlowStrength: 0.25,
+    nameBoldBoost: true,
+    handleAccentHex: "#F5B942",
+    handleHighlight: true,
+    cardBorderStyle: "GOLD_METALLIC",
+    cardBorderHex: "#F5B942",
+    cardBorderSecondaryHex: "#FFE082",
+    bannerVeilHex: "#F5B942",
+    bannerVeilAlpha: 0.08,
+    commentHeaderAccentHex: "#F5B942",
+    staffTitle: "Fundador",
+    staffTitleStyle: "METALLIC_OUTLINE",
+    staffTitleHex: "#F5B942",
+    presenceStyle: "PULSING_DOT",
+    presenceColorHex: "#F5B942",
+    presenceLabel: "Activo",
+  };
+
+  // Alice creates a normal profile and cannot forge adminIdentity
+  await assertSucceeds(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).set(validPublicProfilePayload(ALICE_UID))
+  );
+  await assertFails(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).update({
+      adminIdentity: sampleIdentity,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Super Admin grants delegated role with canCustomizeIdentity
+  await assertSucceeds(
+    adminDb.collection("admin_roles").doc(modUid).set({
+      userId: modUid,
+      email: "mod@example.com",
+      displayLabel: "Curador",
+      canManageCatalog: false,
+      canManageEvents: false,
+      canManageEconomy: false,
+      canGrantRewards: false,
+      canModerateUsers: false,
+      canCustomizeIdentity: true,
+      active: true,
+      grantedBy: ADMIN_EMAIL,
+      updatedAtMs: Date.now(),
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Delegated admin creates own profile and updates own adminIdentity
+  await assertSucceeds(
+    modDb.collection("public_profiles").doc(modUid).set(validPublicProfilePayload(modUid))
+  );
+  await assertSucceeds(
+    modDb.collection("public_profiles").doc(modUid).update({
+      adminIdentity: { ...sampleIdentity, staffTitle: "Curador" },
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(90),
+    })
+  );
+
+  // Delegated admin cannot modify someone else's adminIdentity
+  await assertFails(
+    modDb.collection("public_profiles").doc(ALICE_UID).update({
+      adminIdentity: sampleIdentity,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(80),
+    })
+  );
+
+  // Super Admin CAN customize another profile's adminIdentity
+  await assertSucceeds(
+    adminDb.collection("public_profiles").doc(modUid).update({
+      adminIdentity: sampleIdentity,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(70),
+    })
+  );
+
+  // Out-of-bounds staffTitle (> 20 chars) must fail
+  await assertFails(
+    adminDb.collection("public_profiles").doc(modUid).update({
+      adminIdentity: { ...sampleIdentity, staffTitle: "Titulo Demasiado Largo Para Regla" },
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(60),
+    })
+  );
+
+  // Full 40-field public_profiles doc updated ONLY with adminIdentity by Super Admin (self + other) and delegated admin
+  const adminSelfUid = "super_admin_id";
+  const buildFullProfile = (uid) => {
+    const t = pastDate(500);
+    return {
+      userId: uid,
+      username: "Admin Kori",
+      handle: `admin_${uid.slice(0, 6).toLowerCase()}`,
+      handleLower: `admin_${uid.slice(0, 6).toLowerCase()}`,
+      usernameLower: "admin kori",
+      bio: "Perfil completo con 40 campos.",
+      currentStatus: "En línea",
+      avatarType: "PRESET",
+      avatarValue: "avatar_cyber_fox",
+      bannerType: "PRESET",
+      bannerValue: "banner_aurora_torii",
+      bannerAlignX: 0.0,
+      bannerAlignY: 0.0,
+      frameScale: 1.0,
+      showPublicLibrary: true,
+      visibleStatuses: ["WATCHING", "COMPLETED", "PLAN_TO_WATCH"],
+      badges: ["Coleccionista"],
+      pinnedFavorites: [{ slug: "frieren", title: "Frieren", posterUrl: "https://example.com/p.jpg", categoryName: "TV Anime", score: 9.2 }],
+      genreStats: [{ genre: "Fantasía", count: 5, percentage: 100 }],
+      recentActivityTitle: "Frieren",
+      recentActivityDetail: "Visto ep 1",
+      totalWatchMinutes: 240,
+      activeFrame: validFrameConfig(),
+      activeEffect: validEffectConfig(),
+      bannerGradient: validBannerGradientConfig(),
+      frameMediaType: "PRESET",
+      frameMediaValue: "",
+      placementConfig: {
+        profileScale: 1.0,
+        profileOffsetX: 0.0,
+        profileOffsetY: 0.0,
+        bannerAlignX: 0.0,
+        bannerAlignY: 0.0,
+        bannerZoom: 1.0,
+        commentScale: 1.0,
+        commentOffsetX: 0.0,
+        commentOffsetY: 0.0,
+        commentBannerAlignX: 0.0,
+        commentBannerAlignY: 0.0,
+        commentBannerZoom: 1.0,
+      },
+      bannerAudio: {
+        sourceType: "NONE",
+        audioValue: "",
+        title: "",
+        mimeType: "audio/mpeg",
+        volume: 0.72,
+        loop: true,
+      },
+      equippedAvatarId: "",
+      equippedBannerId: "",
+      equippedFrameId: "",
+      equippedEffectId: "",
+      savedCount: 1,
+      watchingCount: 1,
+      completedCount: 0,
+      watchedEpisodesCount: 10,
+      updatedAtMs: Date.now(),
+      createdAt: t,
+      updatedAt: t,
+    };
+  };
+
+  await assertSucceeds(adminDb.collection("public_profiles").doc(adminSelfUid).set(buildFullProfile(adminSelfUid)));
+  await assertSucceeds(
+    adminDb.collection("public_profiles").doc(adminSelfUid).update({
+      adminIdentity: sampleIdentity,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(40),
+    })
+  );
+  // Second update with existing adminIdentity already in doc
+  await assertSucceeds(
+    adminDb.collection("public_profiles").doc(adminSelfUid).update({
+      adminIdentity: { ...sampleIdentity, iconId: "torii", staffTitle: "Admin" },
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(30),
+    })
+  );
+
+  // Full 40-field regular user cannot touch adminIdentity
+  const fullAliceUid = "alice_full_id";
+  const fullAliceDb = testEnv
+    .authenticatedContext(fullAliceUid, { email: "alice2@example.com", email_verified: true })
+    .firestore();
+  await assertSucceeds(fullAliceDb.collection("public_profiles").doc(fullAliceUid).set(buildFullProfile(fullAliceUid)));
+  await assertFails(
+    fullAliceDb.collection("public_profiles").doc(fullAliceUid).update({
+      adminIdentity: sampleIdentity,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(20),
+    })
+  );
+  // Super Admin can customize full 40-field profile of another user
+  await assertSucceeds(
+    adminDb.collection("public_profiles").doc(fullAliceUid).update({
+      adminIdentity: sampleIdentity,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(10),
+    })
+  );
+});

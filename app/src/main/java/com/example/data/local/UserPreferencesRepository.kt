@@ -305,6 +305,7 @@ class UserPreferencesRepository(private val context: Context) {
             put("equippedBannerId", p.equippedBannerId)
             put("equippedFrameId", p.equippedFrameId)
             put("equippedEffectId", p.equippedEffectId)
+            put("adminIdentity", encodeAdminIdentityJson(p.adminIdentity))
             put("updatedAtMs", p.updatedAtMs)
         }.toString()
     }
@@ -387,9 +388,29 @@ class UserPreferencesRepository(private val context: Context) {
                 equippedBannerId = obj.optString("equippedBannerId", ""),
                 equippedFrameId = obj.optString("equippedFrameId", ""),
                 equippedEffectId = obj.optString("equippedEffectId", ""),
+                adminIdentity = decodeAdminIdentityJson(obj.optJSONObject("adminIdentity")),
                 updatedAtMs = obj.optLong("updatedAtMs", 0L),
             )
         }.getOrElse { com.example.domain.model.PublicUserProfile() }
+
+    private fun encodeAdminIdentityJson(style: com.example.domain.model.AdminIdentityStyle): org.json.JSONObject {
+        val map = style.toFirestoreMap()
+        return org.json.JSONObject().apply {
+            map.forEach { (key, value) -> put(key, value) }
+        }
+    }
+
+    private fun decodeAdminIdentityJson(obj: org.json.JSONObject?): com.example.domain.model.AdminIdentityStyle {
+        if (obj == null) return com.example.domain.model.AdminIdentityStyle()
+        val map = buildMap<String, Any?> {
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                put(key, if (obj.isNull(key)) null else obj.opt(key))
+            }
+        }
+        return com.example.domain.model.AdminIdentityStyle.fromMap(map)
+    }
 
     private fun encodePinnedFavoritesJson(list: List<com.example.domain.model.PinnedFavoriteAnime>): org.json.JSONArray {
         val arr = org.json.JSONArray()

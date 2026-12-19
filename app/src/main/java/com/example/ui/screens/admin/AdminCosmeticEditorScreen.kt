@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -74,7 +75,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.media.ProfileMediaFormatUtils
 import com.example.core.network.UrlSecurity
+import com.example.data.local.AnimatedMediaProcessor
+import com.example.data.local.BannerVideoProcessor
 import com.example.data.local.ProfileAudioProcessor
 import com.example.data.local.ProfileImageKind
 import com.example.data.local.ProfileImageProcessor
@@ -177,10 +181,15 @@ fun AdminCosmeticEditorScreen(
     var formError by remember(initialItem) { mutableStateOf<String?>(null) }
     var pendingImportDraft by remember { mutableStateOf<ImportedMediaDraft?>(null) }
 
-    LaunchedEffect(previewTarget, category, bannerAudio.hasAudio) {
+    val isVideoBannerSelected = category == StoreCategory.BANNER &&
+        mediaType != MediaSourceType.PRESET &&
+        ProfileMediaFormatUtils.isVideoMediaValue(mediaValue)
+
+    LaunchedEffect(previewTarget, category, bannerAudio.hasAudio, isVideoBannerSelected) {
+        val hasPlayableAudio = bannerAudio.hasAudio || isVideoBannerSelected
         if (previewTarget != AdminCosmeticPreviewTarget.PROFILE ||
             category != StoreCategory.BANNER ||
-            !bannerAudio.hasAudio
+            !hasPlayableAudio
         ) {
             isAudioPreviewPlaying = false
         }
@@ -188,12 +197,15 @@ fun AdminCosmeticEditorScreen(
 
     ProfileBannerAudioPlayer(
         audioConfig = bannerAudio,
-        enabled = isAudioPreviewPlaying && previewTarget == AdminCosmeticPreviewTarget.PROFILE && category == StoreCategory.BANNER,
+        enabled = isAudioPreviewPlaying &&
+            previewTarget == AdminCosmeticPreviewTarget.PROFILE &&
+            category == StoreCategory.BANNER &&
+            !isVideoBannerSelected,
         muted = false,
     )
 
-    fun handlePickedImageUri(uri: android.net.Uri?) {
-        if (uri == null) return
+    fun handlePickedMediaUri(uri: android.net.Uri?) {
+        if (uri == null || isProcessingMedia) return
         val kind = when (category) {
             StoreCategory.BANNER -> ProfileImageKind.BANNER
             StoreCategory.FRAME -> ProfileImageKind.FRAME
@@ -202,28 +214,66 @@ fun AdminCosmeticEditorScreen(
         scope.launch {
             isProcessingMedia = true
             formError = null
-            ProfileImageProcessor.loadPreviewBitmap(context, uri, kind)
-                .onSuccess { previewBitmap ->
-                    pendingImportDraft = ImportedMediaDraft.ImageDraft(
-                        kind = kind,
-                        sourceBitmap = previewBitmap,
-                        initialPlacement = placementConfig.clamped(),
-                    )
+            val mime = context.contentResolver.getType(uri)?.trim()?.lowercase().orEmpty()
+            val handledAsSpecial = when {
+                kind == ProfileImageKind.BANNER && ProfileMediaFormatUtils.isVideoMime(mime) -> {
+                    BannerVideoProcessor.inspectVideo(context, uri)
+                        .onSuccess { videoMeta ->
+                            pendingImportDraft = ImportedMediaDraft.VideoBannerDraft(
+                                metadata = videoMeta,
+                                initialPlacement = placementConfig.clamped(),
+                            )
+                        }
+                        .onFailure { err ->
+                            formError = err.localizedMessage ?: "No se pudo leer el video seleccionado."
+                        }
+                    true
                 }
-                .onFailure { err ->
-                    formError = err.localizedMessage ?: "No se pudo procesar la imagen seleccionada."
+                else -> {
+                    val animResult = AnimatedMediaProcessor.inspectAnimatedOrVideo(context, uri)
+                    if (animResult.isFailure) {
+                        formError = animResult.exceptionOrNull()?.localizedMessage
+                            ?: "No se pudo procesar el archivo animado seleccionado."
+                        true
+                    } else {
+                        val animMeta = animResult.getOrNull()
+                        if (animMeta != null) {
+                            pendingImportDraft = ImportedMediaDraft.AnimatedImageDraft(
+                                kind = kind,
+                                metadata = animMeta,
+                                initialPlacement = placementConfig.clamped(),
+                            )
+                            true
+                        } else {
+                            false
+                        }
+                    }
                 }
+            }
+            if (!handledAsSpecial) {
+                ProfileImageProcessor.loadPreviewBitmap(context, uri, kind)
+                    .onSuccess { previewBitmap ->
+                        pendingImportDraft = ImportedMediaDraft.ImageDraft(
+                            kind = kind,
+                            sourceBitmap = previewBitmap,
+                            initialPlacement = placementConfig.clamped(),
+                        )
+                    }
+                    .onFailure { err ->
+                        formError = err.localizedMessage ?: "No se pudo procesar la imagen seleccionada."
+                    }
+            }
             isProcessingMedia = false
         }
     }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri -> handlePickedImageUri(uri) }
+    ) { uri -> handlePickedMediaUri(uri) }
 
     val imageFilePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
-    ) { uri -> handlePickedImageUri(uri) }
+    ) { uri -> handlePickedMediaUri(uri) }
 
     val audioFilePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -279,9 +329,13 @@ fun AdminCosmeticEditorScreen(
             draft = activeDraft,
             profileContext = previewProfile,
             onDismiss = { pendingImportDraft = null },
-            onCommitImage = { _, dataUri, updatedPlacement ->
+            onCommitImage = { committedKind, dataUri, updatedPlacement ->
                 mediaType = MediaSourceType.DATA_URI
                 mediaValue = dataUri
+                if (committedKind == ProfileImageKind.BANNER && ProfileMediaFormatUtils.isVideoDataUri(dataUri)) {
+                    bannerAudio = BannerAudioConfig()
+                    audioUrlInput = ""
+                }
                 placementConfig = updatedPlacement.clamped()
                 pendingImportDraft = null
             },
@@ -448,6 +502,8 @@ fun AdminCosmeticEditorScreen(
                                     bannerZoom = safePlacement.bannerZoom,
                                     drawBottomScrim = false,
                                     seamlessEdgeFade = true,
+                                    playVideo = previewTarget == AdminCosmeticPreviewTarget.PROFILE,
+                                    videoMuted = !isAudioPreviewPlaying || previewTarget != AdminCosmeticPreviewTarget.PROFILE,
                                     modifier = Modifier
                                         .align(Alignment.TopCenter)
                                         .fillMaxWidth()
@@ -458,7 +514,7 @@ fun AdminCosmeticEditorScreen(
                                     transitionYFraction = 0.65f,
                                     modifier = Modifier.matchParentSize(),
                                 )
-                                if (category == StoreCategory.BANNER && bannerAudio.hasAudio) {
+                                if (category == StoreCategory.BANNER && previewProfile.hasBannerAudioOrVideo) {
                                     Surface(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
@@ -544,11 +600,12 @@ fun AdminCosmeticEditorScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 GlobalCommentIdentityHeader(
                                     profile = previewProfile,
-                                    subtitle = "Comentario • ${title.ifBlank { "Vista previa" }}",
+                                    subtitle = "",
+                                    compactCommentMode = true,
                                 )
-                                if (category == StoreCategory.BANNER && bannerAudio.hasAudio) {
+                                if (category == StoreCategory.BANNER && previewProfile.hasBannerAudioOrVideo) {
                                     Text(
-                                        text = "El audio del banner se silencia automáticamente en comentarios y solo suena en perfiles.",
+                                        text = "El audio del banner y video se silencia automáticamente en comentarios y solo suena en perfiles.",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = KoriPalette.BadgeAmber,
                                     )
@@ -723,7 +780,12 @@ fun AdminCosmeticEditorScreen(
                                                         }
                                                     } else if (mode == MediaSourceType.HTTPS_URL) {
                                                         mediaValue = httpsUrlInput.trim()
-                                                    } else if (mode == MediaSourceType.DATA_URI && !mediaValue.startsWith("data:image/")) {
+                                                    } else if (mode == MediaSourceType.DATA_URI &&
+                                                        !ProfileMediaFormatUtils.isValidVisualMediaDataUri(
+                                                            mediaValue,
+                                                            allowVideo = category == StoreCategory.BANNER,
+                                                        )
+                                                    ) {
                                                         mediaValue = ""
                                                     }
                                                 },
@@ -823,10 +885,13 @@ fun AdminCosmeticEditorScreen(
                                     }
                                 } else if (mediaType == MediaSourceType.DATA_URI) {
                                     Text(
-                                        text = if (category == StoreCategory.FRAME) {
-                                            "Sube un PNG o WebP con fondo transparente para usarlo como marco global en Firebase."
-                                        } else {
-                                            "Importa la imagen directamente desde tu dispositivo; se comprime y guarda en Firestore."
+                                        text = when (category) {
+                                            StoreCategory.FRAME ->
+                                                "Sube PNG/WebP transparente o formato animado (GIF, WebP, HEIF, APNG o clip ≤5s). Se comprime para Firestore."
+                                            StoreCategory.BANNER ->
+                                                "Sube imagen, GIF/WebP o video (máx. 5s). El video se convierte y comprime a WebM con audio opcional."
+                                            else ->
+                                                "Sube foto o imagen en movimiento (GIF, WebP, HEIF, APNG o clip ≤5s). Se comprime para Firestore."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = KoriPalette.TextSecondary,
@@ -838,7 +903,7 @@ fun AdminCosmeticEditorScreen(
                                         Button(
                                             onClick = {
                                                 photoPickerLauncher.launch(
-                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
                                                 )
                                             },
                                             enabled = !isProcessingMedia && !busy,
@@ -855,17 +920,25 @@ fun AdminCosmeticEditorScreen(
                                             if (isProcessingMedia) {
                                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                             } else {
-                                                Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Icon(
+                                                    imageVector = if (category == StoreCategory.BANNER) Icons.Rounded.Videocam else Icons.Rounded.PhotoLibrary,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
                                             }
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Galería", maxLines = 1)
+                                            Text(
+                                                text = if (category == StoreCategory.BANNER) "Imagen / Video" else "Galería",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
                                         OutlinedButton(
                                             onClick = {
-                                                val mimes = if (category == StoreCategory.FRAME) {
-                                                    arrayOf("image/png", "image/webp", "image/*")
+                                                val mimes = if (category == StoreCategory.BANNER) {
+                                                    ProfileMediaFormatUtils.bannerPickerMimes
                                                 } else {
-                                                    arrayOf("image/*")
+                                                    ProfileMediaFormatUtils.avatarAndFramePickerMimes
                                                 }
                                                 imageFilePickerLauncher.launch(mimes)
                                             },
@@ -882,7 +955,13 @@ fun AdminCosmeticEditorScreen(
                                             Text("Archivos", color = KoriPalette.TextPrimary, maxLines = 1)
                                         }
                                     }
-                                    if (mediaValue.startsWith("data:image/")) {
+                                    if (ProfileMediaFormatUtils.isValidVisualMediaDataUri(
+                                            mediaValue,
+                                            allowVideo = category == StoreCategory.BANNER,
+                                        )
+                                    ) {
+                                        val formatBadge = ProfileMediaFormatUtils.badgeLabelForMedia(mediaValue) ?: "IMG"
+                                        val decodedKb = (ProfileMediaFormatUtils.estimateDataUriDecodedBytes(mediaValue) / 1024).coerceAtLeast(1)
                                         Surface(
                                             shape = RoundedCornerShape(12.dp),
                                             color = KoriPalette.BadgeEmerald.copy(alpha = 0.14f),
@@ -897,7 +976,7 @@ fun AdminCosmeticEditorScreen(
                                             ) {
                                                 Icon(Icons.Rounded.Check, contentDescription = null, tint = KoriPalette.BadgeEmerald, modifier = Modifier.size(16.dp))
                                                 Text(
-                                                    text = "Archivo listo (${(mediaValue.length / 1024).coerceAtLeast(1)} KB)",
+                                                    text = "Archivo listo • $formatBadge ($decodedKb KB reales, ${(mediaValue.length / 1024).coerceAtLeast(1)} KB doc)",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = KoriPalette.BadgeEmerald,
                                                 )
@@ -909,14 +988,19 @@ fun AdminCosmeticEditorScreen(
                                         value = httpsUrlInput,
                                         onValueChange = {
                                             httpsUrlInput = it
-                                            mediaValue = it.trim()
+                                            val trimmed = it.trim()
+                                            mediaValue = trimmed
+                                            if (category == StoreCategory.BANNER && ProfileMediaFormatUtils.isVideoUrl(trimmed)) {
+                                                bannerAudio = BannerAudioConfig()
+                                                audioUrlInput = ""
+                                            }
                                         },
                                         label = {
                                             Text(
-                                                if (category == StoreCategory.FRAME) {
-                                                    "URL https:// (PNG/WebP transparente)"
-                                                } else {
-                                                    "URL pública https:// (PNG/JPG/WebP)"
+                                                when (category) {
+                                                    StoreCategory.FRAME -> "URL https:// (PNG/WebP/GIF animado)"
+                                                    StoreCategory.BANNER -> "URL https:// (Imagen, GIF/WebP o video .webm/.mp4)"
+                                                    else -> "URL https:// (PNG/JPG/WebP/GIF)"
                                                 },
                                             )
                                         },
@@ -997,11 +1081,16 @@ fun AdminCosmeticEditorScreen(
                                 }
                             }
                             Text(
-                                text = "Los usuarios escucharán esta pista al visitar el perfil. Nunca suena en comentarios.",
+                                text = if (isVideoBannerSelected) {
+                                    "Este banner usa video WebM con audio integrado. La pista separada se desactiva para no duplicar sonido ni exceder el límite de Firestore."
+                                } else {
+                                    "Los usuarios escucharán esta pista al visitar el perfil. Nunca suena en comentarios."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = KoriPalette.TextSecondary,
+                                color = if (isVideoBannerSelected) presetTheme.primaryAccent else KoriPalette.TextSecondary,
                             )
 
+                            if (!isVideoBannerSelected) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1139,6 +1228,7 @@ fun AdminCosmeticEditorScreen(
                                     )
                                 }
                             }
+                            }
                         }
                     }
                 }
@@ -1217,8 +1307,13 @@ fun AdminCosmeticEditorScreen(
                                     if (category in listOf(StoreCategory.AVATAR, StoreCategory.BANNER, StoreCategory.FRAME)) {
                                         when (mediaType) {
                                             MediaSourceType.DATA_URI -> {
-                                                if (!mediaValue.startsWith("data:image/")) {
-                                                    formError = "Importa un archivo de imagen antes de guardar."
+                                                val allowVideo = category == StoreCategory.BANNER
+                                                if (!ProfileMediaFormatUtils.isValidVisualMediaDataUri(mediaValue, allowVideo)) {
+                                                    formError = if (allowVideo) {
+                                                        "Importa una imagen, animación o video WebM antes de guardar."
+                                                    } else {
+                                                        "Importa un archivo de imagen o animación antes de guardar."
+                                                    }
                                                     return@Button
                                                 }
                                             }
@@ -1234,7 +1329,10 @@ fun AdminCosmeticEditorScreen(
                                         }
                                     }
 
-                                    val finalAudio = if (category == StoreCategory.BANNER) {
+                                    val finalIsVideoBanner = category == StoreCategory.BANNER &&
+                                        mediaType != MediaSourceType.PRESET &&
+                                        ProfileMediaFormatUtils.isVideoMediaValue(mediaValue)
+                                    val finalAudio = if (category == StoreCategory.BANNER && !finalIsVideoBanner) {
                                         when (bannerAudio.sourceType) {
                                             BannerAudioSourceType.NONE -> BannerAudioConfig()
                                             BannerAudioSourceType.DATA_URI -> {

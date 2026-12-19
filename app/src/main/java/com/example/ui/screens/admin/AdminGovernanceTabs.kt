@@ -342,6 +342,7 @@ private fun AdminRolesManagerCard(
     var canEconomy by remember { mutableStateOf(false) }
     var canGifts by remember { mutableStateOf(false) }
     var canModerate by remember { mutableStateOf(true) }
+    var canCustomize by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
     var pendingRevokeRole by remember { mutableStateOf<AdminRoleRecord?>(null) }
 
@@ -425,6 +426,7 @@ private fun AdminRolesManagerCard(
                                             canEconomy = existing.canManageEconomy
                                             canGifts = existing.canGrantRewards
                                             canModerate = existing.canModerateUsers
+                                            canCustomize = existing.canCustomizeIdentity
                                         }
                                     },
                                 shape = RoundedCornerShape(14.dp),
@@ -444,10 +446,13 @@ private fun AdminRolesManagerCard(
                                         size = 28.dp,
                                         animate = false,
                                     )
-                                    Text(
+                                    com.example.ui.components.VerifiedIdentityName(
                                         text = if (user.formattedHandle.isNotBlank()) user.formattedHandle else user.username,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) presetTheme.primaryAccent else KoriPalette.TextPrimary,
+                                        profile = user,
+                                        textStyle = MaterialTheme.typography.labelMedium,
+                                        defaultColor = if (selected) presetTheme.primaryAccent else KoriPalette.TextPrimary,
+                                        badgeSize = 13.dp,
+                                        animateBadge = false,
                                     )
                                 }
                             }
@@ -492,6 +497,7 @@ private fun AdminRolesManagerCard(
                 RoleToggleRow("Configurar Economía de Puntos", canEconomy, { canEconomy = it })
                 RoleToggleRow("Enviar Monedas y Regalos", canGifts, { canGifts = it })
                 RoleToggleRow("Moderar Cuentas y Renombrar @", canModerate, { canModerate = it })
+                RoleToggleRow("Personalizar Identidad y Emblemas", canCustomize, { canCustomize = it })
 
                 formError?.let {
                     Text(it, style = MaterialTheme.typography.labelSmall, color = KoriPalette.ErrorRed)
@@ -519,6 +525,7 @@ private fun AdminRolesManagerCard(
                                 canManageEconomy = canEconomy,
                                 canGrantRewards = canGifts,
                                 canModerateUsers = canModerate,
+                                canCustomizeIdentity = canCustomize,
                                 active = active,
                             ),
                         ) {
@@ -564,6 +571,7 @@ private fun AdminRolesManagerCard(
                     if (role.canManageEconomy) add("Economía")
                     if (role.canGrantRewards) add("Regalos")
                     if (role.canModerateUsers) add("Moderación")
+                    if (role.canCustomizeIdentity) add("Personalizar")
                 }
                 GlassCard(
                     modifier = Modifier
@@ -606,6 +614,7 @@ private fun AdminRolesManagerCard(
                                         canEconomy = role.canManageEconomy
                                         canGifts = role.canGrantRewards
                                         canModerate = role.canModerateUsers
+                                        canCustomize = role.canCustomizeIdentity
                                     },
                                     enabled = !busy,
                                 ) {

@@ -112,14 +112,7 @@ class EpisodeCommentsRepository(
                             .document(docId)
                             .get()
                             .await()
-                        val profile = if (snap.exists()) {
-                            snap.toObject(
-                                PublicUserProfileDoc::class.java,
-                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                            )?.toDomain()
-                        } else {
-                            null
-                        }
+                        val profile = snapshotToPublicUserProfile(snap)
                         uid to profile
                     } catch (e: CancellationException) {
                         throw e
@@ -193,9 +186,22 @@ class EpisodeCommentsRepository(
         }
     }
 
+    suspend fun invalidateProfileCache(userId: String) {
+        val uid = userId.trim()
+        if (uid.isEmpty()) return
+        profileCacheMutex.withLock {
+            profileCache.remove(uid)
+        }
+    }
+
     suspend fun canCurrentUserModerate(): Boolean {
         val state = resolveAdminAccessState(db, auth)
         return state.canModerateUsers
+    }
+
+    suspend fun isCurrentUserAnyAdmin(): Boolean {
+        val state = resolveAdminAccessState(db, auth)
+        return state.hasAnyAccess
     }
 
     suspend fun postComment(

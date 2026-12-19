@@ -261,6 +261,7 @@ data class PublicUserProfileDoc(
     val watchingCount: Long = 0L,
     val completedCount: Long = 0L,
     val watchedEpisodesCount: Long = 0L,
+    val adminIdentity: Map<String, Any?> = emptyMap(),
     val updatedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
@@ -321,6 +322,7 @@ data class PublicUserProfileDoc(
             watchingCount = watchingCount.toInt().coerceAtLeast(0),
             completedCount = completedCount.toInt().coerceAtLeast(0),
             watchedEpisodesCount = watchedEpisodesCount.toInt().coerceAtLeast(0),
+            adminIdentity = com.example.domain.model.AdminIdentityStyle.fromMap(adminIdentity),
             updatedAtMs = updatedAtMs,
         )
     }
@@ -344,7 +346,7 @@ data class PublicUserProfileDoc(
                 avatarType = profile.avatarType.name,
                 avatarValue = profile.avatarValue.take(200_000),
                 bannerType = profile.bannerType.name,
-                bannerValue = profile.bannerValue.take(250_000),
+                bannerValue = profile.bannerValue.take(380_000),
                 bannerAlignX = profile.bannerAlignX.toDouble().coerceIn(-1.0, 1.0),
                 bannerAlignY = profile.bannerAlignY.toDouble().coerceIn(-1.0, 1.0),
                 frameScale = profile.frameScale.toDouble().coerceIn(
@@ -393,7 +395,7 @@ data class PublicUserProfileDoc(
             "avatarType" to MediaSourceType.fromName(avatarType).name,
             "avatarValue" to avatarValue.take(200_000),
             "bannerType" to MediaSourceType.fromName(bannerType).name,
-            "bannerValue" to bannerValue.take(250_000),
+            "bannerValue" to bannerValue.take(380_000),
             "bannerAlignX" to bannerAlignX.coerceIn(-1.0, 1.0),
             "bannerAlignY" to bannerAlignY.coerceIn(-1.0, 1.0),
             "frameScale" to frameScale.coerceIn(
@@ -442,7 +444,7 @@ data class PublicUserProfileDoc(
             "avatarType" to MediaSourceType.fromName(avatarType).name,
             "avatarValue" to avatarValue.take(200_000),
             "bannerType" to MediaSourceType.fromName(bannerType).name,
-            "bannerValue" to bannerValue.take(250_000),
+            "bannerValue" to bannerValue.take(380_000),
             "bannerAlignX" to bannerAlignX.coerceIn(-1.0, 1.0),
             "bannerAlignY" to bannerAlignY.coerceIn(-1.0, 1.0),
             "frameScale" to frameScale.coerceIn(
@@ -476,6 +478,28 @@ data class PublicUserProfileDoc(
             "updatedAt" to FieldValue.serverTimestamp(),
         )
     }
+}
+
+internal fun snapshotToPublicUserProfile(
+    snap: com.google.firebase.firestore.DocumentSnapshot,
+): PublicUserProfile? {
+    if (!snap.exists()) return null
+    val doc = snap.toObject(
+        PublicUserProfileDoc::class.java,
+        com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+    ) ?: return null
+    val base = doc.toDomain()
+    if (base.adminIdentity.enabled || base.adminIdentity.isAdminIdentity) return base
+    val rawAdminMap = snap.get("adminIdentity") as? Map<*, *> ?: return base
+    val normalized = buildMap<String, Any?> {
+        rawAdminMap.forEach { (k, v) ->
+            if (k is String) put(k, v)
+        }
+    }
+    if (normalized.isEmpty()) return base
+    return base.copy(
+        adminIdentity = com.example.domain.model.AdminIdentityStyle.fromMap(normalized),
+    )
 }
 
 @Keep
@@ -649,7 +673,7 @@ data class StoreCosmeticDoc(
             "rarity" to StoreItemRarity.fromName(rarity).name,
             "pricePoints" to pricePoints.coerceIn(0L, 100_000L),
             "mediaType" to MediaSourceType.fromName(mediaType).name,
-            "mediaValue" to mediaValue.take(220_000),
+            "mediaValue" to mediaValue.take(380_000),
             "frameConfig" to modularFrameFromMap(frameConfig).toFirestoreMap(),
             "effectConfig" to modularEffectFromMap(effectConfig).toFirestoreMap(),
             "placementConfig" to cosmeticPlacementFromMap(placementConfig).toFirestoreMap(),
@@ -674,7 +698,7 @@ data class StoreCosmeticDoc(
             "rarity" to StoreItemRarity.fromName(rarity).name,
             "pricePoints" to pricePoints.coerceIn(0L, 100_000L),
             "mediaType" to MediaSourceType.fromName(mediaType).name,
-            "mediaValue" to mediaValue.take(220_000),
+            "mediaValue" to mediaValue.take(380_000),
             "frameConfig" to modularFrameFromMap(frameConfig).toFirestoreMap(),
             "effectConfig" to modularEffectFromMap(effectConfig).toFirestoreMap(),
             "placementConfig" to cosmeticPlacementFromMap(placementConfig).toFirestoreMap(),

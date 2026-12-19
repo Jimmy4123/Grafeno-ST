@@ -277,6 +277,7 @@ fun ProfileHubScreen(
                                     authError = authError,
                                     isAudioMuted = isBannerAudioMuted,
                                     onToggleAudioMute = { isBannerAudioMuted = !isBannerAudioMuted },
+                                    isKnownAdmin = adminAccess.hasAnyAccess,
                                     topInsetPadding = statusBarTopPadding + 74.dp,
                                 )
                             }
@@ -993,6 +994,7 @@ private fun CommunityUserCard(
                     bannerAlignY = placement.bannerAlignY,
                     bannerZoom = placement.bannerZoom,
                     animate = false,
+                    playVideo = false,
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (user.currentStatus.isNotBlank()) {
@@ -1046,26 +1048,47 @@ private fun CommunityUserCard(
                     frameMediaValue = user.frameMediaValue,
                     animate = false,
                 )
+                val userIdentity = remember(user) {
+                    com.example.domain.model.AdminIdentityCatalog.resolveEffective(user)
+                }
+                val handleColor = remember(userIdentity.handleAccentHex, presetTheme.primaryAccent) {
+                    if (userIdentity.handleAccentHex.isNotBlank()) {
+                        com.example.ui.components.parseIdentityHex(userIdentity.handleAccentHex, presetTheme.primaryAccent)
+                    } else {
+                        presetTheme.primaryAccent
+                    }
+                }
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(
+                    com.example.ui.components.VerifiedIdentityName(
                         text = user.username,
-                        style = MaterialTheme.typography.titleMedium,
+                        profile = user,
+                        styleOverride = userIdentity,
+                        textStyle = MaterialTheme.typography.titleMedium,
+                        defaultColor = KoriPalette.TextPrimary,
                         fontWeight = FontWeight.Bold,
-                        color = KoriPalette.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        badgeSize = 16.dp,
+                        animateBadge = false,
+                        showPresenceDot = true,
                     )
-                    if (user.formattedHandle.isNotBlank()) {
-                        Text(
-                            text = user.formattedHandle,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = presetTheme.primaryAccent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (user.formattedHandle.isNotBlank()) {
+                            Text(
+                                text = user.formattedHandle,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = handleColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (userIdentity.staffTitle.isNotBlank()) {
+                            com.example.ui.components.AdminStaffTitleChip(style = userIdentity)
+                        }
                     }
                     if (user.bio.isNotBlank()) {
                         Text(

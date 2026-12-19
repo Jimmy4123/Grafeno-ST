@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Stars
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,6 +76,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.media.ProfileMediaFormatUtils
+import com.example.data.local.AnimatedMediaProcessor
+import com.example.data.local.BannerVideoProcessor
 import com.example.data.local.ProfileAudioProcessor
 import com.example.data.local.ProfileImageKind
 import com.example.data.local.ProfileImageProcessor
@@ -405,6 +409,7 @@ private fun StoreCatalogGridCard(
                     bannerAlignY = if (item.category == StoreCategory.BANNER) itemPlacement.bannerAlignY else ownPlacement.bannerAlignY,
                     bannerZoom = if (item.category == StoreCategory.BANNER) itemPlacement.bannerZoom else ownPlacement.bannerZoom,
                     animate = item.category == StoreCategory.FRAME || item.category == StoreCategory.EFFECT,
+                    playVideo = false,
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (item.category == StoreCategory.AVATAR || item.category == StoreCategory.FRAME) {
@@ -458,6 +463,31 @@ private fun StoreCatalogGridCard(
                             modifier = Modifier
                                 .padding(horizontal = 5.dp, vertical = 3.dp)
                                 .size(13.dp),
+                        )
+                    }
+                }
+
+                // Media format pill for animated images & WebM video banners (bottom-start)
+                val storeFormatBadge = if (item.mediaType != MediaSourceType.PRESET) {
+                    ProfileMediaFormatUtils.badgeLabelForMedia(item.mediaValue)
+                } else {
+                    null
+                }
+                if (storeFormatBadge != null) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(6.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        color = presetTheme.bgBottom.copy(alpha = 0.86f),
+                        border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.6f)),
+                    ) {
+                        Text(
+                            text = storeFormatBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = presetTheme.primaryAccent,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
                 }
@@ -713,18 +743,57 @@ private fun InventoryLiveCustomizerSection(
         scope.launch {
             isImportingMedia = true
             mediaImportError = null
-            ProfileImageProcessor.loadPreviewBitmap(context, uri, kind).fold(
-                onSuccess = { previewBitmap ->
-                    pendingImportDraft = ImportedMediaDraft.ImageDraft(
-                        kind = kind,
-                        sourceBitmap = previewBitmap,
-                        initialPlacement = placementConfig.clamped(),
+            val mime = context.contentResolver.getType(uri)?.trim()?.lowercase().orEmpty()
+            val handledAsSpecial = when {
+                kind == ProfileImageKind.BANNER && ProfileMediaFormatUtils.isVideoMime(mime) -> {
+                    BannerVideoProcessor.inspectVideo(context, uri).fold(
+                        onSuccess = { videoMeta ->
+                            pendingImportDraft = ImportedMediaDraft.VideoBannerDraft(
+                                metadata = videoMeta,
+                                initialPlacement = placementConfig.clamped(),
+                            )
+                        },
+                        onFailure = { err ->
+                            mediaImportError = err.localizedMessage ?: "No se pudo leer el video."
+                        },
                     )
-                },
-                onFailure = { err ->
-                    mediaImportError = err.localizedMessage ?: "No se pudo importar la imagen."
-                },
-            )
+                    true
+                }
+                else -> {
+                    val animResult = AnimatedMediaProcessor.inspectAnimatedOrVideo(context, uri)
+                    if (animResult.isFailure) {
+                        mediaImportError = animResult.exceptionOrNull()?.localizedMessage
+                            ?: "No se pudo procesar el archivo animado."
+                        true
+                    } else {
+                        val animMeta = animResult.getOrNull()
+                        if (animMeta != null) {
+                            pendingImportDraft = ImportedMediaDraft.AnimatedImageDraft(
+                                kind = kind,
+                                metadata = animMeta,
+                                initialPlacement = placementConfig.clamped(),
+                            )
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+            }
+            if (!handledAsSpecial) {
+                ProfileImageProcessor.loadPreviewBitmap(context, uri, kind).fold(
+                    onSuccess = { previewBitmap ->
+                        pendingImportDraft = ImportedMediaDraft.ImageDraft(
+                            kind = kind,
+                            sourceBitmap = previewBitmap,
+                            initialPlacement = placementConfig.clamped(),
+                        )
+                    },
+                    onFailure = { err ->
+                        mediaImportError = err.localizedMessage ?: "No se pudo importar la imagen."
+                    },
+                )
+            }
             isImportingMedia = false
         }
     }
@@ -768,7 +837,7 @@ private fun InventoryLiveCustomizerSection(
     // Audio solo suena en Vista Perfil (nunca en Vista Comentario)
     ProfileBannerAudioPlayer(
         audioConfig = bannerAudio,
-        enabled = previewMode == InventoryPreviewMode.PROFILE && isAudioPreviewPlaying,
+        enabled = previewMode == InventoryPreviewMode.PROFILE && isAudioPreviewPlaying && !ownProfile.isVideoBanner,
         muted = false,
     )
 
@@ -877,6 +946,8 @@ private fun InventoryLiveCustomizerSection(
                                 bannerZoom = pPlacement.bannerZoom,
                                 drawBottomScrim = false,
                                 seamlessEdgeFade = true,
+                                playVideo = previewMode == InventoryPreviewMode.PROFILE,
+                                videoMuted = !isAudioPreviewPlaying || previewMode != InventoryPreviewMode.PROFILE,
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .fillMaxWidth()
@@ -887,7 +958,7 @@ private fun InventoryLiveCustomizerSection(
                                 transitionYFraction = 0.65f,
                                 modifier = Modifier.matchParentSize(),
                             )
-                            if (bannerAudio.hasAudio) {
+                            if (liveDraftProfile.hasBannerAudioOrVideo) {
                                 Surface(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
@@ -977,7 +1048,8 @@ private fun InventoryLiveCustomizerSection(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             GlobalCommentIdentityHeader(
                                 profile = liveDraftProfile,
-                                subtitle = "Episodio 12 • Comentario destacado",
+                                subtitle = "",
+                                compactCommentMode = true,
                             )
                             Text(
                                 text = "Así lucirán tu banner, marco, efecto e insignia en comentarios (sin audio).",
@@ -1161,6 +1233,7 @@ private fun InventoryLiveCustomizerSection(
                                             bannerAlignY = if (item.category == StoreCategory.BANNER) itemPlacement.bannerAlignY else 0f,
                                             bannerZoom = if (item.category == StoreCategory.BANNER) itemPlacement.bannerZoom else 1f,
                                             animate = false,
+                                            playVideo = false,
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                         if (item.category == StoreCategory.AVATAR || item.category == StoreCategory.FRAME) {
@@ -1253,7 +1326,7 @@ private fun InventoryLiveCustomizerSection(
                     OutlinedButton(
                         onClick = {
                             avatarGalleryLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
                             )
                         },
                         enabled = !isImportingMedia && !busy,
@@ -1266,12 +1339,12 @@ private fun InventoryLiveCustomizerSection(
                     ) {
                         Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(15.dp), tint = presetTheme.primaryAccent)
                         Spacer(Modifier.width(5.dp))
-                        Text("Avatar", color = presetTheme.primaryAccent, maxLines = 1)
+                        Text("Avatar / GIF", color = presetTheme.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     OutlinedButton(
                         onClick = {
                             bannerGalleryLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
                             )
                         },
                         enabled = !isImportingMedia && !busy,
@@ -1282,9 +1355,9 @@ private fun InventoryLiveCustomizerSection(
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.45f)),
                     ) {
-                        Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(15.dp), tint = presetTheme.primaryAccent)
+                        Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(15.dp), tint = presetTheme.primaryAccent)
                         Spacer(Modifier.width(5.dp))
-                        Text("Banner", color = presetTheme.primaryAccent, maxLines = 1)
+                        Text("Banner / Video", color = presetTheme.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Row(
@@ -1292,7 +1365,7 @@ private fun InventoryLiveCustomizerSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedButton(
-                        onClick = { frameDocLauncher.launch(arrayOf("image/png", "image/webp", "image/*")) },
+                        onClick = { frameDocLauncher.launch(ProfileMediaFormatUtils.avatarAndFramePickerMimes) },
                         enabled = !isImportingMedia && !busy,
                         modifier = Modifier
                             .weight(1f)
@@ -1303,11 +1376,11 @@ private fun InventoryLiveCustomizerSection(
                     ) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp), tint = KoriPalette.TextPrimary)
                         Spacer(Modifier.width(5.dp))
-                        Text("Marco PNG", color = KoriPalette.TextPrimary, maxLines = 1)
+                        Text("Marco", color = KoriPalette.TextPrimary, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = { audioDocLauncher.launch(arrayOf("audio/*")) },
-                        enabled = !isImportingMedia && !busy,
+                        enabled = !isImportingMedia && !busy && !ownProfile.isVideoBanner,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -1315,9 +1388,14 @@ private fun InventoryLiveCustomizerSection(
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, presetTheme.glassBorder),
                     ) {
-                        Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(15.dp), tint = KoriPalette.TextPrimary)
+                        Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(15.dp), tint = if (ownProfile.isVideoBanner) KoriPalette.TextMuted else KoriPalette.TextPrimary)
                         Spacer(Modifier.width(5.dp))
-                        Text("Audio Banner", color = KoriPalette.TextPrimary, maxLines = 1)
+                        Text(
+                            text = if (ownProfile.isVideoBanner) "Audio en video" else "Audio Banner",
+                            color = if (ownProfile.isVideoBanner) KoriPalette.TextMuted else KoriPalette.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
                 if (ownProfile.hasVisibleFrame) {
@@ -1909,23 +1987,34 @@ private fun InventoryLiveCustomizerSection(
             onDismiss = { pendingImportDraft = null },
             onCommitImage = { kind, dataUri, updatedPlacement ->
                 placementConfig = updatedPlacement.clamped()
+                val isVideo = ProfileMediaFormatUtils.isVideoDataUri(dataUri)
+                val isAnimated = ProfileMediaFormatUtils.isPotentiallyAnimatedImageValue(dataUri)
                 when (kind) {
                     ProfileImageKind.AVATAR -> onImportAvatarMedia(
                         MediaSourceType.DATA_URI,
                         dataUri,
-                        "Avatar importado",
+                        if (isAnimated) "Avatar animado importado" else "Avatar importado",
                         updatedPlacement.clamped(),
                     )
-                    ProfileImageKind.BANNER -> onImportBannerMedia(
-                        MediaSourceType.DATA_URI,
-                        dataUri,
-                        "Banner importado",
-                        updatedPlacement.clamped(),
-                    )
+                    ProfileImageKind.BANNER -> {
+                        if (isVideo) {
+                            bannerAudio = BannerAudioConfig()
+                        }
+                        onImportBannerMedia(
+                            MediaSourceType.DATA_URI,
+                            dataUri,
+                            when {
+                                isVideo -> "Banner de video WebM importado"
+                                isAnimated -> "Banner animado importado"
+                                else -> "Banner importado"
+                            },
+                            updatedPlacement.clamped(),
+                        )
+                    }
                     ProfileImageKind.FRAME -> onImportFrameMedia(
                         MediaSourceType.DATA_URI,
                         dataUri,
-                        "Marco PNG/WebP importado",
+                        if (isAnimated) "Marco animado importado" else "Marco PNG/WebP importado",
                         updatedPlacement.clamped(),
                     )
                 }

@@ -50,11 +50,14 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextOverflow
+import com.example.domain.model.AdminIdentityCatalog
 import com.example.domain.model.CommentThread
 import com.example.domain.model.CommentTimeFormatter
 import com.example.domain.model.EpisodeComment
 import com.example.domain.model.PublicUserProfile
 import com.example.ui.components.GlobalCommentIdentityHeader
+import com.example.ui.components.resolveAdminCardBorderStroke
 import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalArcticTheme
 
@@ -67,6 +70,7 @@ fun CommentThreadCard(
     isRepliesExpanded: Boolean,
     currentUserId: String,
     canModerate: Boolean,
+    isCurrentUserAdmin: Boolean = false,
     onAuthorClick: (String) -> Unit,
     onToggleLike: (EpisodeComment) -> Unit,
     onReply: (EpisodeComment) -> Unit,
@@ -84,7 +88,7 @@ fun CommentThreadCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("comment_thread_${root.commentId}"),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         SingleCommentBlock(
             comment = root,
@@ -93,6 +97,7 @@ fun CommentThreadCard(
             isSpoilerRevealed = root.commentId in revealedSpoilerIds,
             currentUserId = currentUserId,
             canModerate = canModerate,
+            isCurrentUserAdmin = isCurrentUserAdmin,
             isReply = false,
             onAuthorClick = onAuthorClick,
             onToggleLike = { onToggleLike(root) },
@@ -107,20 +112,20 @@ fun CommentThreadCard(
             val count = thread.replies.size
             Row(
                 modifier = Modifier
-                    .padding(start = 18.dp)
+                    .padding(start = 10.dp)
                     .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable { onToggleExpandReplies(root.commentId) }
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
                     .testTag("comment_toggle_replies_${root.commentId}"),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
                     imageVector = if (isRepliesExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                     contentDescription = if (isRepliesExpanded) "Ocultar respuestas" else "Ver respuestas",
                     tint = presetTheme.primaryAccent,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(16.dp),
                 )
                 Text(
                     text = if (isRepliesExpanded) {
@@ -130,7 +135,7 @@ fun CommentThreadCard(
                     } else {
                         "Ver $count respuestas"
                     },
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = presetTheme.primaryAccent,
                 )
@@ -140,21 +145,21 @@ fun CommentThreadCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(start = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     thread.replies.forEach { reply ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .padding(top = 6.dp)
+                                    .padding(top = 4.dp)
                                     .width(2.dp)
-                                    .heightIn(min = 56.dp)
+                                    .heightIn(min = 44.dp)
                                     .clip(RoundedCornerShape(2.dp))
-                                    .background(presetTheme.primaryAccent.copy(alpha = 0.28f)),
+                                    .background(presetTheme.primaryAccent.copy(alpha = 0.25f)),
                             )
                             SingleCommentBlock(
                                 comment = reply,
@@ -163,6 +168,7 @@ fun CommentThreadCard(
                                 isSpoilerRevealed = reply.commentId in revealedSpoilerIds,
                                 currentUserId = currentUserId,
                                 canModerate = canModerate,
+                                isCurrentUserAdmin = isCurrentUserAdmin,
                                 isReply = true,
                                 onAuthorClick = onAuthorClick,
                                 onToggleLike = { onToggleLike(reply) },
@@ -189,6 +195,7 @@ private fun SingleCommentBlock(
     isSpoilerRevealed: Boolean,
     currentUserId: String,
     canModerate: Boolean,
+    isCurrentUserAdmin: Boolean = false,
     isReply: Boolean,
     onAuthorClick: (String) -> Unit,
     onToggleLike: () -> Unit,
@@ -205,47 +212,65 @@ private fun SingleCommentBlock(
     val isOwner = currentUserId.isNotBlank() && currentUserId != "guest" && comment.authorId == currentUserId
     val canDelete = isOwner || canModerate
 
+    val cardShape = RoundedCornerShape(16.dp)
+    val bannerShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+    val effectiveProfile = remember(profile, comment.authorId, comment.authorNameSnapshot, comment.authorHandleSnapshot) {
+        profile ?: PublicUserProfile(
+            userId = comment.authorId,
+            username = comment.authorNameSnapshot.ifBlank { "Usuario" },
+            handle = comment.authorHandleSnapshot,
+            badges = emptyList(),
+        )
+    }
+    val effectiveIdentity = remember(effectiveProfile, isOwner, isCurrentUserAdmin) {
+        AdminIdentityCatalog.resolveEffective(
+            profile = effectiveProfile,
+            isKnownAdmin = isOwner && isCurrentUserAdmin,
+        )
+    }
+    val timeLabel = remember(comment.createdAtMs, comment.edited) {
+        val base = CommentTimeFormatter.formatRelative(comment.createdAtMs)
+        if (comment.edited) "$base · Editado" else base
+    }
+    val cardBorder = remember(effectiveIdentity, presetTheme.glassBorder) {
+        if (comment.deleted) {
+            BorderStroke(0.75.dp, presetTheme.glassBorder)
+        } else {
+            resolveAdminCardBorderStroke(effectiveIdentity, presetTheme.glassBorder)
+        }
+    }
+
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = presetTheme.glassSurface.copy(alpha = if (isReply) 0.56f else 0.72f),
-        border = BorderStroke(1.dp, presetTheme.glassBorder),
+        shape = cardShape,
+        color = presetTheme.glassSurface.copy(alpha = if (isReply) 0.50f else 0.64f),
+        border = cardBorder,
         modifier = modifier
             .fillMaxWidth()
             .testTag("comment_card_${comment.commentId}"),
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             if (comment.deleted) {
                 Text(
                     text = "Comentario eliminado",
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     fontStyle = FontStyle.Italic,
                     color = KoriPalette.TextMuted,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
                 )
             } else {
-                val effectiveProfile = remember(profile, comment.authorId, comment.authorNameSnapshot, comment.authorHandleSnapshot) {
-                    profile ?: PublicUserProfile(
-                        userId = comment.authorId,
-                        username = comment.authorNameSnapshot.ifBlank { "Usuario" },
-                        handle = comment.authorHandleSnapshot,
-                        badges = emptyList(),
-                    )
-                }
-                val timeLabel = remember(comment.createdAtMs, comment.edited) {
-                    val base = CommentTimeFormatter.formatRelative(comment.createdAtMs)
-                    if (comment.edited) "$base · Editado" else base
-                }
-
-                // Reuses the global identity header (banner, frame, effect, avatar, badge) with ZERO banner audio
+                // Reuses the global identity header in clean comment mode: @username + verified badge only
                 GlobalCommentIdentityHeader(
                     profile = effectiveProfile,
-                    subtitle = timeLabel,
+                    subtitle = "",
                     animate = false,
+                    shape = bannerShape,
+                    showBorder = false,
+                    compactCommentMode = true,
+                    isKnownAdmin = isOwner && isCurrentUserAdmin,
+                    identityOverride = effectiveIdentity,
                     onAuthorClick = { onAuthorClick(comment.authorId) },
                     modifier = Modifier.testTag("comment_author_${comment.commentId}"),
                 )
@@ -258,29 +283,30 @@ private fun SingleCommentBlock(
                 ) { masked ->
                     if (masked) {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = KoriPalette.BadgeAmber.copy(alpha = 0.12f),
-                            border = BorderStroke(1.dp, KoriPalette.BadgeAmber.copy(alpha = 0.42f)),
+                            border = BorderStroke(0.75.dp, KoriPalette.BadgeAmber.copy(alpha = 0.40f)),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(start = 10.dp, end = 10.dp, top = 6.dp)
                                 .heightIn(min = 48.dp)
                                 .clickable(onClick = onToggleRevealSpoiler)
                                 .testTag("comment_spoiler_mask_${comment.commentId}"),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.VisibilityOff,
                                     contentDescription = "Spoiler oculto",
                                     tint = KoriPalette.BadgeAmber,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(16.dp),
                                 )
                                 Text(
                                     text = "Spoiler · Tocar para revelar",
-                                    style = MaterialTheme.typography.labelLarge,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = KoriPalette.BadgeAmber,
                                     fontWeight = FontWeight.SemiBold,
                                 )
@@ -290,40 +316,43 @@ private fun SingleCommentBlock(
                         Text(
                             text = comment.body,
                             style = MaterialTheme.typography.bodyMedium.copy(
-                                lineHeight = 20.sp,
+                                fontSize = 13.5.sp,
+                                lineHeight = 18.sp,
                             ),
                             color = KoriPalette.TextPrimary,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 6.dp),
+                                .padding(start = 12.dp, end = 12.dp, top = 6.dp),
                         )
                     }
                 }
 
-                // Action row with 48dp accessible touch targets
+                // Compact action row preserving 48dp accessible touch targets
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 6.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onToggleLike)
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
                             .testTag("comment_like_${comment.commentId}"),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
                             imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
                             contentDescription = if (isLiked) "Quitar me gusta" else "Me gusta",
                             tint = if (isLiked) presetTheme.primaryAccent else KoriPalette.TextSecondary,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(15.dp),
                         )
                         Text(
                             text = comment.likesCount.toString(),
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                             color = if (isLiked) presetTheme.primaryAccent else KoriPalette.TextSecondary,
                             fontWeight = if (isLiked) FontWeight.Bold else FontWeight.Normal,
                         )
@@ -332,27 +361,38 @@ private fun SingleCommentBlock(
                     Row(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onReply)
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
                             .testTag("comment_reply_${comment.commentId}"),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Reply,
                             contentDescription = "Responder",
                             tint = KoriPalette.TextSecondary,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(15.dp),
                         )
                         Text(
                             text = "Responder",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                             color = KoriPalette.TextSecondary,
                         )
                     }
 
                     Spacer(modifier = Modifier.weight(1f))
+
+                    Text(
+                        text = timeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = KoriPalette.TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .padding(end = 2.dp)
+                            .testTag("comment_time_${comment.commentId}"),
+                    )
 
                     Box {
                         IconButton(
@@ -363,7 +403,7 @@ private fun SingleCommentBlock(
                                 imageVector = Icons.Rounded.MoreVert,
                                 contentDescription = "Opciones del comentario",
                                 tint = KoriPalette.TextSecondary,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                         DropdownMenu(

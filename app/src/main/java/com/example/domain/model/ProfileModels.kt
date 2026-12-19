@@ -11,7 +11,7 @@ enum class FrameShape(val label: String) {
 
     companion object {
         fun fromName(raw: String?): FrameShape =
-            entries.firstOrNull { it.name == raw } ?: SQUIRCLE
+            entries.firstOrNull { it.name == raw } ?: CIRCLE
     }
 }
 
@@ -103,7 +103,7 @@ enum class StoreItemRarity(val label: String, val accentHex: String) {
 }
 
 data class ModularFrameConfig(
-    val shape: FrameShape = FrameShape.SQUIRCLE,
+    val shape: FrameShape = FrameShape.CIRCLE,
     val strokeStyle: FrameStrokeStyle = FrameStrokeStyle.ROTATING_GRADIENT,
     val primaryColorHex: String = "#33C9FF",
     val secondaryColorHex: String = "#7B4DFF",
@@ -403,6 +403,7 @@ data class PublicUserProfile(
     val watchingCount: Int = 0,
     val completedCount: Int = 0,
     val watchedEpisodesCount: Int = 0,
+    val adminIdentity: AdminIdentityStyle = AdminIdentityStyle(),
     val updatedAtMs: Long = 0L,
 ) {
     val effectiveProfilePlacement: CosmeticPlacementConfig
@@ -424,6 +425,12 @@ data class PublicUserProfile(
 
     val hasVisibleFrame: Boolean
         get() = !ModularFrameConfig.isNoFrame(frameMediaType, frameMediaValue)
+
+    val isVideoBanner: Boolean
+        get() = com.example.core.media.ProfileMediaFormatUtils.isVideoMediaValue(bannerValue)
+
+    val hasBannerAudioOrVideo: Boolean
+        get() = bannerAudio.hasAudio || isVideoBanner
 
     val formattedHandle: String
         get() {

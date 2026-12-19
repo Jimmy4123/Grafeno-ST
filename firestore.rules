@@ -71,7 +71,8 @@ service cloud.firestore {
         roleData.get('canManageEvents', false) == true ||
         roleData.get('canManageEconomy', false) == true ||
         roleData.get('canGrantRewards', false) == true ||
-        roleData.get('canModerateUsers', false) == true
+        roleData.get('canModerateUsers', false) == true ||
+        roleData.get('canCustomizeIdentity', false) == true
       );
     }
 
@@ -252,8 +253,32 @@ service cloud.firestore {
         'frameMediaType', 'frameMediaValue', 'placementConfig', 'bannerAudio',
         'equippedAvatarId', 'equippedBannerId', 'equippedFrameId', 'equippedEffectId',
         'savedCount', 'watchingCount', 'completedCount', 'watchedEpisodesCount',
-        'updatedAtMs', 'createdAt', 'updatedAt'
+        'adminIdentity', 'updatedAtMs', 'createdAt', 'updatedAt'
       ]);
+    }
+
+    function isValidAdminIdentity(id) {
+      return id is map &&
+             id.keys().hasOnly([
+               'enabled', 'isAdminIdentity', 'iconId', 'iconPrimaryHex', 'iconSecondaryHex',
+               'iconUseGradient', 'iconContainer', 'iconScale', 'iconAnimation',
+               'nameColorMode', 'namePrimaryHex', 'nameSecondaryHex', 'nameGlowStrength',
+               'nameBoldBoost', 'handleAccentHex', 'handleHighlight',
+               'cardBorderStyle', 'cardBorderHex', 'cardBorderSecondaryHex',
+               'bannerVeilHex', 'bannerVeilAlpha', 'commentHeaderAccentHex',
+               'staffTitle', 'staffTitleStyle', 'staffTitleHex',
+               'presenceStyle', 'presenceColorHex', 'presenceLabel'
+             ]) &&
+             id.get('enabled', false) is bool &&
+             id.get('isAdminIdentity', false) is bool &&
+             id.get('iconId', 'check_seal') is string && id.get('iconId', 'check_seal').size() <= 32 &&
+             isValidHexColor(id.get('iconPrimaryHex', '#F5B942')) &&
+             isValidHexColor(id.get('iconSecondaryHex', '#FFE082')) &&
+             id.get('iconScale', 1.0) is number && id.get('iconScale', 1.0) >= 0.8 && id.get('iconScale', 1.0) <= 1.4 &&
+             id.get('nameGlowStrength', 0.0) is number && id.get('nameGlowStrength', 0.0) >= 0.0 && id.get('nameGlowStrength', 0.0) <= 1.0 &&
+             id.get('bannerVeilAlpha', 0.0) is number && id.get('bannerVeilAlpha', 0.0) >= 0.0 && id.get('bannerVeilAlpha', 0.0) <= 0.45 &&
+             id.get('staffTitle', '') is string && id.get('staffTitle', '').size() <= 20 &&
+             id.get('presenceLabel', '') is string && id.get('presenceLabel', '').size() <= 16;
     }
 
     // Validation Helper: PublicUserProfile (uses let bindings + math.abs to stay well below 1000-expr limit)
@@ -274,7 +299,7 @@ service cloud.firestore {
              data.avatarType in mediaTypes &&
              data.avatarValue is string && data.avatarValue.size() <= 200000 &&
              data.bannerType in mediaTypes &&
-             data.bannerValue is string && data.bannerValue.size() <= 250000 &&
+             data.bannerValue is string && data.bannerValue.size() <= 380000 &&
              math.abs(data.get('bannerAlignX', 0.0)) <= 1.0 &&
              math.abs(data.get('bannerAlignY', 0.0)) <= 1.0 &&
              fScale >= 0.60 && fScale <= 1.85 &&
@@ -307,30 +332,40 @@ service cloud.firestore {
              isValidModularEffect(data.activeEffect) &&
              (!('bannerGradient' in data) || isValidBannerGradient(data.bannerGradient)) &&
              (!('placementConfig' in data) || isValidCosmeticPlacement(data.placementConfig)) &&
-             (!('bannerAudio' in data) || isValidBannerAudio(data.bannerAudio));
+             (!('bannerAudio' in data) || isValidBannerAudio(data.bannerAudio)) &&
+             (!('adminIdentity' in data) || (hasAdminCap('canCustomizeIdentity') && isValidAdminIdentity(data.adminIdentity)));
     }
 
     function isValidPublicProfileUpdate(d, prev, userId) {
       let changed = d.diff(prev).affectedKeys();
       return d.userId == prev.userId &&
              d.createdAt == prev.createdAt &&
-             (request.auth.uid == userId
+             (changed.hasOnly(['adminIdentity', 'updatedAtMs', 'updatedAt'])
                ? (
-                   !isBanned(request.auth.uid) &&
-                   isValidPublicProfileScalars(d, userId) &&
-                   (!changed.hasAny(['activeFrame']) || isValidModularFrame(d.activeFrame)) &&
-                   (!changed.hasAny(['activeEffect']) || isValidModularEffect(d.activeEffect)) &&
-                   (!changed.hasAny(['bannerGradient']) || isValidBannerGradient(d.bannerGradient)) &&
-                   (!changed.hasAny(['placementConfig']) || isValidCosmeticPlacement(d.placementConfig)) &&
-                   (!changed.hasAny(['bannerAudio']) || isValidBannerAudio(d.bannerAudio))
-                 )
-               : (
-                   hasAdminCap('canModerateUsers') &&
-                   changed.hasOnly(['handle', 'handleLower', 'updatedAtMs', 'updatedAt']) &&
-                   isValidHandleFormat(d.get('handle', '')) &&
-                   d.get('handleLower', '') == d.get('handle', '') &&
+                   (isSuperAdmin() || (request.auth.uid == userId && hasAdminCap('canCustomizeIdentity'))) &&
+                   isValidAdminIdentity(d.adminIdentity) &&
                    d.updatedAtMs is int && d.updatedAtMs >= 0 &&
                    isValidTimestamp(d.updatedAt)
+                 )
+               : (request.auth.uid == userId
+                   ? (
+                       !isBanned(request.auth.uid) &&
+                       isValidPublicProfileScalars(d, userId) &&
+                       (!changed.hasAny(['activeFrame']) || isValidModularFrame(d.activeFrame)) &&
+                       (!changed.hasAny(['activeEffect']) || isValidModularEffect(d.activeEffect)) &&
+                       (!changed.hasAny(['bannerGradient']) || isValidBannerGradient(d.bannerGradient)) &&
+                       (!changed.hasAny(['placementConfig']) || isValidCosmeticPlacement(d.placementConfig)) &&
+                       (!changed.hasAny(['bannerAudio']) || isValidBannerAudio(d.bannerAudio)) &&
+                       (!changed.hasAny(['adminIdentity']) || (hasAdminCap('canCustomizeIdentity') && isValidAdminIdentity(d.adminIdentity)))
+                     )
+                   : (
+                       hasAdminCap('canModerateUsers') &&
+                       changed.hasOnly(['handle', 'handleLower', 'updatedAtMs', 'updatedAt']) &&
+                       isValidHandleFormat(d.get('handle', '')) &&
+                       d.get('handleLower', '') == d.get('handle', '') &&
+                       d.updatedAtMs is int && d.updatedAtMs >= 0 &&
+                       isValidTimestamp(d.updatedAt)
+                     )
                  )
              );
     }
@@ -354,7 +389,7 @@ service cloud.firestore {
              data.rarity in ['ESSENTIAL', 'FEATURED', 'LIMITED'] &&
              data.pricePoints is int && data.pricePoints >= 0 && data.pricePoints <= 100000 &&
              data.mediaType in ['PRESET', 'DATA_URI', 'HTTPS_URL'] &&
-             data.mediaValue is string && data.mediaValue.size() <= 220000 &&
+             data.mediaValue is string && data.mediaValue.size() <= 380000 &&
              isValidModularFrame(data.frameConfig) &&
              isValidModularEffect(data.effectConfig) &&
              (!('placementConfig' in data) || isValidCosmeticPlacement(data.placementConfig)) &&
@@ -513,6 +548,7 @@ service cloud.firestore {
              data.canManageEconomy is bool &&
              data.canGrantRewards is bool &&
              data.canModerateUsers is bool &&
+             data.get('canCustomizeIdentity', false) is bool &&
              data.active is bool &&
              data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128 &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
@@ -1226,8 +1262,8 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'email', 'displayLabel', 'canManageCatalog', 'canManageEvents',
-                         'canManageEconomy', 'canGrantRewards', 'canModerateUsers', 'active',
-                         'grantedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
+                         'canManageEconomy', 'canGrantRewards', 'canModerateUsers', 'canCustomizeIdentity',
+                         'active', 'grantedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidAdminRole(incoming(), userId);
 
@@ -1238,8 +1274,8 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'email', 'displayLabel', 'canManageCatalog', 'canManageEvents',
-                         'canManageEconomy', 'canGrantRewards', 'canModerateUsers', 'active',
-                         'grantedBy', 'updatedAtMs', 'updatedAt'
+                         'canManageEconomy', 'canGrantRewards', 'canModerateUsers', 'canCustomizeIdentity',
+                         'active', 'grantedBy', 'updatedAtMs', 'updatedAt'
                        ]);
 
       allow delete: if isValidId(userId) && isSuperAdmin();

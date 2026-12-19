@@ -208,6 +208,10 @@ class ProfileViewModel(
             local.updatedAtMs > remote.updatedAtMs -> local
             else -> remote
         }
+        val mergedAdminIdentity = when {
+            remote != null && (remote.adminIdentity.enabled || remote.adminIdentity.isAdminIdentity) -> remote.adminIdentity
+            else -> local.adminIdentity
+        }
         val cleanName = if (base.username == "Explorador" && !isGuest) {
             Firebase.auth.currentUser?.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: base.username
         } else {
@@ -243,6 +247,7 @@ class ProfileViewModel(
             watchingCount = snapshot.stats.watchingCount,
             completedCount = snapshot.stats.completedTitlesCount,
             watchedEpisodesCount = snapshot.stats.watchedEpisodesCount,
+            adminIdentity = mergedAdminIdentity,
         )
     }
         .flowOn(AppDispatchers.compute)
@@ -736,11 +741,18 @@ class ProfileViewModel(
                 avatarValue = item.mediaValue.ifBlank { ProfileArtworkCatalog.DEFAULT_AVATAR_ID },
                 equippedAvatarId = item.itemId,
             )
-            StoreCategory.BANNER -> current.copy(
-                bannerType = item.mediaType,
-                bannerValue = item.mediaValue.ifBlank { ProfileArtworkCatalog.DEFAULT_BANNER_ID },
-                bannerAudio = item.bannerAudio.clamped(),
-                bannerAlignX = itemPlacement.bannerAlignX,
+            StoreCategory.BANNER -> {
+                val nextBannerValue = item.mediaValue.ifBlank { ProfileArtworkCatalog.DEFAULT_BANNER_ID }
+                val nextAudio = if (com.example.core.media.ProfileMediaFormatUtils.isVideoMediaValue(nextBannerValue)) {
+                    BannerAudioConfig()
+                } else {
+                    item.bannerAudio.clamped()
+                }
+                current.copy(
+                    bannerType = item.mediaType,
+                    bannerValue = nextBannerValue,
+                    bannerAudio = nextAudio,
+                    bannerAlignX = itemPlacement.bannerAlignX,
                 bannerAlignY = itemPlacement.bannerAlignY,
                 placementConfig = current.placementConfig.copy(
                     bannerAlignX = itemPlacement.bannerAlignX,
@@ -751,7 +763,8 @@ class ProfileViewModel(
                     commentBannerZoom = itemPlacement.commentBannerZoom,
                 ).clamped(),
                 equippedBannerId = item.itemId,
-            )
+                )
+            }
             StoreCategory.FRAME -> current.copy(
                 activeFrame = item.frameConfig.clamped(),
                 frameMediaType = item.mediaType,
@@ -843,9 +856,11 @@ class ProfileViewModel(
             dedupKey = "profile_media_banner",
         ) { current ->
             val nextPlacement = placementConfig?.clamped()
+            val isVideoBanner = com.example.core.media.ProfileMediaFormatUtils.isVideoMediaValue(cleanVal)
             current.copy(
                 bannerType = mediaType,
                 bannerValue = cleanVal,
+                bannerAudio = if (isVideoBanner) BannerAudioConfig() else current.bannerAudio,
                 equippedBannerId = matchingStarterId,
                 placementConfig = nextPlacement ?: current.placementConfig,
                 frameScale = nextPlacement?.profileScale ?: current.frameScale,

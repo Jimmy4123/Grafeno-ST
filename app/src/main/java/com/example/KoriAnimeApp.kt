@@ -125,6 +125,13 @@ class KoriAnimeApp : Application(), ImageLoaderFactory {
                     .maxSizeBytes(24L * 1024L * 1024L)
                     .build()
             }
+            .components {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    add(coil.decode.ImageDecoderDecoder.Factory())
+                } else {
+                    add(coil.decode.GifDecoder.Factory())
+                }
+            }
             .crossfade(true)
             .build()
     }

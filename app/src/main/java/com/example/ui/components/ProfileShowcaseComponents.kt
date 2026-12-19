@@ -115,6 +115,7 @@ fun ProfileHeroShowcaseCard(
     authError: String? = null,
     isAudioMuted: Boolean = false,
     onToggleAudioMute: (() -> Unit)? = null,
+    isKnownAdmin: Boolean = false,
     topInsetPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
@@ -155,6 +156,9 @@ fun ProfileHeroShowcaseCard(
             bannerZoom = placement.bannerZoom,
             drawBottomScrim = false,
             seamlessEdgeFade = true,
+            playVideo = true,
+            videoMuted = isAudioMuted || profile.bannerAudio.hasAudio,
+            videoVolume = profile.bannerAudio.volume.takeIf { it > 0f } ?: 0.8f,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
@@ -216,7 +220,7 @@ fun ProfileHeroShowcaseCard(
                     }
                 }
 
-                if (profile.bannerAudio.hasAudio && onToggleAudioMute != null) {
+                if (profile.hasBannerAudioOrVideo && onToggleAudioMute != null) {
                     Surface(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -277,29 +281,68 @@ fun ProfileHeroShowcaseCard(
                         onClick = if (isOwnProfile) onEditClick else null,
                         contentDescriptionText = if (isOwnProfile) "Editar perfil" else "Avatar de ${profile.username}",
                     )
+                    val effectiveIdentity = remember(profile, isKnownAdmin) {
+                        com.example.domain.model.AdminIdentityCatalog.resolveEffective(profile, isKnownAdmin)
+                    }
+                    val handleColor = remember(effectiveIdentity.handleAccentHex, presetTheme.primaryAccent) {
+                        if (effectiveIdentity.handleAccentHex.isNotBlank()) {
+                            parseIdentityHex(effectiveIdentity.handleAccentHex, presetTheme.primaryAccent)
+                        } else {
+                            presetTheme.primaryAccent
+                        }
+                    }
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .padding(bottom = 2.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text(
+                        VerifiedIdentityName(
                             text = profile.username,
-                            style = MaterialTheme.typography.headlineSmall,
+                            profile = profile,
+                            styleOverride = effectiveIdentity,
+                            isKnownAdmin = isKnownAdmin,
+                            textStyle = MaterialTheme.typography.headlineSmall,
+                            defaultColor = KoriPalette.TextPrimary,
                             fontWeight = FontWeight.Bold,
-                            color = KoriPalette.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            badgeSize = 19.dp,
+                            showPresenceDot = true,
                         )
-                        if (profile.formattedHandle.isNotBlank()) {
-                            Text(
-                                text = profile.formattedHandle,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = presetTheme.primaryAccent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (profile.formattedHandle.isNotBlank()) {
+                                if (effectiveIdentity.handleHighlight) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = handleColor.copy(alpha = 0.16f),
+                                        border = BorderStroke(0.75.dp, handleColor.copy(alpha = 0.35f)),
+                                    ) {
+                                        Text(
+                                            text = profile.formattedHandle,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = handleColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = profile.formattedHandle,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = handleColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (effectiveIdentity.staffTitle.isNotBlank()) {
+                                AdminStaffTitleChip(style = effectiveIdentity)
+                            }
                         }
                         if (profile.currentStatus.isNotBlank()) {
                             Surface(

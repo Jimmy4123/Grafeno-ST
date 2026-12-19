@@ -1,17 +1,18 @@
 package com.example.ui.screens.player.comments
 
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -42,8 +43,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +62,7 @@ import com.example.domain.model.CommentSanitizer
 import com.example.domain.model.EpisodeComment
 import com.example.domain.model.PublicUserProfile
 import com.example.ui.components.ModularFramedAvatar
+import com.example.ui.theme.FrostedBackdropOverlay
 import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalArcticTheme
 
@@ -80,9 +87,14 @@ fun CommentComposerBar(
     onSubmit: () -> Unit,
     onGuestTap: () -> Unit,
     modifier: Modifier = Modifier,
+    backdropLayer: GraphicsLayer? = null,
+    backdropOriginInWindow: Offset = Offset.Unspecified,
 ) {
     val presetTheme = LocalArcticTheme.current
+    val supportsRealtimeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     var isFocused by remember { mutableStateOf(false) }
+    var pillOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
+    var contextOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
     var textFieldValue by remember { mutableStateOf(TextFieldValue(draftText, TextRange(draftText.length))) }
 
     // Keep TextFieldValue synced with external state updates (edit mode preload, send clear)
@@ -96,11 +108,40 @@ fun CommentComposerBar(
         }
     }
 
-    val borderColor = when {
-        inputError != null -> KoriPalette.ErrorRed.copy(alpha = 0.72f)
-        isSpoiler -> KoriPalette.BadgeAmber.copy(alpha = 0.72f)
-        isFocused -> presetTheme.primaryAccent.copy(alpha = 0.75f)
-        else -> presetTheme.glassBorder
+    val pillShape = RoundedCornerShape(28.dp)
+    val contextShape = RoundedCornerShape(16.dp)
+    val pillTint = KoriPalette.FloatingGlassTint.copy(
+        alpha = if (supportsRealtimeBlur && backdropLayer != null) 0.56f else 0.78f,
+    )
+    val contextTint = KoriPalette.FloatingGlassTint.copy(
+        alpha = if (supportsRealtimeBlur && backdropLayer != null) 0.62f else 0.82f,
+    )
+    val pillSheen = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.06f),
+                Color.Transparent,
+            ),
+        )
+    }
+    val pillBorderBrush = when {
+        inputError != null -> SolidColor(KoriPalette.ErrorRed.copy(alpha = 0.55f))
+        isSpoiler -> SolidColor(KoriPalette.BadgeAmber.copy(alpha = 0.55f))
+        isFocused -> SolidColor(presetTheme.primaryAccent.copy(alpha = 0.45f))
+        else -> Brush.verticalGradient(
+            colors = listOf(
+                KoriPalette.FloatingGlassBorderTop,
+                KoriPalette.FloatingGlassBorderBottom,
+            ),
+        )
+    }
+    val contextBorderBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                KoriPalette.FloatingGlassBorderTop,
+                KoriPalette.FloatingGlassBorderBottom,
+            ),
+        )
     }
 
     val canSend = !isGuest &&
@@ -113,7 +154,6 @@ fun CommentComposerBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color.Black)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -139,6 +179,8 @@ fun CommentComposerBar(
                     onDraftChanged(cleaned)
                 },
                 onClose = onCloseEmojiPanel,
+                backdropLayer = backdropLayer,
+                backdropOriginInWindow = backdropOriginInWindow,
             )
         }
 
@@ -157,27 +199,45 @@ fun CommentComposerBar(
                 }
                 else -> ""
             }
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = presetTheme.glassSurfaceElevated.copy(alpha = 0.94f),
-                border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth(),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { contextOriginInWindow = it.positionInWindow() }
+                    .clip(contextShape),
             ) {
+                FrostedBackdropOverlay(
+                    backdropLayer = backdropLayer,
+                    rootOriginInWindow = backdropOriginInWindow,
+                    targetOriginInWindow = contextOriginInWindow,
+                    tintColor = contextTint,
+                    borderBrush = contextBorderBrush,
+                    borderWidth = 1.dp,
+                    shape = contextShape,
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = 14.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelMedium,
-                        color = presetTheme.primaryAccent,
-                        fontWeight = FontWeight.SemiBold,
+                        color = KoriPalette.TextPrimary,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f, fill = false),
                     )
+                    if (editingComment == null && replyTarget != null) {
+                        com.example.ui.components.VerifiedBadgeGlyph(
+                            style = com.example.domain.model.AdminIdentityCatalog.registeredUserDefault(),
+                            size = 13.dp,
+                            animate = false,
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
                     IconButton(
                         onClick = onCancelContext,
                         modifier = Modifier.testTag("comment_context_cancel"),
@@ -221,17 +281,24 @@ fun CommentComposerBar(
             }
         }
 
-        // Floating pill input container
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = presetTheme.glassSurfaceElevated.copy(alpha = 0.94f),
-            border = BorderStroke(1.dp, borderColor),
-            tonalElevation = 8.dp,
-            shadowElevation = 10.dp,
+        // Floating semi-transparent frosted-glass pill input container
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .onGloballyPositioned { pillOriginInWindow = it.positionInWindow() }
+                .clip(pillShape)
                 .testTag("comment_composer_pill"),
         ) {
+            FrostedBackdropOverlay(
+                backdropLayer = backdropLayer,
+                rootOriginInWindow = backdropOriginInWindow,
+                targetOriginInWindow = pillOriginInWindow,
+                tintColor = pillTint,
+                borderBrush = pillBorderBrush,
+                borderWidth = 1.dp,
+                shape = pillShape,
+                extraOverlay = pillSheen,
+            )
             if (isGuest) {
                 Row(
                     modifier = Modifier
@@ -245,7 +312,7 @@ fun CommentComposerBar(
                     Icon(
                         imageVector = Icons.Rounded.AccountCircle,
                         contentDescription = null,
-                        tint = presetTheme.primaryAccent,
+                        tint = KoriPalette.TextSecondary,
                         modifier = Modifier.size(28.dp),
                     )
                     Text(
@@ -258,14 +325,17 @@ fun CommentComposerBar(
                     )
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = presetTheme.activePillBg,
-                        border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.45f)),
+                        color = KoriPalette.FloatingGlassChipBg,
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            KoriPalette.FloatingGlassBorderTop,
+                        ),
                     ) {
                         Text(
                             text = "Acceder",
                             style = MaterialTheme.typography.labelMedium,
-                            color = presetTheme.primaryAccent,
-                            fontWeight = FontWeight.SemiBold,
+                            color = KoriPalette.TextPrimary,
+                            fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
@@ -300,7 +370,7 @@ fun CommentComposerBar(
                             Icon(
                                 imageVector = Icons.Rounded.AccountCircle,
                                 contentDescription = "Tu avatar",
-                                tint = presetTheme.primaryAccent,
+                                tint = KoriPalette.TextSecondary,
                                 modifier = Modifier.size(30.dp),
                             )
                         }
@@ -400,8 +470,8 @@ fun CommentComposerBar(
                                 .clip(CircleShape)
                                 .background(
                                     when {
-                                        canSend -> presetTheme.primaryAccent
-                                        else -> presetTheme.glassSurface
+                                        canSend -> presetTheme.primaryAccent.copy(alpha = 0.90f)
+                                        else -> KoriPalette.FloatingGlassChipBg
                                     },
                                 ),
                             contentAlignment = Alignment.Center,

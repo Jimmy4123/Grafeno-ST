@@ -1,6 +1,6 @@
 package com.example.ui.screens.player.comments
 
-import androidx.compose.foundation.BorderStroke
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,13 +33,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.FrostedBackdropOverlay
 import com.example.ui.theme.KoriPalette
-import com.example.ui.theme.LocalArcticTheme
 
 private data class EmojiCategory(
     val id: String,
@@ -82,23 +87,44 @@ fun CommentEmojiPanel(
     onSelectEmoji: (String) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    backdropLayer: GraphicsLayer? = null,
+    backdropOriginInWindow: Offset = Offset.Unspecified,
 ) {
-    val presetTheme = LocalArcticTheme.current
+    val supportsRealtimeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    var panelOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
     var selectedCategoryId by remember { mutableStateOf(COMMENT_EMOJI_CATEGORIES.first().id) }
     val activeCategory = remember(selectedCategoryId) {
         COMMENT_EMOJI_CATEGORIES.firstOrNull { it.id == selectedCategoryId }
             ?: COMMENT_EMOJI_CATEGORIES.first()
     }
+    val panelShape = RoundedCornerShape(22.dp)
+    val panelBorderBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                KoriPalette.FloatingGlassBorderTop,
+                KoriPalette.FloatingGlassBorderBottom,
+            ),
+        )
+    }
 
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = presetTheme.glassSurfaceElevated.copy(alpha = 0.96f),
-        border = BorderStroke(1.dp, presetTheme.glassBorder),
-        tonalElevation = 6.dp,
+    Box(
         modifier = modifier
             .fillMaxWidth()
+            .onGloballyPositioned { panelOriginInWindow = it.positionInWindow() }
+            .clip(panelShape)
             .testTag("comment_emoji_panel"),
     ) {
+        FrostedBackdropOverlay(
+            backdropLayer = backdropLayer,
+            rootOriginInWindow = backdropOriginInWindow,
+            targetOriginInWindow = panelOriginInWindow,
+            tintColor = KoriPalette.FloatingGlassTint.copy(
+                alpha = if (supportsRealtimeBlur && backdropLayer != null) 0.68f else 0.88f,
+            ),
+            borderBrush = panelBorderBrush,
+            borderWidth = 1.dp,
+            shape = panelShape,
+        )
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
@@ -118,7 +144,7 @@ fun CommentEmojiPanel(
                                 .heightIn(min = 40.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(
-                                    if (isSelected) presetTheme.activePillBg else Color.Transparent,
+                                    if (isSelected) KoriPalette.FloatingGlassChipBg else Color.Transparent,
                                 )
                                 .clickable { selectedCategoryId = category.id }
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -128,7 +154,7 @@ fun CommentEmojiPanel(
                                 text = category.label,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (isSelected) presetTheme.primaryAccent else KoriPalette.TextSecondary,
+                                color = if (isSelected) KoriPalette.TextPrimary else KoriPalette.TextSecondary,
                             )
                         }
                     }

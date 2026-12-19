@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CardGiftcard
@@ -100,6 +101,7 @@ private enum class AdminConsoleTab(
     MODERATION("Cuentas", Icons.Rounded.Block),
     ECONOMY("Economía", Icons.Rounded.Savings),
     ROLES("Roles", Icons.Rounded.Security),
+    CUSTOMIZE("Personalizar", Icons.Rounded.AutoAwesome),
     AUDIT("Auditoría", Icons.Rounded.History),
 }
 
@@ -171,6 +173,7 @@ fun AdminConsoleScreen(
             if (adminAccess.canModerateUsers) add(AdminConsoleTab.MODERATION)
             if (adminAccess.canManageEconomy) add(AdminConsoleTab.ECONOMY)
             if (adminAccess.canManageRoles) add(AdminConsoleTab.ROLES)
+            if (adminAccess.canCustomizeIdentity) add(AdminConsoleTab.CUSTOMIZE)
             if (adminAccess.hasAnyAccess) add(AdminConsoleTab.AUDIT)
         }
     }
@@ -383,6 +386,16 @@ fun AdminConsoleScreen(
                                     busy = busy,
                                     onUpsertRole = viewModel::upsertAdminRole,
                                     onRevokeRole = viewModel::revokeAdminRole,
+                                )
+                            }
+
+                            AdminConsoleTab.CUSTOMIZE -> {
+                                adminCustomizationTabItems(
+                                    ownProfile = ownProfile,
+                                    users = communityUsers,
+                                    isSuperAdmin = adminAccess.isSuperAdmin,
+                                    busy = busy,
+                                    onSaveIdentity = viewModel::saveAdminIdentityStyle,
                                 )
                             }
 
@@ -677,6 +690,7 @@ private fun AdminSectionIdentityHeader(tab: AdminConsoleTab) {
         AdminConsoleTab.MODERATION -> "Suspensiones temporales, permanentes y limpieza de alias."
         AdminConsoleTab.ECONOMY -> "Reglas globales de recompensas y límites diarios."
         AdminConsoleTab.ROLES -> "Delegación granular de permisos administrativos."
+        AdminConsoleTab.CUSTOMIZE -> "Emblemas, animaciones, estilos de nombre, marcos y sellos exclusivos."
         AdminConsoleTab.AUDIT -> "Registro cronológico de acciones administrativas."
     }
     Row(

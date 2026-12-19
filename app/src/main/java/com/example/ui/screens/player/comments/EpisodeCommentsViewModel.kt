@@ -43,6 +43,7 @@ data class EpisodeCommentsUiState(
     val currentUserProfile: PublicUserProfile? = null,
     val isBanned: Boolean = false,
     val canModerate: Boolean = false,
+    val isCurrentUserAdmin: Boolean = false,
     val draftText: String = "",
     val isSpoiler: Boolean = false,
     val inputError: String? = null,
@@ -84,7 +85,14 @@ class EpisodeCommentsViewModel(
             viewModelScope.launch {
                 val banned = commentsRepo.isUserBanned(currentUserId)
                 val moderator = commentsRepo.canCurrentUserModerate()
-                _uiState.update { it.copy(isBanned = banned, canModerate = moderator) }
+                val anyAdmin = commentsRepo.isCurrentUserAnyAdmin()
+                _uiState.update {
+                    it.copy(
+                        isBanned = banned,
+                        canModerate = moderator,
+                        isCurrentUserAdmin = anyAdmin,
+                    )
+                }
             }
             viewModelScope.launch {
                 communityRepo.observePublicProfile(currentUserId).collect { loadState ->
@@ -543,10 +551,11 @@ class EpisodeCommentsViewModel(
     }
 
     private fun hydrateMissingProfiles(comments: List<EpisodeComment>) {
+        val hasLiveSelf = !_uiState.value.isGuest && _uiState.value.currentUserProfile != null
         val authorIds = comments.asSequence()
             .filter { !it.deleted }
             .map { it.authorId }
-            .filter { it.isNotBlank() }
+            .filter { it.isNotBlank() && (!hasLiveSelf || it != currentUserId) }
             .toSet()
         if (authorIds.isEmpty()) return
 
@@ -555,7 +564,14 @@ class EpisodeCommentsViewModel(
             val fetched = commentsRepo.hydrateProfiles(authorIds)
             if (fetched.isNotEmpty()) {
                 _uiState.update { state ->
-                    state.copy(profilesByUserId = state.profilesByUserId + fetched)
+                    val merged = state.profilesByUserId + fetched
+                    val liveSelf = state.currentUserProfile
+                    val finalMap = if (liveSelf != null && !state.isGuest) {
+                        merged + (currentUserId to liveSelf)
+                    } else {
+                        merged
+                    }
+                    state.copy(profilesByUserId = finalMap)
                 }
             }
         }

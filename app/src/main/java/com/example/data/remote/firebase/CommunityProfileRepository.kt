@@ -68,10 +68,7 @@ class CommunityProfileRepository(
         emitAll(
             query.snapshots()
                 .map<com.google.firebase.firestore.QuerySnapshot, CommunityLoadState<List<PublicUserProfile>>> { snap ->
-                    val profiles = snap.toObjects(
-                        PublicUserProfileDoc::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                    ).map { it.toDomain() }
+                    val profiles = snap.documents.mapNotNull(::snapshotToPublicUserProfile)
                     CommunityLoadState.Success(profiles)
                 }
                 .catch { error ->
@@ -101,11 +98,8 @@ class CommunityProfileRepository(
                     .limit(limitCount)
                     .get()
                     .await()
-                handleSnap.toObjects(
-                    PublicUserProfileDoc::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                ).forEach { doc ->
-                    val domain = doc.toDomain()
+                handleSnap.documents.forEach { docSnap ->
+                    val domain = snapshotToPublicUserProfile(docSnap) ?: return@forEach
                     if (domain.userId.isNotBlank()) byUserMap[domain.userId] = domain
                 }
             }
@@ -118,11 +112,8 @@ class CommunityProfileRepository(
                     .limit(limitCount)
                     .get()
                     .await()
-                nameSnap.toObjects(
-                    PublicUserProfileDoc::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                ).forEach { doc ->
-                    val domain = doc.toDomain()
+                nameSnap.documents.forEach { docSnap ->
+                    val domain = snapshotToPublicUserProfile(docSnap) ?: return@forEach
                     if (domain.userId.isNotBlank()) byUserMap.putIfAbsent(domain.userId, domain)
                 }
             }
@@ -146,14 +137,7 @@ class CommunityProfileRepository(
         emitAll(
             docRef.snapshots()
                 .map<DocumentSnapshot, CommunityLoadState<PublicUserProfile?>> { snap ->
-                    val profile = if (snap.exists()) {
-                        snap.toObject(
-                            PublicUserProfileDoc::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                        )?.toDomain()
-                    } else {
-                        null
-                    }
+                    val profile = snapshotToPublicUserProfile(snap)
                     CommunityLoadState.Success(profile)
                 }
                 .catch { error ->

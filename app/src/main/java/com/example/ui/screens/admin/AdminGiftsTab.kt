@@ -348,10 +348,13 @@ private fun AdminGiftComposerCard(
                                         animate = false,
                                     )
                                     Column {
-                                        Text(
+                                        com.example.ui.components.VerifiedIdentityName(
                                             text = user.username,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (selected) presetTheme.primaryAccent else KoriPalette.TextPrimary,
+                                            profile = user,
+                                            textStyle = MaterialTheme.typography.labelMedium,
+                                            defaultColor = if (selected) presetTheme.primaryAccent else KoriPalette.TextPrimary,
+                                            badgeSize = 13.dp,
+                                            animateBadge = false,
                                         )
                                         if (user.formattedHandle.isNotBlank()) {
                                             Text(

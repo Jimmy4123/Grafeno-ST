@@ -5,6 +5,8 @@ import com.example.R
 import com.example.domain.model.AdminAccessPolicy
 import com.example.domain.model.AdminAccessState
 import com.example.domain.model.AdminAuditLogEntry
+import com.example.domain.model.AdminIdentityCatalog
+import com.example.domain.model.AdminIdentityStyle
 import com.example.domain.model.AdminRoleRecord
 import com.example.domain.model.BanDurationOption
 import com.example.domain.model.EconomyConfig
@@ -18,6 +20,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
@@ -876,6 +879,63 @@ class AdminControlRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateAdminIdentityStyle(
+        targetUserId: String,
+        style: AdminIdentityStyle,
+        resetToGoldDefault: Boolean = false,
+    ): Result<AdminIdentityStyle> {
+        val uid = sanitizeFirestoreDocId(targetUserId.trim())
+        if (targetUserId.isBlank() || targetUserId == "guest") {
+            return Result.failure(IllegalArgumentException("Selecciona una cuenta válida."))
+        }
+        val docRef = db.collection("public_profiles").document(uid)
+        return try {
+            val access = requireCapability(
+                deniedMessage = "No tienes permiso para personalizar la identidad administrativa.",
+            ) { it.canCustomizeIdentity }
+            if (!access.isSuperAdmin && uid != auth.currentUser?.uid) {
+                return Result.failure(
+                    SecurityException("Solo el Super Admin puede modificar el estilo de otra cuenta administrativa."),
+                )
+            }
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                return Result.failure(
+                    IllegalStateException("El perfil público aún no existe. Guarda primero tu perfil."),
+                )
+            }
+            val effective = if (resetToGoldDefault) {
+                AdminIdentityCatalog.goldDefault()
+            } else {
+                style.sanitized(forceAdminFlag = true).copy(enabled = true)
+            }
+            docRef.update(
+                mapOf(
+                    "adminIdentity" to effective.toFirestoreMap(),
+                    "updatedAtMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            writeAdminAuditLog(
+                db = db,
+                auth = auth,
+                action = if (resetToGoldDefault) "IDENTITY_RESET" else "IDENTITY_CUSTOMIZE",
+                targetId = uid,
+                summary = if (resetToGoldDefault) {
+                    "Identidad restaurada al emblema dorado predeterminado."
+                } else {
+                    "Identidad actualizada (icono=${effective.iconId}, anim=${effective.iconAnimation}, borde=${effective.cardBorderStyle})."
+                },
+            )
+            Result.success(effective)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
             Result.failure(e)
         }
     }

@@ -83,6 +83,11 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.platform.LocalContext
+import com.example.data.local.AnimatedMediaMetadata
+import com.example.data.local.AnimatedMediaProcessor
+import com.example.data.local.BannerVideoMetadata
+import com.example.data.local.BannerVideoProcessor
 import com.example.data.local.ProfileImageKind
 import com.example.data.local.ProfileImageProcessor
 import com.example.domain.model.BannerAudioConfig
@@ -100,6 +105,17 @@ sealed interface ImportedMediaDraft {
     data class ImageDraft(
         val kind: ProfileImageKind,
         val sourceBitmap: Bitmap,
+        val initialPlacement: CosmeticPlacementConfig,
+    ) : ImportedMediaDraft
+
+    data class AnimatedImageDraft(
+        val kind: ProfileImageKind,
+        val metadata: AnimatedMediaMetadata,
+        val initialPlacement: CosmeticPlacementConfig,
+    ) : ImportedMediaDraft
+
+    data class VideoBannerDraft(
+        val metadata: BannerVideoMetadata,
         val initialPlacement: CosmeticPlacementConfig,
     ) : ImportedMediaDraft
 
@@ -126,9 +142,12 @@ fun MediaImportStudioDialog(
     onCommitAudio: (audioConfig: BannerAudioConfig) -> Unit,
 ) {
     val presetTheme = LocalArcticTheme.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isSaving by remember(draft) { mutableStateOf(false) }
     var saveError by remember(draft) { mutableStateOf<String?>(null) }
+    var progressFraction by remember(draft) { mutableFloatStateOf(0f) }
+    var progressLabel by remember(draft) { mutableStateOf("") }
 
     // Safely release uncropped preview bitmap when this draft leaves composition.
     if (draft is ImportedMediaDraft.ImageDraft) {
@@ -199,6 +218,96 @@ fun MediaImportStudioDialog(
                                     },
                                     onFailure = { err ->
                                         saveError = err.localizedMessage ?: "No se pudo codificar la imagen."
+                                        isSaving = false
+                                    },
+                                )
+                            }
+                        },
+                    )
+                }
+
+                is ImportedMediaDraft.AnimatedImageDraft -> {
+                    AnimatedImageImportStudioBody(
+                        kind = draft.kind,
+                        metadata = draft.metadata,
+                        profileContext = profileContext,
+                        initialPlacement = draft.initialPlacement,
+                        isCompressing = isSaving,
+                        progressFraction = progressFraction,
+                        progressLabel = progressLabel,
+                        saveError = saveError,
+                        onCancel = { if (!isSaving) onDismiss() },
+                        onCompressAndSave = { alignX, alignY, zoom, trimStartMs, trimDurationMs, finalPlacement ->
+                            if (isSaving) return@AnimatedImageImportStudioBody
+                            scope.launch {
+                                isSaving = true
+                                saveError = null
+                                progressFraction = 0.08f
+                                progressLabel = "Analizando fotogramas…"
+                                AnimatedMediaProcessor.compressAnimatedMedia(
+                                    context = context,
+                                    metadata = draft.metadata,
+                                    kind = draft.kind,
+                                    alignX = alignX,
+                                    alignY = alignY,
+                                    zoom = zoom,
+                                    trimStartMs = trimStartMs,
+                                    trimDurationMs = trimDurationMs,
+                                    onProgress = { frac, msg ->
+                                        progressFraction = frac
+                                        progressLabel = msg
+                                    },
+                                ).fold(
+                                    onSuccess = { encoded ->
+                                        onCommitImage(draft.kind, encoded.dataUri, finalPlacement.clamped())
+                                        isSaving = false
+                                    },
+                                    onFailure = { err ->
+                                        saveError = err.localizedMessage ?: "No se pudo comprimir la animación."
+                                        isSaving = false
+                                    },
+                                )
+                            }
+                        },
+                    )
+                }
+
+                is ImportedMediaDraft.VideoBannerDraft -> {
+                    VideoBannerImportStudioBody(
+                        metadata = draft.metadata,
+                        initialPlacement = draft.initialPlacement,
+                        isCompressing = isSaving,
+                        progressFraction = progressFraction,
+                        progressLabel = progressLabel,
+                        saveError = saveError,
+                        onCancel = { if (!isSaving) onDismiss() },
+                        onCompressAndSave = { trimStartMs, trimDurationMs, includeAudio, alignX, alignY, zoom, finalPlacement ->
+                            if (isSaving) return@VideoBannerImportStudioBody
+                            scope.launch {
+                                isSaving = true
+                                saveError = null
+                                progressFraction = 0.08f
+                                progressLabel = "Preparando codificador WebM…"
+                                BannerVideoProcessor.compressToWebmBanner(
+                                    context = context,
+                                    metadata = draft.metadata,
+                                    trimStartMs = trimStartMs,
+                                    trimDurationMs = trimDurationMs,
+                                    includeAudio = includeAudio,
+                                    alignX = alignX,
+                                    alignY = alignY,
+                                    zoom = zoom,
+                                    onProgress = { frac, msg ->
+                                        progressFraction = frac
+                                        progressLabel = msg
+                                    },
+                                ).fold(
+                                    onSuccess = { encoded ->
+                                        onCommitImage(ProfileImageKind.BANNER, encoded.dataUri, finalPlacement.clamped())
+                                        isSaving = false
+                                    },
+                                    onFailure = { err ->
+                                        saveError = err.localizedMessage ?: "No se pudo comprimir el video a WebM."
                                         isSaving = false
                                     },
                                 )
@@ -710,9 +819,7 @@ private fun FrameInteractivePreview(
     val avatarSize: Dp = if (isProfile) 96.dp else 56.dp
     val innerPadding = (avatarSize * 0.08f).coerceIn(2.dp, 8.dp)
     val innerSize = (avatarSize - innerPadding * 2).coerceAtLeast(22.dp)
-    val innerShape = remember(profile.activeFrame.shape, innerSize) {
-        frameShapeFor(profile.activeFrame.shape, innerSize)
-    }
+    val innerShape = CircleShape
 
     val gestureMod = Modifier.pointerInput(isProfile, placement) {
         detectTransformGestures { _, pan, zoom, _ ->
@@ -760,6 +867,7 @@ private fun FrameInteractivePreview(
             bannerZoom = if (isProfile) placement.bannerZoom else placement.commentBannerZoom,
             drawBottomScrim = !isProfile,
             seamlessEdgeFade = isProfile,
+            playVideo = false,
             modifier = if (isProfile) {
                 Modifier
                     .align(Alignment.TopCenter)
@@ -813,13 +921,14 @@ private fun FrameInteractivePreview(
                 )
             }
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = profile.username,
-                    style = if (isProfile) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
+                VerifiedIdentityName(
+                    text = if (isProfile) profile.username else profile.formattedHandle.ifBlank { profile.username },
+                    profile = profile,
+                    textStyle = if (isProfile) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
+                    defaultColor = KoriPalette.TextPrimary,
                     fontWeight = FontWeight.Bold,
-                    color = KoriPalette.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    badgeSize = if (isProfile) 15.dp else 13.dp,
+                    animateBadge = false,
                 )
                 Text(
                     text = if (isProfile) {
@@ -904,13 +1013,14 @@ private fun BannerInteractivePreview(
                     frameMediaValue = profile.frameMediaValue,
                     animate = false,
                 )
-                Text(
+                VerifiedIdentityName(
                     text = profile.username,
-                    style = MaterialTheme.typography.titleSmall,
+                    profile = profile,
+                    textStyle = MaterialTheme.typography.titleSmall,
+                    defaultColor = KoriPalette.TextPrimary.copy(alpha = 0.9f),
                     fontWeight = FontWeight.Bold,
-                    color = KoriPalette.TextPrimary.copy(alpha = 0.9f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    badgeSize = 14.dp,
+                    animateBadge = false,
                 )
             }
         } else {
@@ -939,19 +1049,15 @@ private fun BannerInteractivePreview(
                     frameMediaValue = profile.frameMediaValue,
                     animate = false,
                 )
-                Column {
-                    Text(
-                        text = profile.username,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = KoriPalette.TextPrimary,
-                    )
-                    Text(
-                        text = "Hace un momento",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = KoriPalette.TextSecondary,
-                    )
-                }
+                VerifiedIdentityName(
+                    text = profile.formattedHandle.ifBlank { profile.username },
+                    profile = profile,
+                    textStyle = MaterialTheme.typography.labelLarge,
+                    defaultColor = KoriPalette.TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    badgeSize = 14.dp,
+                    animateBadge = false,
+                )
             }
         }
     }
@@ -981,8 +1087,12 @@ private fun AvatarInteractivePreview(
         else -> (profile.activeFrame.strokeWidthDp + if (profile.activeFrame.doubleRing) 4f else 2f).dp
     }
     val innerSize = (avatarSize - paddingForFrame * 2).coerceAtLeast(80.dp)
-    val innerShape = remember(profile.activeFrame.shape, innerSize) {
-        frameShapeFor(profile.activeFrame.shape, innerSize)
+    val innerShape = remember(profile.activeFrame.shape, innerSize, isNoFrame, hasCustomFrame) {
+        if (isNoFrame || hasCustomFrame) {
+            CircleShape
+        } else {
+            frameShapeFor(profile.activeFrame.shape, innerSize)
+        }
     }
 
     val gestureMod = Modifier.pointerInput(alignX, alignY, zoom) {
@@ -1166,6 +1276,7 @@ private fun AudioImportStudioBody(
                         bannerAlignY = profileContext.effectiveProfilePlacement.bannerAlignY,
                         bannerZoom = profileContext.effectiveProfilePlacement.bannerZoom,
                         drawBottomScrim = true,
+                        playVideo = false,
                         modifier = Modifier.matchParentSize(),
                     )
                     Surface(

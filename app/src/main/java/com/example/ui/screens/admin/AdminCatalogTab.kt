@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.media.ProfileMediaFormatUtils
 import com.example.domain.model.MediaSourceType
 import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.StarterCosmeticsCatalog
@@ -413,6 +414,7 @@ private fun AdminStoreCatalogRow(
                     bannerAlignY = if (item.category == StoreCategory.BANNER) itemPlacement.bannerAlignY else 0f,
                     bannerZoom = if (item.category == StoreCategory.BANNER) itemPlacement.bannerZoom else 1f,
                     animate = false,
+                    playVideo = false,
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (item.category == StoreCategory.AVATAR || item.category == StoreCategory.FRAME) {
@@ -429,6 +431,29 @@ private fun AdminStoreCatalogRow(
                         frameMediaValue = if (item.category == StoreCategory.FRAME) item.mediaValue else ownProfile.frameMediaValue,
                         animate = false,
                     )
+                }
+                val formatBadge = if (item.mediaType != MediaSourceType.PRESET) {
+                    ProfileMediaFormatUtils.badgeLabelForMedia(item.mediaValue)
+                } else {
+                    null
+                }
+                if (formatBadge != null) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(3.dp),
+                        shape = RoundedCornerShape(5.dp),
+                        color = presetTheme.bgBottom.copy(alpha = 0.86f),
+                        border = BorderStroke(0.5.dp, presetTheme.primaryAccent.copy(alpha = 0.65f)),
+                    ) {
+                        Text(
+                            text = formatBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = presetTheme.primaryAccent,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
                 }
                 if (item.category == StoreCategory.BANNER && item.bannerAudio.hasAudio) {
                     Icon(

@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -86,7 +87,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
+import com.example.core.media.ProfileMediaFormatUtils
 import com.example.core.network.UrlSecurity
+import com.example.data.local.AnimatedMediaProcessor
+import com.example.data.local.BannerVideoProcessor
 import com.example.data.local.ProfileAudioProcessor
 import com.example.data.local.ProfileImageKind
 import com.example.data.local.ProfileImageProcessor
@@ -159,47 +163,90 @@ fun ProfileEditSheet(
     var mediaImportFeedback by remember { mutableStateOf<String?>(null) }
     var pendingImportDraft by remember { mutableStateOf<ImportedMediaDraft?>(null) }
 
-    fun importImageUri(uri: android.net.Uri?, kind: ProfileImageKind) {
+    fun importVisualMediaUri(uri: android.net.Uri?, kind: ProfileImageKind) {
         if (uri == null || isImportingMedia) return
         scope.launch {
             isImportingMedia = true
             mediaImportFeedback = null
-            ProfileImageProcessor.loadPreviewBitmap(context, uri, kind).fold(
-                onSuccess = { previewBitmap ->
-                    pendingImportDraft = ImportedMediaDraft.ImageDraft(
-                        kind = kind,
-                        sourceBitmap = previewBitmap,
-                        initialPlacement = profile.effectiveProfilePlacement,
+            val mime = context.contentResolver.getType(uri)?.trim()?.lowercase().orEmpty()
+            val handledAsSpecial = when {
+                kind == ProfileImageKind.BANNER && ProfileMediaFormatUtils.isVideoMime(mime) -> {
+                    BannerVideoProcessor.inspectVideo(context, uri).fold(
+                        onSuccess = { videoMeta ->
+                            pendingImportDraft = ImportedMediaDraft.VideoBannerDraft(
+                                metadata = videoMeta,
+                                initialPlacement = profile.effectiveProfilePlacement,
+                            )
+                        },
+                        onFailure = { err ->
+                            mediaImportFeedback = err.localizedMessage ?: "No se pudo leer el video."
+                        },
                     )
-                    mediaImportFeedback = null
-                },
-                onFailure = { err ->
-                    mediaImportFeedback = err.localizedMessage ?: "No se pudo procesar el archivo."
-                },
-            )
+                    true
+                }
+                else -> {
+                    val animResult = AnimatedMediaProcessor.inspectAnimatedOrVideo(context, uri)
+                    if (animResult.isFailure) {
+                        mediaImportFeedback = animResult.exceptionOrNull()?.localizedMessage
+                            ?: "No se pudo procesar el archivo animado."
+                        true
+                    } else {
+                        val animMeta = animResult.getOrNull()
+                        if (animMeta != null) {
+                            pendingImportDraft = ImportedMediaDraft.AnimatedImageDraft(
+                                kind = kind,
+                                metadata = animMeta,
+                                initialPlacement = profile.effectiveProfilePlacement,
+                            )
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+            }
+            if (!handledAsSpecial) {
+                ProfileImageProcessor.loadPreviewBitmap(context, uri, kind).fold(
+                    onSuccess = { previewBitmap ->
+                        pendingImportDraft = ImportedMediaDraft.ImageDraft(
+                            kind = kind,
+                            sourceBitmap = previewBitmap,
+                            initialPlacement = profile.effectiveProfilePlacement,
+                        )
+                        mediaImportFeedback = null
+                    },
+                    onFailure = { err ->
+                        mediaImportFeedback = err.localizedMessage ?: "No se pudo procesar el archivo."
+                    },
+                )
+            }
             isImportingMedia = false
         }
     }
 
     val avatarGalleryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
-    ) { uri -> importImageUri(uri, ProfileImageKind.AVATAR) }
+    ) { uri -> importVisualMediaUri(uri, ProfileImageKind.AVATAR) }
 
     val avatarFileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
-    ) { uri -> importImageUri(uri, ProfileImageKind.AVATAR) }
+    ) { uri -> importVisualMediaUri(uri, ProfileImageKind.AVATAR) }
 
     val bannerGalleryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
-    ) { uri -> importImageUri(uri, ProfileImageKind.BANNER) }
+    ) { uri -> importVisualMediaUri(uri, ProfileImageKind.BANNER) }
 
     val bannerFileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
-    ) { uri -> importImageUri(uri, ProfileImageKind.BANNER) }
+    ) { uri -> importVisualMediaUri(uri, ProfileImageKind.BANNER) }
+
+    val frameGalleryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri -> importVisualMediaUri(uri, ProfileImageKind.FRAME) }
 
     val frameFileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
-    ) { uri -> importImageUri(uri, ProfileImageKind.FRAME) }
+    ) { uri -> importVisualMediaUri(uri, ProfileImageKind.FRAME) }
 
     val bannerAudioLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -228,7 +275,7 @@ fun ProfileEditSheet(
     // Sonido solo cuando el usuario está en la vista previa de Perfil y activa reproducción manual
     ProfileBannerAudioPlayer(
         audioConfig = profile.bannerAudio,
-        enabled = previewTarget == EditSheetPreviewTarget.PROFILE && isPreviewAudioPlaying,
+        enabled = previewTarget == EditSheetPreviewTarget.PROFILE && isPreviewAudioPlaying && !profile.isVideoBanner,
         muted = false,
     )
 
@@ -242,23 +289,29 @@ fun ProfileEditSheet(
             profileContext = profile,
             onDismiss = { pendingImportDraft = null },
             onCommitImage = { kind, dataUri, updatedPlacement ->
+                val isVideo = ProfileMediaFormatUtils.isVideoDataUri(dataUri)
+                val isAnimated = ProfileMediaFormatUtils.isPotentiallyAnimatedImageValue(dataUri)
                 when (kind) {
                     ProfileImageKind.AVATAR -> viewModel.selectOrImportAvatar(
                         mediaType = MediaSourceType.DATA_URI,
                         mediaValue = dataUri,
-                        feedbackLabel = "Avatar importado",
+                        feedbackLabel = if (isAnimated) "Avatar animado importado" else "Avatar importado",
                         placementConfig = updatedPlacement,
                     )
                     ProfileImageKind.BANNER -> viewModel.selectOrImportBanner(
                         mediaType = MediaSourceType.DATA_URI,
                         mediaValue = dataUri,
-                        feedbackLabel = "Banner importado",
+                        feedbackLabel = when {
+                            isVideo -> "Banner de video WebM importado"
+                            isAnimated -> "Banner animado importado"
+                            else -> "Banner importado"
+                        },
                         placementConfig = updatedPlacement,
                     )
                     ProfileImageKind.FRAME -> viewModel.importCustomFrameMedia(
                         mediaType = MediaSourceType.DATA_URI,
                         mediaValue = dataUri,
-                        feedbackLabel = "Marco PNG/WebP importado",
+                        feedbackLabel = if (isAnimated) "Marco animado importado" else "Marco PNG/WebP importado",
                         placementConfig = updatedPlacement,
                     )
                 }
@@ -371,7 +424,7 @@ fun ProfileEditSheet(
                             }
                         }
                     }
-                    if (previewTarget == EditSheetPreviewTarget.PROFILE && profile.bannerAudio.hasAudio) {
+                    if (previewTarget == EditSheetPreviewTarget.PROFILE && profile.hasBannerAudioOrVideo) {
                         Surface(
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
@@ -421,6 +474,8 @@ fun ProfileEditSheet(
                                 bannerZoom = placement.bannerZoom,
                                 drawBottomScrim = false,
                                 seamlessEdgeFade = true,
+                                playVideo = previewTarget == EditSheetPreviewTarget.PROFILE,
+                                videoMuted = !isPreviewAudioPlaying || previewTarget != EditSheetPreviewTarget.PROFILE,
                                 modifier = Modifier.fillMaxSize(),
                             )
                             ProfileBannerGradientOverlay(
@@ -496,7 +551,8 @@ fun ProfileEditSheet(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             GlobalCommentIdentityHeader(
                                 profile = previewProfile,
-                                subtitle = "Vista en comentarios (sin audio)",
+                                subtitle = "",
+                                compactCommentMode = true,
                             )
                             Text(
                                 text = "En comentarios el sonido del banner nunca se reproduce.",
@@ -548,11 +604,18 @@ fun ProfileEditSheet(
 
                     // 1. Avatar picker + quick presets
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Avatar de perfil",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = KoriPalette.TextPrimary,
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Avatar de perfil",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = KoriPalette.TextPrimary,
+                            )
+                            Text(
+                                text = "Admite foto o imagen en movimiento (GIF, WebP, HEIF, APNG o clip ≤5s).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = KoriPalette.TextMuted,
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -606,7 +669,7 @@ fun ProfileEditSheet(
                             OutlinedButton(
                                 onClick = {
                                     avatarGalleryLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
                                     )
                                 },
                                 enabled = !isImportingMedia && !isStoreBusy,
@@ -619,10 +682,10 @@ fun ProfileEditSheet(
                             ) {
                                 Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp), tint = presetTheme.primaryAccent)
                                 Spacer(Modifier.width(6.dp))
-                                Text("Galería avatar", color = presetTheme.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Galería", color = presetTheme.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             OutlinedButton(
-                                onClick = { avatarFileLauncher.launch(arrayOf("image/*")) },
+                                onClick = { avatarFileLauncher.launch(ProfileMediaFormatUtils.avatarAndFramePickerMimes) },
                                 enabled = !isImportingMedia && !isStoreBusy,
                                 modifier = Modifier
                                     .weight(1f)
@@ -642,11 +705,18 @@ fun ProfileEditSheet(
 
                     // 2. Banner picker + quick presets + audio
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Banner y sonido (sonido solo en Perfil)",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = KoriPalette.TextPrimary,
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Banner y sonido (sonido solo en Perfil)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = KoriPalette.TextPrimary,
+                            )
+                            Text(
+                                text = "Imagen, GIF/WebP o video (máx. 5s, convertido y comprimido a WebM).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = KoriPalette.TextMuted,
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -679,6 +749,7 @@ fun ProfileEditSheet(
                                         bannerValue = preset.id,
                                         effectConfig = profile.activeEffect,
                                         animate = false,
+                                        playVideo = false,
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                     Text(
@@ -701,7 +772,7 @@ fun ProfileEditSheet(
                             OutlinedButton(
                                 onClick = {
                                     bannerGalleryLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
                                     )
                                 },
                                 enabled = !isImportingMedia && !isStoreBusy,
@@ -712,12 +783,12 @@ fun ProfileEditSheet(
                                 shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.5f)),
                             ) {
-                                Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp), tint = presetTheme.primaryAccent)
+                                Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(16.dp), tint = presetTheme.primaryAccent)
                                 Spacer(Modifier.width(6.dp))
-                                Text("Galería banner", color = presetTheme.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Imagen / Video", color = presetTheme.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             OutlinedButton(
-                                onClick = { bannerFileLauncher.launch(arrayOf("image/*")) },
+                                onClick = { bannerFileLauncher.launch(ProfileMediaFormatUtils.bannerPickerMimes) },
                                 enabled = !isImportingMedia && !isStoreBusy,
                                 modifier = Modifier
                                     .weight(1f)
@@ -743,17 +814,17 @@ fun ProfileEditSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.MusicNote,
+                                imageVector = if (profile.isVideoBanner) Icons.Rounded.Videocam else Icons.Rounded.MusicNote,
                                 contentDescription = null,
-                                tint = if (profile.bannerAudio.hasAudio) presetTheme.primaryAccent else KoriPalette.TextMuted,
+                                tint = if (profile.hasBannerAudioOrVideo) presetTheme.primaryAccent else KoriPalette.TextMuted,
                                 modifier = Modifier.size(18.dp),
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (profile.bannerAudio.hasAudio) {
-                                        profile.bannerAudio.title.ifBlank { "Audio equipado" }
-                                    } else {
-                                        "Sin sonido en banner"
+                                    text = when {
+                                        profile.isVideoBanner -> "Audio integrado en video WebM"
+                                        profile.bannerAudio.hasAudio -> profile.bannerAudio.title.ifBlank { "Audio equipado" }
+                                        else -> "Sin sonido en banner"
                                     },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = KoriPalette.TextPrimary,
@@ -761,69 +832,100 @@ fun ProfileEditSheet(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "Audio MP3/M4A/OGG (máx. 240 KB)",
+                                    text = if (profile.isVideoBanner) {
+                                        "El audio del banner se gestiona dentro del video (máx. 5s)."
+                                    } else {
+                                        "Audio MP3/M4A/OGG (máx. 240 KB)"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = KoriPalette.TextMuted,
                                 )
                             }
-                            if (profile.bannerAudio.hasAudio) {
-                                IconButton(
-                                    onClick = {
-                                        isPreviewAudioPlaying = false
-                                        viewModel.updateBannerAudio(BannerAudioConfig(), "Sonido de banner quitado.")
-                                    },
-                                    enabled = !isImportingMedia && !isStoreBusy,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Quitar audio del banner",
-                                        tint = KoriPalette.ErrorRed,
-                                    )
+                            if (!profile.isVideoBanner) {
+                                if (profile.bannerAudio.hasAudio) {
+                                    IconButton(
+                                        onClick = {
+                                            isPreviewAudioPlaying = false
+                                            viewModel.updateBannerAudio(BannerAudioConfig(), "Sonido de banner quitado.")
+                                        },
+                                        enabled = !isImportingMedia && !isStoreBusy,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Quitar audio del banner",
+                                            tint = KoriPalette.ErrorRed,
+                                        )
+                                    }
                                 }
-                            }
-                            OutlinedButton(
-                                onClick = { bannerAudioLauncher.launch(arrayOf("audio/*")) },
-                                enabled = !isImportingMedia && !isStoreBusy,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("import_banner_audio_button"),
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.5f)),
-                            ) {
-                                Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(15.dp), tint = presetTheme.primaryAccent)
-                                Spacer(Modifier.width(4.dp))
-                                Text("Audio", color = presetTheme.primaryAccent)
+                                OutlinedButton(
+                                    onClick = { bannerAudioLauncher.launch(arrayOf("audio/*")) },
+                                    enabled = !isImportingMedia && !isStoreBusy,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("import_banner_audio_button"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.5f)),
+                                ) {
+                                    Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(15.dp), tint = presetTheme.primaryAccent)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Audio", color = presetTheme.primaryAccent)
+                                }
                             }
                         }
                     }
 
                     HorizontalDivider(color = KoriPalette.DividerSubtle)
 
-                    // 3. Direct PNG/WebP Frame import
+                    // 3. Direct PNG/WebP/Animated Frame import
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Marco personalizado (PNG/WebP con transparencia)",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = KoriPalette.TextPrimary,
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Marco personalizado (estático o en movimiento)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = KoriPalette.TextPrimary,
+                            )
+                            Text(
+                                text = "PNG/WebP transparente, GIF, WebP animado, HEIF, APNG o clip ≤5s.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = KoriPalette.TextMuted,
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             OutlinedButton(
-                                onClick = { frameFileLauncher.launch(arrayOf("image/png", "image/webp", "image/*")) },
+                                onClick = {
+                                    frameGalleryLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                                    )
+                                },
+                                enabled = !isImportingMedia && !isStoreBusy,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("import_frame_gallery_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.5f)),
+                            ) {
+                                Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp), tint = presetTheme.primaryAccent)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Galería", color = presetTheme.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = { frameFileLauncher.launch(ProfileMediaFormatUtils.avatarAndFramePickerMimes) },
                                 enabled = !isImportingMedia && !isStoreBusy,
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .testTag("import_frame_file_button"),
                                 shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.5f)),
+                                border = BorderStroke(1.dp, presetTheme.glassBorder),
                             ) {
-                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp), tint = presetTheme.primaryAccent)
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp), tint = KoriPalette.TextPrimary)
                                 Spacer(Modifier.width(6.dp))
-                                Text("Importar marco", color = presetTheme.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Archivo", color = KoriPalette.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             if (profile.hasVisibleFrame) {
                                 OutlinedButton(

@@ -2,14 +2,11 @@ package com.example.ui.screens.home
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -34,7 +31,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -46,7 +42,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Refresh
@@ -89,9 +84,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.network.UrlSecurity
 import com.example.domain.model.AnimeCategory
-import com.example.domain.model.AnimeGenreFilter
-import com.example.domain.model.AnimeStatusFilter
-import com.example.domain.model.CatalogSortOrder
 import com.example.domain.model.GlobalEventAnnouncement
 import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.WatchStatus
@@ -106,13 +98,6 @@ private val HomeCategories = listOf(
     AnimeCategory.TV_ANIME,
     AnimeCategory.MOVIE,
     AnimeCategory.OVA,
-)
-
-private val HomeSortOrders = listOf(
-    CatalogSortOrder.POPULAR,
-    CatalogSortOrder.LATEST_RELEASES,
-    CatalogSortOrder.SCORE,
-    CatalogSortOrder.RECENTLY_ADDED,
 )
 
 @Composable
@@ -157,9 +142,6 @@ fun HomeScreen(
     val continueBySlug = remember(continueWatching) {
         continueWatching.associateBy { it.slug }
     }
-    val hasActiveExtraFilters = state.selectedGenre != AnimeGenreFilter.ALL ||
-        state.selectedStatus != AnimeStatusFilter.ALL ||
-        state.selectedSortOrder != CatalogSortOrder.DEFAULT
 
     BackHandler(enabled = state.displayMode == HomeDisplayMode.FILTERED_GRID) {
         viewModel.resetToDiscovery()
@@ -358,39 +340,6 @@ fun HomeScreen(
                     }
                 }
 
-                Surface(
-                    modifier = Modifier.size(56.dp),
-                    shape = CircleShape,
-                    color = if (state.isFiltersExpanded || hasActiveExtraFilters) {
-                        preset.activePillBg
-                    } else {
-                        preset.glassSurfaceElevated.copy(alpha = 0.80f)
-                    },
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (state.isFiltersExpanded || hasActiveExtraFilters) {
-                            preset.primaryAccent.copy(alpha = 0.7f)
-                        } else {
-                            preset.glassBorder
-                        },
-                    ),
-                ) {
-                    IconButton(
-                        onClick = viewModel::toggleFiltersExpanded,
-                        modifier = Modifier.testTag("home_filters_toggle"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.FilterList,
-                            contentDescription = "Filtros por orden, género y estado",
-                            tint = if (state.isFiltersExpanded || hasActiveExtraFilters) {
-                                preset.primaryAccent
-                            } else {
-                                KoriPalette.TextPrimary
-                            },
-                        )
-                    }
-                }
-
                 if (profilePreview != null && onOpenProfile != null) {
                     val shortcutPlacement = profilePreview.effectiveProfilePlacement
                     ModularFramedAvatar(
@@ -408,117 +357,6 @@ fun HomeScreen(
                         contentDescriptionText = "Abrir perfil y comunidad",
                         modifier = Modifier.testTag("home_profile_shortcut"),
                     )
-                }
-            }
-
-            // Expandable Order, Status & Genre Filters Panel
-            AnimatedVisibility(
-                visible = state.isFiltersExpanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
-            ) {
-                GlassCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(20.dp),
-                    containerColor = preset.glassSurfaceElevated.copy(alpha = 0.95f),
-                    contentPadding = PaddingValues(12.dp),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "Orden del catálogo",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = KoriPalette.TextSecondary,
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(HomeSortOrders) { order ->
-                                val selected = state.selectedSortOrder == order
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (selected) preset.primaryAccent else preset.glassSurface,
-                                    border = BorderStroke(1.dp, preset.glassBorder),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable { viewModel.selectSortOrder(order) },
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = order.label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (selected) preset.onPrimaryAccent else KoriPalette.TextPrimary,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Text(
-                            text = "Estado de emisión",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = KoriPalette.TextSecondary,
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(AnimeStatusFilter.entries) { st ->
-                                val selected = state.selectedStatus == st
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (selected) preset.primaryAccent else preset.glassSurface,
-                                    border = BorderStroke(1.dp, preset.glassBorder),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable { viewModel.selectStatus(st) },
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = st.label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (selected) preset.onPrimaryAccent else KoriPalette.TextPrimary,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Text(
-                            text = "Género",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = KoriPalette.TextSecondary,
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(AnimeGenreFilter.entries) { genre ->
-                                val selected = state.selectedGenre == genre
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (selected) preset.primaryAccent else preset.glassSurface,
-                                    border = BorderStroke(1.dp, preset.glassBorder),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable { viewModel.selectGenre(genre) },
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = genre.label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (selected) preset.onPrimaryAccent else KoriPalette.TextPrimary,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }

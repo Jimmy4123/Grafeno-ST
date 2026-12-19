@@ -62,6 +62,7 @@ data class AdminRoleRecord(
     val canManageEconomy: Boolean = false,
     val canGrantRewards: Boolean = false,
     val canModerateUsers: Boolean = false,
+    val canCustomizeIdentity: Boolean = false,
     val active: Boolean = true,
     val grantedBy: String = "",
     val updatedAtMs: Long = 0L,
@@ -72,7 +73,8 @@ data class AdminRoleRecord(
                 canManageEvents ||
                 canManageEconomy ||
                 canGrantRewards ||
-                canModerateUsers
+                canModerateUsers ||
+                canCustomizeIdentity
             )
 }
 
@@ -95,6 +97,9 @@ data class AdminAccessState(
 
     val canModerateUsers: Boolean
         get() = isSuperAdmin || (delegatedRole?.active == true && delegatedRole.canModerateUsers)
+
+    val canCustomizeIdentity: Boolean
+        get() = isSuperAdmin || (delegatedRole?.active == true && delegatedRole.canCustomizeIdentity)
 
     val canManageRoles: Boolean get() = isSuperAdmin
 

@@ -75,6 +75,11 @@ object KoriPalette {
     val TextMuted = Color(0xFF5C7487)
     val DividerSubtle = Color(0x332D4B61)
 
+    val FloatingGlassTint = Color(0xFF16181C)
+    val FloatingGlassChipBg = Color(0x16FFFFFF)
+    val FloatingGlassBorderTop = Color(0x28FFFFFF)
+    val FloatingGlassBorderBottom = Color(0x10FFFFFF)
+
     val BadgeCyan = Color(0xFF33C9FF)
     val BadgePurple = Color(0xFFA77BFF)
     val BadgeAmber = Color(0xFFEAB308)

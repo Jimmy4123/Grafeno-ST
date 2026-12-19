@@ -565,12 +565,13 @@ private fun AdminCommunityAccountsDirectory(
                                 animate = false,
                             )
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
+                                com.example.ui.components.VerifiedIdentityName(
                                     text = user.username,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = KoriPalette.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    profile = user,
+                                    textStyle = MaterialTheme.typography.titleSmall,
+                                    defaultColor = KoriPalette.TextPrimary,
+                                    badgeSize = 14.dp,
+                                    animateBadge = false,
                                 )
                                 Text(
                                     text = listOfNotNull(

@@ -1,5 +1,6 @@
 package com.example.ui.screens.player.comments
 
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,7 +48,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +83,14 @@ fun EpisodeCommentsSection(
 
     var isSigningIn by remember { mutableStateOf(false) }
     var signInError by remember { mutableStateOf<String?>(null) }
+    val supportsRealtimeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val backdropLayer = if (supportsRealtimeBlur) rememberGraphicsLayer() else null
+    var commentsAreaOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
+    val composerClearance = when {
+        state.showEmojiPanel -> 272.dp
+        state.replyTarget != null || state.editingComment != null -> 134.dp
+        else -> 80.dp
+    }
 
     // Key live listener off current (slug, episodeNumber) from player state
     LaunchedEffect(slug, episodeNumber) {
@@ -128,100 +143,133 @@ fun EpisodeCommentsSection(
                 }
             }
 
-            when {
-                state.isLoading -> {
-                    CommentsLoadingSkeleton(modifier = Modifier.weight(1f))
-                }
-                state.errorMessage != null -> {
-                    CommentsErrorState(
-                        message = state.errorMessage.orEmpty(),
-                        onRetry = viewModel::retry,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                state.visibleThreads.isEmpty() -> {
-                    CommentsEmptyState(modifier = Modifier.weight(1f))
-                }
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .testTag("comments_lazy_list"),
-                        contentPadding = PaddingValues(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = 10.dp,
-                            bottom = 16.dp,
+            // Scrollable comments area extends beneath the semi-transparent blurred composer pill
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .onGloballyPositioned { commentsAreaOriginInWindow = it.positionInWindow() },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (backdropLayer != null) {
+                                Modifier.drawWithContent {
+                                    backdropLayer.record {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                    drawLayer(backdropLayer)
+                                }
+                            } else {
+                                Modifier
+                            },
                         ),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(
-                            items = state.visibleThreads,
-                            key = { it.root.commentId },
-                        ) { thread ->
-                            CommentThreadCard(
-                                thread = thread,
-                                profilesByUserId = state.profilesByUserId,
-                                likedCommentIds = state.likedCommentIds,
-                                revealedSpoilerIds = state.revealedSpoilerIds,
-                                isRepliesExpanded = thread.root.commentId in state.expandedReplyParentIds,
-                                currentUserId = state.currentUserId,
-                                canModerate = state.canModerate,
-                                onAuthorClick = onOpenPublicProfile,
-                                onToggleLike = viewModel::toggleLike,
-                                onReply = viewModel::startReply,
-                                onToggleRevealSpoiler = viewModel::toggleRevealSpoiler,
-                                onToggleExpandReplies = viewModel::toggleExpandReplies,
-                                onEdit = viewModel::startEdit,
-                                onDelete = viewModel::requestDelete,
-                                onReport = viewModel::openReportSheet,
+                ) {
+                    when {
+                        state.isLoading -> {
+                            CommentsLoadingSkeleton(modifier = Modifier.fillMaxSize())
+                        }
+                        state.errorMessage != null -> {
+                            CommentsErrorState(
+                                message = state.errorMessage.orEmpty(),
+                                onRetry = viewModel::retry,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(bottom = composerClearance),
                             )
                         }
-
-                        if (state.hasMoreRoots) {
-                            item(key = "load_more_comments") {
-                                OutlinedButton(
-                                    onClick = viewModel::loadMoreRoots,
-                                    border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.45f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .testTag("comments_load_more_button"),
-                                ) {
-                                    Text(
-                                        text = "Cargar más comentarios",
-                                        color = presetTheme.primaryAccent,
-                                        fontWeight = FontWeight.SemiBold,
+                        state.visibleThreads.isEmpty() -> {
+                            CommentsEmptyState(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(bottom = composerClearance),
+                            )
+                        }
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("comments_lazy_list"),
+                                contentPadding = PaddingValues(
+                                    start = 10.dp,
+                                    end = 10.dp,
+                                    top = 8.dp,
+                                    bottom = composerClearance,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(
+                                    items = state.visibleThreads,
+                                    key = { it.root.commentId },
+                                ) { thread ->
+                                    CommentThreadCard(
+                                        thread = thread,
+                                        profilesByUserId = state.profilesByUserId,
+                                        likedCommentIds = state.likedCommentIds,
+                                        revealedSpoilerIds = state.revealedSpoilerIds,
+                                        isRepliesExpanded = thread.root.commentId in state.expandedReplyParentIds,
+                                        currentUserId = state.currentUserId,
+                                        canModerate = state.canModerate,
+                                        isCurrentUserAdmin = state.isCurrentUserAdmin,
+                                        onAuthorClick = onOpenPublicProfile,
+                                        onToggleLike = viewModel::toggleLike,
+                                        onReply = viewModel::startReply,
+                                        onToggleRevealSpoiler = viewModel::toggleRevealSpoiler,
+                                        onToggleExpandReplies = viewModel::toggleExpandReplies,
+                                        onEdit = viewModel::startEdit,
+                                        onDelete = viewModel::requestDelete,
+                                        onReport = viewModel::openReportSheet,
                                     )
+                                }
+
+                                if (state.hasMoreRoots) {
+                                    item(key = "load_more_comments") {
+                                        OutlinedButton(
+                                            onClick = viewModel::loadMoreRoots,
+                                            border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.45f)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("comments_load_more_button"),
+                                        ) {
+                                            Text(
+                                                text = "Cargar más comentarios",
+                                                color = presetTheme.primaryAccent,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-        HorizontalDivider(color = KoriPalette.DividerSubtle)
 
-        CommentComposerBar(
-            draftText = state.draftText,
-            isSpoiler = state.isSpoiler,
-            isGuest = state.isGuest,
-            isBanned = state.isBanned,
-            isSubmitting = state.isSubmitting,
-            cooldownSecondsRemaining = state.cooldownSecondsRemaining,
-            inputError = state.inputError,
-            replyTarget = state.replyTarget,
-            editingComment = state.editingComment,
-            showEmojiPanel = state.showEmojiPanel,
-            currentUserProfile = state.currentUserProfile,
-            onDraftChanged = viewModel::onDraftChanged,
-            onToggleSpoiler = viewModel::toggleSpoilerDraft,
-            onToggleEmojiPanel = viewModel::toggleEmojiPanel,
-            onCloseEmojiPanel = viewModel::closeEmojiPanel,
-            onCancelContext = viewModel::cancelComposerContext,
-            onSubmit = viewModel::submitComment,
-            onGuestTap = viewModel::requestComposerFocusAsGuest,
-        )
+                CommentComposerBar(
+                    draftText = state.draftText,
+                    isSpoiler = state.isSpoiler,
+                    isGuest = state.isGuest,
+                    isBanned = state.isBanned,
+                    isSubmitting = state.isSubmitting,
+                    cooldownSecondsRemaining = state.cooldownSecondsRemaining,
+                    inputError = state.inputError,
+                    replyTarget = state.replyTarget,
+                    editingComment = state.editingComment,
+                    showEmojiPanel = state.showEmojiPanel,
+                    currentUserProfile = state.currentUserProfile,
+                    onDraftChanged = viewModel::onDraftChanged,
+                    onToggleSpoiler = viewModel::toggleSpoilerDraft,
+                    onToggleEmojiPanel = viewModel::toggleEmojiPanel,
+                    onCloseEmojiPanel = viewModel::closeEmojiPanel,
+                    onCancelContext = viewModel::cancelComposerContext,
+                    onSubmit = viewModel::submitComment,
+                    onGuestTap = viewModel::requestComposerFocusAsGuest,
+                    backdropLayer = backdropLayer,
+                    backdropOriginInWindow = commentsAreaOriginInWindow,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
+            }
     }
 
     if (state.showRulesDialog) {
@@ -288,9 +336,9 @@ private fun CommentsHeaderBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            .padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 0.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
             text = "Comentarios",

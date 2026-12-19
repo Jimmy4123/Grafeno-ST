@@ -377,7 +377,7 @@
         },
         "bannerValue": {
           "type": "string",
-          "description": "Preset key, compressed data URI, or HTTPS URL for the banner."
+          "description": "Preset key, compressed image/animated/WebM video data URI (<= 380000 chars), or HTTPS URL for the banner."
         },
         "showPublicLibrary": {
           "type": "boolean",
@@ -487,6 +487,10 @@
         "watchedEpisodesCount": {
           "type": "integer",
           "description": "Public count of watched episodes."
+        },
+        "adminIdentity": {
+          "type": "object",
+          "description": "Optional admin-exclusive verified badge and visual identity customization map writable only by Super Admin or delegated canCustomizeIdentity admins."
         },
         "updatedAtMs": {
           "type": "integer",
@@ -685,7 +689,10 @@
         "rarity": { "type": "string", "enum": ["ESSENTIAL", "FEATURED", "LIMITED"] },
         "pricePoints": { "type": "integer" },
         "mediaType": { "type": "string", "enum": ["PRESET", "DATA_URI", "HTTPS_URL"] },
-        "mediaValue": { "type": "string" },
+        "mediaValue": {
+          "type": "string",
+          "description": "Preset key, compressed image/animated/WebM video data URI (<= 380000 chars), or HTTPS URL."
+        },
         "frameConfig": { "type": "object" },
         "effectConfig": { "type": "object" },
         "placementConfig": { "type": "object" },
@@ -884,6 +891,7 @@
         "canManageEconomy": { "type": "boolean" },
         "canGrantRewards": { "type": "boolean" },
         "canModerateUsers": { "type": "boolean" },
+        "canCustomizeIdentity": { "type": "boolean" },
         "active": { "type": "boolean" },
         "grantedBy": { "type": "string" },
         "updatedAtMs": { "type": "integer" },
