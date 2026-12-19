@@ -713,7 +713,82 @@ test("PublicProfiles extended showcase fields: currentStatus, banner alignment, 
   );
   await assertFails(
     alicePublicRef.update({
+      bannerGradient: { ...validBannerGradientConfig(), coverage: 0.19 },
+      updatedAt: pastDate(50),
+    })
+  );
+  await assertFails(
+    alicePublicRef.update({
+      bannerGradient: { ...validBannerGradientConfig(), intensity: 0.09 },
+      updatedAt: pastDate(50),
+    })
+  );
+  await assertFails(
+    alicePublicRef.update({
+      bannerGradient: { ...validBannerGradientConfig(), enabled: "yes" },
+      updatedAt: pastDate(50),
+    })
+  );
+  await assertFails(
+    alicePublicRef.update({
+      bannerGradient: { ...validBannerGradientConfig(), foregroundOverlay: 1 },
+      updatedAt: pastDate(50),
+    })
+  );
+  await assertFails(
+    alicePublicRef.update({
+      bannerGradient: { ...validBannerGradientConfig(), patternScale: 1.61 },
+      updatedAt: pastDate(50),
+    })
+  );
+  await assertFails(
+    alicePublicRef.update({
       bannerGradient: { ...validBannerGradientConfig(), extraField: true },
+      updatedAt: pastDate(50),
+    })
+  );
+
+  for (const style of [
+    "SOFT_FADE",
+    "BLOOD_DRIPS",
+    "INK_SPLASH",
+    "MOLTEN_MAGMA",
+    "FROST_SHARDS",
+    "GOLDEN_ICHOR",
+    "ACID_SLIME",
+    "SHADOW_SMOKE",
+    "CYBERPUNK_GRID",
+    "AURORA_WAVE",
+    "RADIAL_HALO",
+  ]) {
+    await assertSucceeds(
+      alicePublicRef.update({
+        bannerGradient: {
+          ...validBannerGradientConfig(style),
+          enabled: true,
+          foregroundOverlay: true,
+          coverage: 0.20,
+          intensity: 0.10,
+          patternScale: 1.6,
+        },
+        updatedAt: pastDate(50),
+      })
+    );
+  }
+
+  await assertSucceeds(
+    alicePublicRef.update({
+      bannerGradient: {
+        style: "SOFT_FADE",
+        topColorHex: "#060E1F",
+        midColorHex: "#0A1A36",
+        bottomColorHex: "#060B16",
+        accentColorHex: "#38BDF8",
+        coverage: 0.72,
+        intensity: 0.92,
+        patternScale: 1.0,
+        animated: true,
+      },
       updatedAt: pastDate(50),
     })
   );

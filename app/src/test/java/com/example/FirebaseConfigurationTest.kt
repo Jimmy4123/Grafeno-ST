@@ -36,7 +36,7 @@ class FirebaseConfigurationTest {
 
         assertEquals("gen-lang-client-0750337466", projectId)
         assertEquals("86192717338", senderId)
-        assertEquals("ai-studio-android-platiun-31f4b40f-7cdb-40de-8dd2-c290c2786190", firestoreDatabaseId)
+        assertEquals("ai-studio-android-platiun-459bfb1f-0675-4c61-a3b8-65f4533ae615", firestoreDatabaseId)
 
         assertTrue("google_app_id debe pertenecer al proyecto 86192717338", googleAppId.startsWith("1:86192717338:android:"))
         assertTrue("google_api_key debe estar presente y no ser placeholder", googleApiKey.startsWith("AIza") && googleApiKey.length > 20)

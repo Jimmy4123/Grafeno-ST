@@ -23,6 +23,18 @@ val currentVersionName = "${currentVersionTenths / 10}.${currentVersionTenths % 
 val skipVersionBump = providers.gradleProperty("skipVersionBump")
   .map { it.equals("true", ignoreCase = true) }
   .orElse(false)
+val localProperties = Properties().apply {
+  val localPropertiesFile = rootProject.layout.projectDirectory.file("local.properties").asFile
+  if (localPropertiesFile.exists()) {
+    localPropertiesFile.inputStream().use { load(it) }
+  }
+}
+fun localOrEnvironment(name: String): String? =
+  localProperties.getProperty(name)?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv(name)?.trim()?.takeIf { it.isNotEmpty() }
+val keystorePath = localOrEnvironment("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+val signingStorePassword = localOrEnvironment("STORE_PASSWORD")
+val signingKeyPassword = localOrEnvironment("KEY_PASSWORD") ?: signingStorePassword
 
 android {
   namespace = "com.example"
@@ -42,11 +54,10 @@ android {
   // and updating Android apps in AI Studio.
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
       storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
+      storePassword = signingStorePassword
       keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      keyPassword = signingKeyPassword
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
