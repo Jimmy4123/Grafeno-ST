@@ -1,6 +1,6 @@
 # Grafeno ST — Guía Técnica, Versionado y Compilación
 
-Aplicación Android nativa escrita en Kotlin y Jetpack Compose bajo arquitectura modular (`core`, `domain`, `data`, `ui`) para exploración de catálogo, seguimiento local y en la nube, perfiles comunitarios, estadísticas de reproducción y reproductor híbrido (Media3 ExoPlayer HLS/MP4 y WebView con aislamiento de seguridad).
+Aplicación Android nativa escrita en Kotlin y Jetpack Compose bajo arquitectura modular (`core`, `domain`, `data`, `ui`) para exploración de catálogo, seguimiento local y en la nube, perfiles comunitarios, estadísticas de reproducción y reproductor híbrido (Media3 ExoPlayer HLS/MP4 y WebView).
 
 ---
 
