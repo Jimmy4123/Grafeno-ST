@@ -77,6 +77,8 @@ import androidx.compose.ui.unit.dp
 import com.example.core.media.MediaUrlNormalizer
 import com.example.core.media.ProfileMediaFormatUtils
 import com.example.core.media.ProfileMediaLimits
+import com.example.core.media.RemoteMediaDurationProbe
+import com.example.core.media.RemoteMediaDurationResult
 import com.example.data.local.AnimatedMediaProcessor
 import com.example.data.local.BannerVideoProcessor
 import com.example.data.local.ProfileAudioProcessor
@@ -227,6 +229,10 @@ fun AdminCosmeticEditorScreen(
                 )
             },
         )
+    }
+
+    var probedDurations by remember(initialItem) {
+        mutableStateOf<Map<String, RemoteMediaDurationResult>>(emptyMap())
     }
 
     // Shared placement state used during editing (synced into active slot on change)
@@ -1317,18 +1323,31 @@ fun AdminCosmeticEditorScreen(
                                     AdminMediaUrlInputField(
                                         value = activeDraft.httpsUrlInput,
                                         label = when (editingSlotCategory) {
-                                            StoreCategory.FRAME -> "URL https:// del Marco (PNG/WebP/GIF)"
-                                            StoreCategory.BANNER -> "URL https:// del Banner (imagen, GIF o video)"
-                                            else -> "URL https:// del Avatar (PNG/JPG/WebP/GIF)"
+                                            StoreCategory.FRAME -> "URL https:// del Marco (PNG/WebP/GIF, máx. 1:00)"
+                                            StoreCategory.BANNER -> "URL https:// del Banner (imagen, GIF o video, máx. 1:00)"
+                                            else -> "URL https:// del Avatar (PNG/JPG/WebP/GIF, máx. 1:00)"
                                         },
                                         expectAudio = false,
                                         allowVideoToggle = editingSlotCategory == StoreCategory.BANNER,
                                         testTag = "admin_url_input_${editingSlotCategory.name.lowercase()}",
+                                        onDurationProbeChange = { result ->
+                                            val key = editingSlotCategory.name
+                                            if (probedDurations[key] != result) {
+                                                probedDurations = probedDurations + (key to result)
+                                            }
+                                        },
                                         onValueChange = { raw ->
+                                            val slotKey = editingSlotCategory.name
+                                            if (slotKey in probedDurations) {
+                                                probedDurations = probedDurations - slotKey
+                                            }
                                             updateDraft(editingSlotCategory) { prev ->
                                                 val resolved = MediaUrlNormalizer.normalize(raw).resolvedUrl ?: raw.trim()
                                                 val clearsAudio = editingSlotCategory == StoreCategory.BANNER &&
                                                     ProfileMediaFormatUtils.isVideoUrl(resolved)
+                                                if (clearsAudio && "AUDIO" in probedDurations) {
+                                                    probedDurations = probedDurations - "AUDIO"
+                                                }
                                                 prev.copy(
                                                     httpsUrlInput = raw,
                                                     bannerAudio = if (clearsAudio) BannerAudioConfig() else prev.bannerAudio,
@@ -1468,11 +1487,19 @@ fun AdminCosmeticEditorScreen(
                                     BannerAudioSourceType.HTTPS_URL -> {
                                         AdminMediaUrlInputField(
                                             value = bannerDraft.audioUrlInput,
-                                            label = "URL pública https:// (MP3/OGG/M4A)",
+                                            label = "URL pública https:// (MP3/OGG/M4A, máx. 1:00)",
                                             expectAudio = true,
                                             allowVideoToggle = false,
                                             testTag = "admin_audio_url_input",
+                                            onDurationProbeChange = { result ->
+                                                if (probedDurations["AUDIO"] != result) {
+                                                    probedDurations = probedDurations + ("AUDIO" to result)
+                                                }
+                                            },
                                             onValueChange = { raw ->
+                                                if ("AUDIO" in probedDurations) {
+                                                    probedDurations = probedDurations - "AUDIO"
+                                                }
                                                 bannerDraft = bannerDraft.copy(
                                                     audioUrlInput = raw,
                                                     bannerAudio = bannerAudio.copy(
@@ -1643,7 +1670,16 @@ fun AdminCosmeticEditorScreen(
                                                     formError = norm.warning ?: "Ingresa una URL https:// válida y pública para el ${slot.singularLabel}."
                                                     null
                                                 } else {
-                                                    resolved
+                                                    val probe = probedDurations[slot.name]
+                                                        ?: RemoteMediaDurationProbe.getCached(resolved.substringBefore('#'))
+                                                    if (probe is RemoteMediaDurationResult.ExceedsLimit) {
+                                                        val maxLabel = ProfileMediaLimits.formatDurationShort(probe.maxMs)
+                                                        val actualLabel = ProfileMediaLimits.formatDurationShort(probe.durationMs)
+                                                        formError = "El archivo externo de ${slot.singularLabel} dura $actualLabel y supera el máximo de $maxLabel."
+                                                        null
+                                                    } else {
+                                                        resolved
+                                                    }
                                                 }
                                             }
                                             MediaSourceType.PRESET -> draft.mediaValue
@@ -1670,7 +1706,16 @@ fun AdminCosmeticEditorScreen(
                                                     formError = norm.warning ?: "Ingresa una URL https:// válida para el audio del banner."
                                                     null
                                                 } else {
-                                                    audio.copy(audioValue = validAudioUrl).clamped()
+                                                    val probe = probedDurations["AUDIO"]
+                                                        ?: RemoteMediaDurationProbe.getCached(validAudioUrl.substringBefore('#'))
+                                                    if (probe is RemoteMediaDurationResult.ExceedsLimit) {
+                                                        val maxLabel = ProfileMediaLimits.formatDurationShort(probe.maxMs)
+                                                        val actualLabel = ProfileMediaLimits.formatDurationShort(probe.durationMs)
+                                                        formError = "El audio externo dura $actualLabel y supera el máximo de $maxLabel."
+                                                        null
+                                                    } else {
+                                                        audio.copy(audioValue = validAudioUrl).clamped()
+                                                    }
                                                 }
                                             }
                                         }

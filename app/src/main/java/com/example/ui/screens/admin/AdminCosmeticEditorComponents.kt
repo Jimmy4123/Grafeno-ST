@@ -34,7 +34,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +49,10 @@ import androidx.compose.ui.unit.dp
 import com.example.core.media.MediaLinkKind
 import com.example.core.media.MediaUrlNormalizer
 import com.example.core.media.ProfileMediaFormatUtils
+import com.example.core.media.ProfileMediaLimits
+import com.example.core.media.RemoteMediaDurationProbe
+import com.example.core.media.RemoteMediaDurationResult
+import kotlinx.coroutines.delay
 import com.example.domain.model.BannerAudioConfig
 import com.example.domain.model.CosmeticPlacementBounds
 import com.example.domain.model.CosmeticPlacementConfig
@@ -101,6 +109,7 @@ internal fun AdminMediaUrlInputField(
     expectAudio: Boolean,
     allowVideoToggle: Boolean,
     testTag: String,
+    onDurationProbeChange: (RemoteMediaDurationResult) -> Unit = {},
     onValueChange: (String) -> Unit,
 ) {
     val presetTheme = LocalArcticTheme.current
@@ -111,6 +120,51 @@ internal fun AdminMediaUrlInputField(
     val videoHintActive = allowVideoToggle &&
         value.isNotBlank() &&
         (MediaUrlNormalizer.hasVideoHint(value) || ProfileMediaFormatUtils.hasVideoFileExtension(analysis.resolvedUrl ?: value))
+
+    val probeTargetUrl = analysis.resolvedUrl
+    val shouldProbe = probeTargetUrl != null && RemoteMediaDurationProbe.shouldProbeUrl(
+        url = probeTargetUrl,
+        expectAudio = expectAudio,
+        allowDirectProbe = allowVideoToggle || expectAudio,
+    )
+    var isProbingDuration by remember(probeTargetUrl, shouldProbe) { mutableStateOf(false) }
+    var durationResult by remember(probeTargetUrl, shouldProbe) {
+        mutableStateOf<RemoteMediaDurationResult>(
+            if (shouldProbe && probeTargetUrl != null) {
+                RemoteMediaDurationProbe.getCached(probeTargetUrl.substringBefore('#'))
+                    ?: RemoteMediaDurationResult.Skipped
+            } else {
+                RemoteMediaDurationResult.Skipped
+            },
+        )
+    }
+
+    LaunchedEffect(probeTargetUrl, shouldProbe, expectAudio, allowVideoToggle) {
+        if (!shouldProbe || probeTargetUrl == null) {
+            isProbingDuration = false
+            durationResult = RemoteMediaDurationResult.Skipped
+            onDurationProbeChange(RemoteMediaDurationResult.Skipped)
+            return@LaunchedEffect
+        }
+        val cached = RemoteMediaDurationProbe.getCached(probeTargetUrl.substringBefore('#'))
+        if (cached != null) {
+            isProbingDuration = false
+            durationResult = cached
+            onDurationProbeChange(cached)
+            return@LaunchedEffect
+        }
+        isProbingDuration = true
+        onDurationProbeChange(RemoteMediaDurationResult.Skipped)
+        delay(450L)
+        val probed = RemoteMediaDurationProbe.probe(
+            rawUrl = probeTargetUrl,
+            expectAudio = expectAudio,
+            allowDirectProbe = allowVideoToggle || expectAudio,
+        )
+        durationResult = probed
+        isProbingDuration = false
+        onDurationProbeChange(probed)
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(
@@ -239,6 +293,28 @@ internal fun AdminMediaUrlInputField(
                     }
                 }
             }
+        }
+
+        if (shouldProbe && (isProbingDuration || durationResult !is RemoteMediaDurationResult.Skipped)) {
+            val maxLabel = ProfileMediaLimits.formatDurationShort(ProfileMediaLimits.MAX_EXTERNAL_MEDIA_DURATION_MS)
+            val (statusText, statusColor) = when {
+                isProbingDuration -> "Verificando duración (máx. $maxLabel)..." to KoriPalette.TextSecondary
+                durationResult is RemoteMediaDurationResult.WithinLimit -> {
+                    val d = (durationResult as RemoteMediaDurationResult.WithinLimit).durationMs
+                    "Duración: ${ProfileMediaLimits.formatDurationShort(d)} / $maxLabel" to KoriPalette.BadgeEmerald
+                }
+                durationResult is RemoteMediaDurationResult.ExceedsLimit -> {
+                    val d = (durationResult as RemoteMediaDurationResult.ExceedsLimit).durationMs
+                    "Excede el máximo de $maxLabel (dura ${ProfileMediaLimits.formatDurationShort(d)}). Usa un archivo más corto." to KoriPalette.ErrorRed
+                }
+                else -> "Duración no reportada; la reproducción se limitará a $maxLabel." to KoriPalette.TextSecondary
+            }
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelSmall,
+                color = statusColor,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
         }
 
         if (allowVideoToggle && analysis.isValidPublicHttps && !ProfileMediaFormatUtils.hasVideoFileExtension(analysis.resolvedUrl ?: value)) {

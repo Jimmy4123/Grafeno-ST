@@ -4,6 +4,7 @@ import com.example.core.media.MediaLinkKind
 import com.example.core.media.MediaUrlNormalizer
 import com.example.core.media.ProfileMediaFormatUtils
 import com.example.core.media.ProfileMediaLimits
+import com.example.core.media.RemoteMediaDurationProbe
 import com.example.data.remote.firebase.PublicUserProfileDoc
 import com.example.data.remote.firebase.StoreCosmeticDoc
 import com.example.data.remote.firebase.bannerAudioFromMap
@@ -284,5 +285,35 @@ class CosmeticPlacementAndAudioTest {
 
         val hinted = MediaUrlNormalizer.applyVideoHint("https://drive.google.com/uc?export=download&id=1AbCdEfGhIjKlMnOpQrSt", true)
         assertTrue(ProfileMediaFormatUtils.isVideoUrl(hinted))
+    }
+
+    @Test
+    fun `external https media enforces 1 minute max duration while local limits stay unchanged`() {
+        assertEquals(60_000L, ProfileMediaLimits.MAX_EXTERNAL_MEDIA_DURATION_MS)
+        assertEquals(60_000L, ProfileMediaLimits.maxDurationMsFor(isBanner = true, isVideo = true, isExternalUrl = true))
+        assertEquals(60_000L, ProfileMediaLimits.maxDurationMsFor(isBanner = false, isVideo = false, isExternalUrl = true))
+        assertEquals(60_000L, ProfileMediaLimits.maxDurationMsFor(isBanner = false, isVideo = true, isExternalUrl = true))
+        assertEquals(10_000L, ProfileMediaLimits.maxDurationMsFor(isBanner = true, isVideo = true, isExternalUrl = false))
+        assertEquals(5_000L, ProfileMediaLimits.maxDurationMsFor(isBanner = false, isVideo = false, isExternalUrl = false))
+
+        assertFalse(ProfileMediaLimits.isExternalDurationExceeded(null))
+        assertFalse(ProfileMediaLimits.isExternalDurationExceeded(59_999L))
+        assertFalse(ProfileMediaLimits.isExternalDurationExceeded(60_000L))
+        assertTrue(ProfileMediaLimits.isExternalDurationExceeded(60_001L))
+        assertTrue(ProfileMediaLimits.isExternalDurationExceeded(36_000_000L))
+
+        assertEquals("0:00", ProfileMediaLimits.formatDurationShort(0L))
+        assertEquals("0:24", ProfileMediaLimits.formatDurationShort(24_000L))
+        assertEquals("1:00", ProfileMediaLimits.formatDurationShort(60_000L))
+        assertEquals("12:05", ProfileMediaLimits.formatDurationShort(725_000L))
+        assertEquals("10:00:00", ProfileMediaLimits.formatDurationShort(36_000_000L))
+
+        assertTrue(RemoteMediaDurationProbe.shouldProbeUrl("https://cdn.example.com/clip.mp4", expectAudio = false, allowDirectProbe = false))
+        assertTrue(RemoteMediaDurationProbe.shouldProbeUrl("https://cdn.example.com/audio.mp3", expectAudio = true, allowDirectProbe = false))
+        assertTrue(RemoteMediaDurationProbe.shouldProbeUrl("https://cdn.example.com/stream", expectAudio = false, allowDirectProbe = true))
+        assertFalse(RemoteMediaDurationProbe.shouldProbeUrl("https://cdn.example.com/avatar.png", expectAudio = false, allowDirectProbe = true))
+        assertFalse(RemoteMediaDurationProbe.shouldProbeUrl("https://cdn.example.com/frame.webp", expectAudio = false, allowDirectProbe = true))
+        assertFalse(RemoteMediaDurationProbe.shouldProbeUrl("https://cdn.example.com/anim.gif", expectAudio = false, allowDirectProbe = true))
+        assertFalse(RemoteMediaDurationProbe.shouldProbeUrl("http://cdn.example.com/clip.mp4", expectAudio = false, allowDirectProbe = true))
     }
 }

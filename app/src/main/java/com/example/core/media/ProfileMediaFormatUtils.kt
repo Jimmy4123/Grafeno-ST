@@ -23,9 +23,31 @@ object ProfileMediaLimits {
 
     const val MAX_BANNER_VIDEO_DURATION_MS = 10_000L
     const val MAX_ANIMATED_IMAGE_DURATION_MS = 5_000L
+    const val MAX_EXTERNAL_MEDIA_DURATION_MS = 60_000L
 
-    fun maxDurationMsFor(isBanner: Boolean, isVideo: Boolean): Long {
+    fun maxDurationMsFor(
+        isBanner: Boolean,
+        isVideo: Boolean,
+        isExternalUrl: Boolean = false,
+    ): Long {
+        if (isExternalUrl) return MAX_EXTERNAL_MEDIA_DURATION_MS
         return if (isBanner && isVideo) MAX_BANNER_VIDEO_DURATION_MS else MAX_ANIMATED_IMAGE_DURATION_MS
+    }
+
+    fun isExternalDurationExceeded(durationMs: Long?): Boolean {
+        return durationMs != null && durationMs > MAX_EXTERNAL_MEDIA_DURATION_MS
+    }
+
+    fun formatDurationShort(durationMs: Long): String {
+        val totalSeconds = (durationMs.coerceAtLeast(0L) / 1000L)
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.US, "%d:%02d", minutes, seconds)
+        }
     }
 }
 

@@ -36,16 +36,29 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.example.KoriAnimeApp
 import com.example.core.concurrency.AppDispatchers
 import com.example.core.media.ProfileMediaFormatUtils
+import com.example.core.media.ProfileMediaLimits
 import com.example.core.network.UrlSecurity
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicReference
+
+private val posterExtractSemaphore = Semaphore(permits = 2)
+private const val POSTER_EXTRACT_TIMEOUT_MS = 4_500L
+private const val BANNER_VIDEO_MAX_WIDTH = 1280
+private const val BANNER_VIDEO_MAX_HEIGHT = 720
+private const val BANNER_VIDEO_MAX_FPS = 30
+private const val BANNER_VIDEO_BUFFER_BYTES = 4 * 1024 * 1024
 
 private object VideoPosterCache {
     private const val MAX_ENTRIES = 16
@@ -87,53 +100,57 @@ fun rememberVideoBannerPoster(
         if (value != null || mediaValue.isBlank()) return@produceState
         val appContext = context.applicationContext
         val extracted = withContext(AppDispatchers.io) {
-            runCatching {
-                val uri: Uri = when {
-                    ProfileMediaFormatUtils.isVideoDataUri(mediaValue) -> {
-                        materializeVideoDataUriToCache(appContext, mediaValue)
-                    }
-                    ProfileMediaFormatUtils.isVideoUrl(mediaValue) -> {
-                        val validUrl = UrlSecurity.validatePublicHttpsUrl(mediaValue) ?: return@runCatching null
-                        val httpClient = (appContext as? KoriAnimeApp)?.container?.httpClient
-                        if (httpClient != null) {
-                            // Ensure host resolves exclusively to public IPs before invoking native retriever
-                            httpClient.prewarmHosts(listOf(validUrl))
-                        }
-                        if (!UrlSecurity.isPublicHttpsUrl(validUrl)) return@runCatching null
-                        Uri.parse(validUrl)
-                    }
-                    else -> null
-                } ?: return@runCatching null
+            posterExtractSemaphore.withPermit {
+                withTimeoutOrNull(POSTER_EXTRACT_TIMEOUT_MS) {
+                    runCatching {
+                        val uri: Uri = when {
+                            ProfileMediaFormatUtils.isVideoDataUri(mediaValue) -> {
+                                materializeVideoDataUriToCache(appContext, mediaValue)
+                            }
+                            ProfileMediaFormatUtils.isVideoUrl(mediaValue) -> {
+                                val validUrl = UrlSecurity.validatePublicHttpsUrl(mediaValue) ?: return@runCatching null
+                                val httpClient = (appContext as? KoriAnimeApp)?.container?.httpClient
+                                if (httpClient != null) {
+                                    // Ensure host resolves exclusively to public IPs before invoking native retriever
+                                    httpClient.prewarmHosts(listOf(validUrl))
+                                }
+                                if (!UrlSecurity.isPublicHttpsUrl(validUrl)) return@runCatching null
+                                Uri.parse(validUrl.substringBefore('#'))
+                            }
+                            else -> null
+                        } ?: return@runCatching null
 
-                if (uri.scheme != "file") {
-                    val host = uri.host ?: return@runCatching null
-                    val addresses = java.net.InetAddress.getAllByName(host)
-                    if (addresses.isEmpty() || addresses.any {
-                            it.isAnyLocalAddress || it.isLoopbackAddress || it.isLinkLocalAddress ||
-                                it.isSiteLocalAddress || it.isMulticastAddress
+                        if (uri.scheme != "file") {
+                            val host = uri.host ?: return@runCatching null
+                            val addresses = java.net.InetAddress.getAllByName(host)
+                            if (addresses.isEmpty() || addresses.any {
+                                    it.isAnyLocalAddress || it.isLoopbackAddress || it.isLinkLocalAddress ||
+                                        it.isSiteLocalAddress || it.isMulticastAddress
+                                }
+                            ) {
+                                return@runCatching null
+                            }
                         }
-                    ) {
-                        return@runCatching null
-                    }
-                }
 
-                val retriever = MediaMetadataRetriever()
-                try {
-                    if (uri.scheme == "file") {
-                        retriever.setDataSource(uri.path)
-                    } else {
-                        retriever.setDataSource(uri.toString(), emptyMap())
-                    }
-                    val bmp: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                        retriever.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 240)
-                    } else {
-                        retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    }
-                    bmp?.asImageBitmap()
-                } finally {
-                    runCatching { retriever.release() }
+                        val retriever = MediaMetadataRetriever()
+                        try {
+                            if (uri.scheme == "file") {
+                                retriever.setDataSource(uri.path)
+                            } else {
+                                retriever.setDataSource(uri.toString(), emptyMap())
+                            }
+                            val bmp: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                retriever.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 240)
+                            } else {
+                                retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            }
+                            bmp?.asImageBitmap()
+                        } finally {
+                            runCatching { retriever.release() }
+                        }
+                    }.getOrNull()
                 }
-            }.getOrNull()
+            }
         }
         if (extracted != null) {
             VideoPosterCache.put(mediaValue, extracted)
@@ -160,6 +177,7 @@ fun ProfileBannerVideoSurface(
     zoom: Float = 1f,
     trimStartMs: Long = 0L,
     trimEndMs: Long? = null,
+    maxDurationMs: Long = ProfileMediaLimits.MAX_EXTERNAL_MEDIA_DURATION_MS,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -177,7 +195,25 @@ fun ProfileBannerVideoSurface(
     val player = remember(context) {
         val appContext = context.applicationContext
         val okHttpClient = (appContext as? KoriAnimeApp)?.container?.httpClient?.okHttpClient
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 2_500,
+                /* maxBufferMs = */ 8_000,
+                /* bufferForPlaybackMs = */ 1_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_000,
+            )
+            .setTargetBufferBytes(BANNER_VIDEO_BUFFER_BYTES)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+        val trackSelector = DefaultTrackSelector(appContext).apply {
+            parameters = buildUponParameters()
+                .setMaxVideoSize(BANNER_VIDEO_MAX_WIDTH, BANNER_VIDEO_MAX_HEIGHT)
+                .setMaxVideoFrameRate(BANNER_VIDEO_MAX_FPS)
+                .build()
+        }
         val builder = ExoPlayer.Builder(appContext)
+            .setLoadControl(loadControl)
+            .setTrackSelector(trackSelector)
         if (okHttpClient != null) {
             val dataSourceFactory = DefaultDataSource.Factory(
                 appContext,
@@ -196,6 +232,16 @@ fun ProfileBannerVideoSurface(
                     }
                 }
 
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY && isCurrentMediaItemLive) {
+                        // Reject unbounded live streams so decorative banners never run indefinitely.
+                        runCatching {
+                            stop()
+                            clearMediaItems()
+                        }
+                    }
+                }
+
                 override fun onPlayerError(error: PlaybackException) {
                     // Leave the static poster visible if a concurrent codec slot fails on low-end devices.
                     runCatching {
@@ -207,7 +253,7 @@ fun ProfileBannerVideoSurface(
         }
     }
 
-    LaunchedEffect(player, mediaValue, directUri, enabled, trimStartMs, trimEndMs) {
+    LaunchedEffect(player, mediaValue, directUri, enabled, trimStartMs, trimEndMs, maxDurationMs) {
         if (!enabled) {
             player.pause()
             player.stop()
@@ -215,13 +261,16 @@ fun ProfileBannerVideoSurface(
             return@LaunchedEffect
         }
 
+        val isExternalHttps = directUri == null && ProfileMediaFormatUtils.isVideoUrl(mediaValue)
         val resolvedUri: Uri? = directUri ?: withContext(AppDispatchers.io) {
             when {
                 ProfileMediaFormatUtils.isVideoDataUri(mediaValue) -> {
                     materializeVideoDataUriToCache(context.applicationContext, mediaValue)
                 }
-                ProfileMediaFormatUtils.isVideoUrl(mediaValue) -> {
-                    UrlSecurity.validatePublicHttpsUrl(mediaValue)?.let(Uri::parse)
+                isExternalHttps -> {
+                    UrlSecurity.validatePublicHttpsUrl(mediaValue)
+                        ?.substringBefore('#')
+                        ?.let(Uri::parse)
                 }
                 else -> null
             }
@@ -233,12 +282,20 @@ fun ProfileBannerVideoSurface(
             return@LaunchedEffect
         }
 
+        val safeStartMs = trimStartMs.coerceAtLeast(0L)
+        val effectiveEndMs: Long? = if (isExternalHttps) {
+            val hardCapEnd = safeStartMs + maxDurationMs.coerceAtLeast(1_000L)
+            if (trimEndMs != null) minOf(trimEndMs, hardCapEnd) else hardCapEnd
+        } else {
+            trimEndMs
+        }
+
         val itemBuilder = MediaItem.Builder().setUri(resolvedUri)
-        if (trimStartMs > 0L || trimEndMs != null) {
+        if (safeStartMs > 0L || effectiveEndMs != null) {
             val clipBuilder = MediaItem.ClippingConfiguration.Builder()
-                .setStartPositionMs(trimStartMs.coerceAtLeast(0L))
-            if (trimEndMs != null && trimEndMs > trimStartMs + 300L) {
-                clipBuilder.setEndPositionMs(trimEndMs)
+                .setStartPositionMs(safeStartMs)
+            if (effectiveEndMs != null && effectiveEndMs > safeStartMs + 300L) {
+                clipBuilder.setEndPositionMs(effectiveEndMs)
             }
             itemBuilder.setClippingConfiguration(clipBuilder.build())
         }

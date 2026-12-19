@@ -15,14 +15,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.example.KoriAnimeApp
 import com.example.core.concurrency.AppDispatchers
+import com.example.core.media.ProfileMediaLimits
 import com.example.core.network.UrlSecurity
 import com.example.domain.model.BannerAudioConfig
 import com.example.domain.model.BannerAudioSourceType
@@ -50,7 +53,18 @@ fun ProfileBannerAudioPlayer(
     val player = remember(context) {
         val appContext = context.applicationContext
         val okHttpClient = (appContext as? KoriAnimeApp)?.container?.httpClient?.okHttpClient
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 2_000,
+                /* maxBufferMs = */ 8_000,
+                /* bufferForPlaybackMs = */ 1_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_000,
+            )
+            .setTargetBufferBytes(2 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
         val builder = ExoPlayer.Builder(appContext)
+            .setLoadControl(loadControl)
         if (okHttpClient != null) {
             val dataSourceFactory = DefaultDataSource.Factory(
                 appContext,
@@ -60,6 +74,23 @@ fun ProfileBannerAudioPlayer(
         }
         builder.build().apply {
             playWhenReady = false
+            addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY && isCurrentMediaItemLive) {
+                        runCatching {
+                            stop()
+                            clearMediaItems()
+                        }
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    runCatching {
+                        stop()
+                        clearMediaItems()
+                    }
+                }
+            })
         }
     }
 
@@ -75,7 +106,9 @@ fun ProfileBannerAudioPlayer(
             when (safeConfig.sourceType) {
                 BannerAudioSourceType.NONE -> null
                 BannerAudioSourceType.HTTPS_URL -> {
-                    UrlSecurity.validatePublicHttpsUrl(safeConfig.audioValue)?.let(Uri::parse)
+                    UrlSecurity.validatePublicHttpsUrl(safeConfig.audioValue)
+                        ?.substringBefore('#')
+                        ?.let(Uri::parse)
                 }
                 BannerAudioSourceType.DATA_URI -> {
                     materializeDataUriToCache(context.applicationContext, safeConfig.audioValue, safeConfig.mimeType)
@@ -89,9 +122,19 @@ fun ProfileBannerAudioPlayer(
             return@LaunchedEffect
         }
 
+        val itemBuilder = MediaItem.Builder().setUri(mediaUri)
+        if (safeConfig.sourceType == BannerAudioSourceType.HTTPS_URL) {
+            itemBuilder.setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(0L)
+                    .setEndPositionMs(ProfileMediaLimits.MAX_EXTERNAL_MEDIA_DURATION_MS)
+                    .build(),
+            )
+        }
+
         player.repeatMode = if (safeConfig.loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         player.volume = if (muted) 0f else safeConfig.volume.coerceIn(0f, 1f)
-        player.setMediaItem(MediaItem.fromUri(mediaUri))
+        player.setMediaItem(itemBuilder.build())
         player.prepare()
         player.playWhenReady = true
     }
