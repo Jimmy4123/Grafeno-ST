@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.domain.model.CommentSortMode
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.theme.ArcticBackdrop
@@ -335,6 +336,7 @@ fun EpisodeCommentsSection(
                     },
                     onAuthCancelled = {
                         isSigningIn = false
+                        signInError = context.getString(R.string.auth_error_cancelled)
                     },
                     onAuthError = { msg ->
                         isSigningIn = false

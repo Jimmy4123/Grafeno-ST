@@ -286,6 +286,7 @@ fun SettingsScreen(
                                 stringResource(R.string.auth_sign_in_google)
                             },
                             onClick = {
+                                if (isSigningInFromSettings) return@GoogleGradientContinueButton
                                 settingsAuthError = null
                                 isSigningInFromSettings = true
                                 onGoogleSignInClicked(
@@ -304,6 +305,7 @@ fun SettingsScreen(
                                     scope = scope,
                                     onAuthCancelled = {
                                         isSigningInFromSettings = false
+                                        settingsAuthError = context.getString(R.string.auth_error_cancelled)
                                     },
                                 )
                             },

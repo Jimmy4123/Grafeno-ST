@@ -6,7 +6,9 @@ import com.example.domain.model.ReportPriority
 import com.example.domain.model.ReportReason
 import com.example.domain.model.ReportStatus
 import com.example.domain.model.ReportType
+import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
@@ -20,7 +22,7 @@ import java.util.UUID
 
 class ModerationReportsRepository(
     private val firestore: FirebaseFirestore,
-    private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
+    private val auth: FirebaseAuth = Firebase.auth,
 ) {
     private val unifiedCollection = firestore.collection(COLLECTION_MODERATION_REPORTS)
     private val legacyCommentCollection = firestore.collection(COLLECTION_LEGACY_COMMENT_REPORTS)

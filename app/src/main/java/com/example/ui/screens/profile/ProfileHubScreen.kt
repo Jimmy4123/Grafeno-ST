@@ -357,6 +357,7 @@ fun ProfileHubScreen(
                                         selectedTab = ProfileHubTab.INVENTORY.ordinal
                                     },
                                     onConnectGoogleClick = {
+                                        if (isSigningIn) return@ProfileHeroShowcaseCard
                                         authError = null
                                         isSigningIn = true
                                         onGoogleSignInClicked(
@@ -373,7 +374,10 @@ fun ProfileHubScreen(
                                                 authError = msg
                                             },
                                             scope = scope,
-                                            onAuthCancelled = { isSigningIn = false },
+                                            onAuthCancelled = {
+                                                isSigningIn = false
+                                                authError = context.getString(R.string.auth_error_cancelled)
+                                            },
                                         )
                                     },
                                     isConnectingGoogle = isSigningIn,

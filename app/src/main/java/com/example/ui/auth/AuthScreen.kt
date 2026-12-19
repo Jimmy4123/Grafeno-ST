@@ -335,6 +335,7 @@ fun AuthScreen(
                         else -> stringResource(R.string.auth_sign_in_google)
                     },
                     onClick = {
+                        if (buttonBusy) return@GoogleGradientContinueButton
                         errorMessage = null
                         isSigningIn = true
                         onGoogleSignInClicked(
@@ -351,6 +352,7 @@ fun AuthScreen(
                             scope = scope,
                             onAuthCancelled = {
                                 isSigningIn = false
+                                errorMessage = context.getString(R.string.auth_error_cancelled)
                             },
                         )
                     },

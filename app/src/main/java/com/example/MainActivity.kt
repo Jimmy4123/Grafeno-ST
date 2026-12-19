@@ -18,8 +18,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -37,6 +39,7 @@ import com.example.ui.auth.BannedAccountScreen
 import com.example.ui.auth.CloudSessionViewModel
 import com.example.ui.auth.HandleCollisionDialog
 import com.example.ui.auth.authStateFlow
+import com.example.ui.auth.signOutWithCleanup
 import com.example.ui.components.NotificationPillOverlay
 import com.example.ui.components.NotificationSeverity
 import com.example.ui.components.RedeemCodeDialog
@@ -140,6 +143,9 @@ private fun AppAuthGate(app: KoriAnimeApp) {
         user != null -> {
             val uid = user.uid
             key(uid) {
+                LaunchedEffect(uid) {
+                    preferences.setAuthSkipped(false)
+                }
                 val cloudSessionViewModel: CloudSessionViewModel = viewModel(
                     key = uid,
                     factory = CloudSessionViewModel.factory(
@@ -240,15 +246,20 @@ private fun KoriAnimeRoot(
             activeBan != null && activeBan.blocksPointEarning && !adminAccess.isSuperAdmin
     }
     if (activeBan != null && activeBan.blocksAppAccess && !adminAccess.isSuperAdmin) {
+        val context = LocalContext.current
+        val credentialManager = remember(context) { CredentialManager.create(context) }
         BannedAccountScreen(
             banRecord = activeBan,
             onSignOut = {
-                rootScope.launch {
-                    app.container.preferencesRepository.setAuthSkipped(false)
-                    repository.prepareForSignOut()
-                    app.container.notificationHub.clearAll()
-                    Firebase.auth.signOut()
-                }
+                signOutWithCleanup(
+                    credentialManager = credentialManager,
+                    scope = rootScope,
+                    beforeFirebaseSignOut = {
+                        app.container.preferencesRepository.setAuthSkipped(false)
+                        repository.prepareForSignOut()
+                        app.container.notificationHub.clearAll()
+                    },
+                )
             },
         )
         return
