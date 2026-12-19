@@ -1,12 +1,15 @@
 package com.example.ui.navigation
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,10 +17,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Bookmarks
@@ -31,25 +34,39 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.ui.theme.KoriPalette
-import com.example.ui.theme.LocalArcticTheme
+import com.example.ui.theme.AppVisualStyle
+import com.example.ui.theme.FrostedBackdropOverlay
+import com.example.ui.theme.LocalAppDesign
+import com.example.ui.theme.LocalBackdropCapture
 
 enum class TopLevelTab(
     val route: Any,
@@ -73,9 +90,49 @@ fun FloatingBottomDock(
     onLongPressProfile: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val preset = LocalArcticTheme.current
+    val tokens = LocalAppDesign.current
+    val backdropCapture = LocalBackdropCapture.current
     val haptic = LocalHapticFeedback.current
     val settingsActionLabel = stringResource(R.string.nav_settings)
+    var dockOrigin by remember { mutableStateOf(Offset.Unspecified) }
+
+    val dockShape = tokens.shapes.dock
+    val itemShape = tokens.shapes.dockItem
+    val borderBrush = when (tokens.style) {
+        AppVisualStyle.GLASSMORPHISM -> Brush.linearGradient(
+            colors = listOf(
+                tokens.colors.floatingGlassBorderTop,
+                tokens.colors.floatingGlassBorderBottom,
+            ),
+        )
+        AppVisualStyle.NEOBRUTALISM -> Brush.linearGradient(
+            colors = listOf(tokens.colors.border, tokens.colors.border),
+        )
+        AppVisualStyle.MATERIAL_3 -> Brush.linearGradient(
+            colors = listOf(tokens.colors.border, tokens.colors.border),
+        )
+    }
+
+    val shadowMod = when (tokens.style) {
+        AppVisualStyle.NEOBRUTALISM -> Modifier
+            .padding(end = 4.dp, bottom = 4.dp)
+            .drawBehind {
+                drawRoundRect(
+                    color = tokens.colors.shadowColor,
+                    topLeft = Offset(4.dp.toPx(), 4.dp.toPx()),
+                    size = size,
+                    cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
+                )
+            }
+        else -> Modifier.shadow(
+            elevation = tokens.elevation.dockShadowElevation,
+            shape = dockShape,
+            ambientColor = tokens.colors.shadowColor,
+            spotColor = tokens.colors.shadowColor,
+            clip = false,
+        )
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -83,55 +140,131 @@ fun FloatingBottomDock(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
+        Box(
             modifier = Modifier
                 .widthIn(max = 580.dp)
-                .fillMaxWidth(),
-            shape = RoundedCornerShape(32.dp),
-            color = preset.glassSurfaceElevated.copy(alpha = 0.94f),
-            border = BorderStroke(1.dp, preset.glassBorder),
-            shadowElevation = 12.dp,
+                .fillMaxWidth()
+                .then(shadowMod)
+                .onGloballyPositioned { coords ->
+                    if (tokens.elevation.useOpticalBlur) {
+                        dockOrigin = coords.positionInWindow()
+                    }
+                }
+                .clip(dockShape),
         ) {
+            if (tokens.style == AppVisualStyle.GLASSMORPHISM) {
+                FrostedBackdropOverlay(
+                    backdropLayer = backdropCapture?.layer,
+                    rootOriginInWindow = backdropCapture?.rootOriginInWindow ?: Offset.Unspecified,
+                    targetOriginInWindow = dockOrigin,
+                    tintColor = tokens.colors.floatingGlassTint,
+                    borderBrush = borderBrush,
+                    borderWidth = 1.dp,
+                    shape = dockShape,
+                    extraOverlay = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (tokens.isDark) 0.10f else 0.36f),
+                            Color.Transparent,
+                        ),
+                    ),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(tokens.colors.floatingGlassTint, dockShape)
+                        .border(
+                            width = tokens.elevation.borderWidth,
+                            brush = borderBrush,
+                            shape = dockShape,
+                        ),
+                )
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TopLevelTab.entries.forEach { tab ->
                     val isSelected = tab == selectedTab
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val isPressed by interactionSource.collectIsPressedAsState()
+
+                    val targetTint = when {
+                        isSelected && tokens.style == AppVisualStyle.NEOBRUTALISM -> tokens.colors.onPrimaryAccent
+                        isSelected -> tokens.colors.primaryAccent
+                        else -> tokens.colors.textSecondary
+                    }
                     val tint by animateColorAsState(
-                        targetValue = if (isSelected) preset.primaryAccent else KoriPalette.TextSecondary,
+                        targetValue = targetTint,
+                        animationSpec = tokens.motion.colorEffectSpec,
                         label = "dock_tint",
                     )
+                    val pressScale by animateFloatAsState(
+                        targetValue = if (isPressed) tokens.motion.pressScale else 1f,
+                        animationSpec = tokens.motion.spatialFastSpec,
+                        label = "dock_scale",
+                    )
+                    val neoShift by animateDpAsState(
+                        targetValue = if (isPressed && tokens.style == AppVisualStyle.NEOBRUTALISM) 2.dp else 0.dp,
+                        animationSpec = tokens.motion.spatialDefaultDpSpec,
+                        label = "dock_neo_shift",
+                    )
                     val label = stringResource(tab.labelRes)
+
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 52.dp)
-                            .clip(RoundedCornerShape(26.dp))
+                            .graphicsLayer {
+                                scaleX = pressScale
+                                scaleY = pressScale
+                            }
+                            .offset(x = neoShift, y = neoShift)
+                            .clip(itemShape)
                             .then(
                                 if (isSelected) {
                                     Modifier
-                                        .background(preset.activePillBg)
+                                        .background(tokens.colors.activePillBg, itemShape)
                                         .border(
-                                            width = 1.dp,
-                                            brush = Brush.linearGradient(
-                                                colors = listOf(
-                                                    preset.primaryAccent.copy(alpha = 0.65f),
-                                                    preset.primaryAccent.copy(alpha = 0.25f),
-                                                ),
-                                            ),
-                                            shape = RoundedCornerShape(26.dp),
+                                            width = if (tokens.style == AppVisualStyle.NEOBRUTALISM) 2.dp else 1.dp,
+                                            brush = if (tokens.style == AppVisualStyle.GLASSMORPHISM) {
+                                                Brush.linearGradient(
+                                                    colors = listOf(
+                                                        tokens.colors.activePillBorder,
+                                                        tokens.colors.primaryAccent.copy(alpha = 0.22f),
+                                                    ),
+                                                )
+                                            } else {
+                                                Brush.linearGradient(
+                                                    listOf(
+                                                        if (tokens.style == AppVisualStyle.NEOBRUTALISM) {
+                                                            tokens.colors.border
+                                                        } else {
+                                                            Color.Transparent
+                                                        },
+                                                        if (tokens.style == AppVisualStyle.NEOBRUTALISM) {
+                                                            tokens.colors.border
+                                                        } else {
+                                                            Color.Transparent
+                                                        },
+                                                    ),
+                                                )
+                                            },
+                                            shape = itemShape,
                                         )
                                 } else {
                                     Modifier
-                                }
+                                },
                             )
                             .then(
                                 if (tab == TopLevelTab.PROFILE) {
                                     Modifier.combinedClickable(
+                                        interactionSource = interactionSource,
+                                        indication = if (tokens.motion.useRipple) ripple() else null,
                                         onClick = { onSelectTab(tab) },
                                         onLongClick = {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -140,8 +273,12 @@ fun FloatingBottomDock(
                                         onLongClickLabel = settingsActionLabel,
                                     )
                                 } else {
-                                    Modifier.clickable { onSelectTab(tab) }
-                                }
+                                    Modifier.clickable(
+                                        interactionSource = interactionSource,
+                                        indication = if (tokens.motion.useRipple) ripple() else null,
+                                        onClick = { onSelectTab(tab) },
+                                    )
+                                },
                             )
                             .testTag(tab.tag)
                             .padding(horizontal = 2.dp, vertical = 6.dp),
@@ -159,7 +296,10 @@ fun FloatingBottomDock(
                             )
                             Text(
                                 text = label,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                ),
                                 color = tint,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

@@ -166,25 +166,29 @@ class EpisodeCommentsRepository(
         }
     }
 
-    suspend fun isUserBanned(uid: String): Boolean {
-        if (uid.isBlank() || uid == "guest") return false
+    suspend fun getActiveCommentRestriction(uid: String): com.example.domain.model.UserBanRecord? {
+        if (uid.isBlank() || uid == "guest") return null
         return try {
             val snap = db.collection("user_bans")
                 .document(sanitizeFirestoreDocId(uid))
                 .get()
                 .await()
-            if (!snap.exists()) return false
+            if (!snap.exists()) return null
             val doc = snap.toObject(
                 UserBanRecordDoc::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-            ) ?: return false
-            doc.toDomain().isActiveAt(System.currentTimeMillis())
+            ) ?: return null
+            val ban = doc.toDomain()
+            if (ban.isActiveAt(System.currentTimeMillis()) && ban.blocksComments) ban else null
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            false
+            null
         }
     }
+
+    suspend fun isUserBanned(uid: String): Boolean =
+        getActiveCommentRestriction(uid) != null
 
     suspend fun invalidateProfileCache(userId: String) {
         val uid = userId.trim()

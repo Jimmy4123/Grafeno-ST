@@ -13,6 +13,7 @@ import com.example.domain.model.CommentThread
 import com.example.domain.model.EpisodeComment
 import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.SanitizedCommentResult
+import com.example.domain.model.UserBanRecord
 import com.example.ui.components.AppNotificationHub
 import com.example.ui.components.NotificationSeverity
 import kotlinx.coroutines.Job
@@ -42,6 +43,7 @@ data class EpisodeCommentsUiState(
     val currentUserId: String = "guest",
     val currentUserProfile: PublicUserProfile? = null,
     val isBanned: Boolean = false,
+    val commentRestriction: UserBanRecord? = null,
     val canModerate: Boolean = false,
     val isCurrentUserAdmin: Boolean = false,
     val draftText: String = "",
@@ -83,12 +85,13 @@ class EpisodeCommentsViewModel(
     init {
         if (currentUserId.isNotBlank() && currentUserId != "guest") {
             viewModelScope.launch {
-                val banned = commentsRepo.isUserBanned(currentUserId)
+                val restriction = commentsRepo.getActiveCommentRestriction(currentUserId)
                 val moderator = commentsRepo.canCurrentUserModerate()
                 val anyAdmin = commentsRepo.isCurrentUserAnyAdmin()
                 _uiState.update {
                     it.copy(
-                        isBanned = banned,
+                        isBanned = restriction != null,
+                        commentRestriction = restriction,
                         canModerate = moderator,
                         isCurrentUserAdmin = anyAdmin,
                     )

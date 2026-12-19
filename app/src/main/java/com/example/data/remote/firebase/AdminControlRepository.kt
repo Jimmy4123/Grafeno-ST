@@ -13,7 +13,10 @@ import com.example.domain.model.BanDurationOption
 import com.example.domain.model.EconomyConfig
 import com.example.domain.model.GlobalEventAnnouncement
 import com.example.domain.model.HandleValidator
+import com.example.domain.model.PublicUserProfile
+import com.example.domain.model.SanctionLevel
 import com.example.domain.model.SecurityAlertCategory
+import com.example.domain.model.StaffRoleLevel
 import com.example.domain.model.StoreCatalogConfig
 import com.example.domain.model.StoreCosmeticItem
 import com.example.domain.model.UserAdminGrant
@@ -422,7 +425,8 @@ class AdminControlRepository(
             }
             val snap = docRef.get().await()
             val granter = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
-            val doc = AdminRoleDoc.fromDomain(role.copy(userId = uid), granter)
+            val normalizedLevel = StaffRoleLevel.normalizeDelegated(role.roleLevel)
+            val doc = AdminRoleDoc.fromDomain(role.copy(userId = uid, roleLevel = normalizedLevel), granter)
             if (snap.exists()) {
                 docRef.update(doc.toUpdateMap(granter)).await()
             } else {
@@ -433,7 +437,7 @@ class AdminControlRepository(
                 auth = auth,
                 action = "ROLE_UPSERT",
                 targetId = uid,
-                summary = "Rol ${doc.displayLabel} actualizado (activo=${doc.active}).",
+                summary = "Rol ${doc.displayLabel} (Nv. $normalizedLevel) actualizado (activo=${doc.active}).",
             )
             Result.success(doc.toDomain())
         } catch (e: CancellationException) {
@@ -644,6 +648,7 @@ class AdminControlRepository(
             if (!access.isSuperAdmin && uid == auth.currentUser?.uid) {
                 return Result.failure(SecurityException("No puedes enviarte regalos ni puntos a tu propia cuenta."))
             }
+            verifyHierarchy(access, uid, "gestionar recompensas de")
             val adminEmail = access.actorEmail.ifBlank { auth.currentUser?.uid.orEmpty() }
             val resultDomain = db.runTransaction { tx ->
                 val econSnap = tx.get(econRef)
@@ -677,6 +682,7 @@ class AdminControlRepository(
                 val doc = UserAdminGrantDoc(
                     userId = uid,
                     bonusPoints = nextPoints.toLong(),
+                    penaltyPoints = current.penaltyPoints.toLong().coerceIn(0L, 10_000_000L),
                     giftedItemIds = nextItems,
                     lastGiftNote = note.trim().take(160).ifBlank { current.lastGiftNote },
                     updatedBy = adminEmail,
@@ -816,15 +822,10 @@ class AdminControlRepository(
         val newHandleRef = db.collection("usernames").document(normalizedNew)
         return try {
             val access = requireCapability("Sin permisos para renombrar usuarios.") { it.canModerateUsers }
-            if (!access.isSuperAdmin && uid == auth.currentUser?.uid) {
+            if (uid == auth.currentUser?.uid) {
                 return Result.failure(SecurityException("No puedes forzar el cambio de tu propio alias desde moderación."))
             }
-            if (!access.isSuperAdmin) {
-                val targetRoleSnap = runCatching { db.collection("admin_roles").document(uid).get().await() }.getOrNull()
-                if (targetRoleSnap?.exists() == true && targetRoleSnap.getBoolean("active") == true) {
-                    return Result.failure(SecurityException("Solo el Super Admin puede modificar el alias de otra cuenta de staff."))
-                }
-            }
+            verifyHierarchy(access, uid, "modificar el alias de")
             db.runTransaction { tx ->
                 val profileSnap = tx.get(profileRef)
                 val targetHandleSnap = tx.get(newHandleRef)
@@ -891,13 +892,43 @@ class AdminControlRepository(
         }
     }
 
+    private suspend fun verifyHierarchy(
+        access: AdminAccessState,
+        targetUid: String,
+        actionVerb: String,
+    ) {
+        if (access.isSuperAdmin) return
+        if (targetUid == auth.currentUser?.uid) {
+            throw SecurityException("No puedes $actionVerb tu propia cuenta.")
+        }
+        val targetRoleSnap = runCatching {
+            db.collection("admin_roles").document(targetUid).get().await()
+        }.getOrNull()
+        val targetRole = if (targetRoleSnap?.exists() == true) {
+            targetRoleSnap.toObject(AdminRoleDoc::class.java)?.copy(userId = targetRoleSnap.id)?.toDomain()
+        } else {
+            null
+        }
+        if (!access.canModerateTarget(targetRole = targetRole, isTargetSuperAdmin = false, isTargetSelf = false)) {
+            val targetRank = targetRole?.staffLevel?.label ?: "Staff"
+            throw SecurityException("Tu rango (${access.actorStaffLevel.label}) no puede $actionVerb una cuenta de rango igual o superior ($targetRank).")
+        }
+    }
+
     suspend fun setUserBanStatus(
         targetUserId: String,
         username: String,
         banned: Boolean,
         reason: String,
         duration: BanDurationOption = BanDurationOption.PERMANENT,
-        purgePublicProfile: Boolean = true,
+        sanctionLevel: SanctionLevel = if (banned) SanctionLevel.HIGH else SanctionLevel.NONE,
+        blockAppAccess: Boolean = sanctionLevel.defaultBlockAppAccess,
+        blockComments: Boolean = sanctionLevel.defaultBlockComments,
+        hidePublicProfile: Boolean = sanctionLevel.defaultHidePublicProfile,
+        blockPointEarning: Boolean = sanctionLevel.defaultBlockPointEarning,
+        blockStoreAccess: Boolean = sanctionLevel.defaultBlockStoreAccess,
+        penaltyPointsDelta: Int = 0,
+        purgePublicProfile: Boolean = hidePublicProfile,
     ): Result<UserBanRecord> {
         val uid = sanitizeFirestoreDocId(targetUserId.trim())
         if (targetUserId.isBlank() || targetUserId == "guest") {
@@ -907,19 +938,17 @@ class AdminControlRepository(
             return Result.failure(IllegalArgumentException("No puedes suspender tu propia cuenta."))
         }
         val docRef = db.collection("user_bans").document(uid)
+        val grantRef = db.collection("admin_grants").document(uid)
         return try {
             val access = requireCapability("Sin permisos para moderar cuentas.") { it.canModerateUsers }
             val adminEmail = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
 
-            // Guard against banning another privileged admin unless performed by Super Admin
-            val targetRoleSnap = runCatching { db.collection("admin_roles").document(uid).get().await() }.getOrNull()
-            if (targetRoleSnap?.exists() == true && !access.isSuperAdmin) {
-                return Result.failure(IllegalArgumentException("Solo el Super Admin puede suspender cuentas con rol delegado."))
-            }
+            verifyHierarchy(access, uid, "sancionar o levantar restricciones a")
 
+            val effectivePenalty = if (banned) penaltyPointsDelta.coerceIn(0, 10_000_000) else 0
             val snap = docRef.get().await()
             val cleanReason = if (banned) {
-                reason.trim().ifBlank { "Cuenta suspendida por administración." }.take(240)
+                reason.trim().ifBlank { "Sanción ${sanctionLevel.label} aplicada por moderación." }.take(240)
             } else {
                 reason.trim().take(240)
             }
@@ -929,6 +958,13 @@ class AdminControlRepository(
                 userId = uid,
                 username = username.trim().take(40),
                 banned = banned,
+                sanctionLevel = if (banned) sanctionLevel.name else SanctionLevel.NONE.name,
+                blockAppAccess = banned && blockAppAccess,
+                blockComments = banned && blockComments,
+                hidePublicProfile = banned && hidePublicProfile,
+                blockPointEarning = banned && blockPointEarning,
+                blockStoreAccess = banned && blockStoreAccess,
+                penaltyPoints = effectivePenalty.toLong(),
                 reason = cleanReason,
                 bannedBy = adminEmail,
                 expiresAtMs = expiresAtMs,
@@ -939,7 +975,40 @@ class AdminControlRepository(
             } else {
                 docRef.set(doc.toCreateMap(uid, adminEmail)).await()
             }
-            if (banned && purgePublicProfile) {
+
+            if (banned && effectivePenalty > 0) {
+                val note = "Penalización (${sanctionLevel.label}): -$effectivePenalty pts"
+                db.runTransaction { tx ->
+                    val gSnap = tx.get(grantRef)
+                    if (gSnap.exists()) {
+                        val existingPenalty = (gSnap.getLong("penaltyPoints") ?: 0L).coerceAtLeast(0L)
+                        val nextPenalty = (existingPenalty + effectivePenalty.toLong()).coerceIn(0L, 10_000_000L)
+                        tx.update(
+                            grantRef,
+                            mapOf(
+                                "penaltyPoints" to nextPenalty,
+                                "lastGiftNote" to note.take(160),
+                                "updatedBy" to adminEmail,
+                                "updatedAtMs" to now,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    } else {
+                        val newGrant = UserAdminGrantDoc(
+                            userId = uid,
+                            bonusPoints = 0L,
+                            penaltyPoints = effectivePenalty.toLong(),
+                            giftedItemIds = emptyList(),
+                            lastGiftNote = note,
+                            updatedBy = adminEmail,
+                            updatedAtMs = now,
+                        )
+                        tx.set(grantRef, newGrant.toCreateMap(uid, adminEmail))
+                    }
+                }.await()
+            }
+
+            if (banned && hidePublicProfile && purgePublicProfile) {
                 val publicRef = db.collection("public_profiles").document(uid)
                 val publicSnap = publicRef.get().await()
                 if (publicSnap.exists()) {
@@ -947,7 +1016,6 @@ class AdminControlRepository(
                         publicSnap.getString("handleLower").orEmpty()
                             .ifBlank { publicSnap.getString("handle").orEmpty() },
                     )
-                    // Delete public_library subcollection first
                     val libDocs = publicRef.collection("public_library").get().await().documents
                     libDocs.chunked(400).forEach { chunk ->
                         val batch = db.batch()
@@ -964,15 +1032,16 @@ class AdminControlRepository(
                     }
                 }
             }
+            val penaltyTag = if (effectivePenalty > 0) " • -$effectivePenalty pts" else ""
             writeAdminAuditLog(
                 db = db,
                 auth = auth,
-                action = if (banned) "BAN_USER" else "UNBAN_USER",
+                action = if (banned) "SANCTION_${sanctionLevel.name}" else "UNBAN_USER",
                 targetId = uid,
                 summary = if (banned) {
-                    "Suspendido (${duration.label}): $cleanReason"
+                    "Sanción ${sanctionLevel.label} (${duration.label}$penaltyTag): $cleanReason"
                 } else {
-                    "Suspensión levantada."
+                    "Restricciones levantadas."
                 },
             )
             Result.success(doc.toDomain())
@@ -1003,24 +1072,42 @@ class AdminControlRepository(
                     SecurityException("Solo el Super Admin puede modificar el estilo de otra cuenta administrativa."),
                 )
             }
-            val snap = docRef.get().await()
-            if (!snap.exists()) {
-                return Result.failure(
-                    IllegalStateException("El perfil público aún no existe. Guarda primero tu perfil."),
-                )
-            }
             val effective = if (resetToGoldDefault) {
                 AdminIdentityCatalog.goldDefault()
             } else {
                 style.sanitized(forceAdminFlag = true).copy(enabled = true)
             }
-            docRef.update(
-                mapOf(
-                    "adminIdentity" to effective.toFirestoreMap(),
-                    "updatedAtMs" to System.currentTimeMillis(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                ),
-            ).await()
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                if (uid == auth.currentUser?.uid) {
+                    val user = auth.currentUser
+                    val fallbackName = user?.displayName?.trim()?.take(40)?.ifBlank { "Admin" } ?: "Admin"
+                    val fallbackHandle = HandleValidator.generateFallbackBase(fallbackName, uid)
+                    val seedProfile = PublicUserProfile(
+                        userId = uid,
+                        username = fallbackName,
+                        usernameLower = fallbackName.lowercase(),
+                        handle = fallbackHandle,
+                        handleLower = fallbackHandle,
+                        adminIdentity = effective,
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                    val seedDoc = PublicUserProfileDoc.fromDomain(seedProfile, uid)
+                    docRef.set(seedDoc.toCreateMap(uid)).await()
+                } else {
+                    return Result.failure(
+                        IllegalStateException("El perfil público del objetivo aún no existe."),
+                    )
+                }
+            } else {
+                docRef.update(
+                    mapOf(
+                        "adminIdentity" to effective.toFirestoreMap(),
+                        "updatedAtMs" to System.currentTimeMillis(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
             writeAdminAuditLog(
                 db = db,
                 auth = auth,

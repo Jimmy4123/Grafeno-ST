@@ -294,7 +294,7 @@ data class WebVideoBridgeState(
 )
 
 data class AppSettings(
-    val themePresetId: String = "cristal_artico",
+    val themePresetId: String = "glassmorphism:system",
     val preferredAudio: AudioTrackType = AudioTrackType.SUB,
     val preferredServer: String = "HLS",
     val seekSeconds: Int = 10,

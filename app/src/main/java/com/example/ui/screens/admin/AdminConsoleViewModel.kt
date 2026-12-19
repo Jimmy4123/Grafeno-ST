@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.core.concurrency.AppDispatchers
+import com.example.data.local.UserPreferencesRepository
 import com.example.data.remote.firebase.AdminControlRepository
 import com.example.data.remote.firebase.AdminExtendedRepository
 import com.example.data.remote.firebase.CommunityLoadState
@@ -26,6 +27,7 @@ import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.RedeemCode
 import com.example.domain.model.ReportPriority
 import com.example.domain.model.ReportStatus
+import com.example.domain.model.SanctionLevel
 import com.example.domain.model.StarterCosmeticsCatalog
 import com.example.domain.model.StoreCatalogConfig
 import com.example.domain.model.StoreCategory
@@ -43,12 +45,20 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+sealed interface AdminIdentitySyncStatus {
+    data object Idle : AdminIdentitySyncStatus
+    data object Saving : AdminIdentitySyncStatus
+    data class Saved(val atMs: Long) : AdminIdentitySyncStatus
+    data class Error(val message: String) : AdminIdentitySyncStatus
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AdminConsoleViewModel(
@@ -58,6 +68,7 @@ class AdminConsoleViewModel(
     private val reportsRepo: ModerationReportsRepository,
     private val notificationHub: AppNotificationHub,
     private val currentUserId: String,
+    private val preferences: UserPreferencesRepository? = null,
 ) : ViewModel() {
 
     val adminAccess: StateFlow<AdminAccessState> = adminRepo.observeOwnAdminAccessState(currentUserId)
@@ -65,6 +76,9 @@ class AdminConsoleViewModel(
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    private val _identitySyncStatus = MutableStateFlow<AdminIdentitySyncStatus>(AdminIdentitySyncStatus.Idle)
+    val identitySyncStatus: StateFlow<AdminIdentitySyncStatus> = _identitySyncStatus.asStateFlow()
 
     val catalogConfig: StateFlow<StoreCatalogConfig> = adminRepo.observeStoreCatalogConfig()
         .map { (it as? CommunityLoadState.Success)?.data ?: StoreCatalogConfig() }
@@ -797,9 +811,24 @@ class AdminConsoleViewModel(
         banned: Boolean,
         reason: String,
         duration: BanDurationOption = BanDurationOption.PERMANENT,
-        purgePublicProfile: Boolean = true,
+        sanctionLevel: SanctionLevel = if (banned) SanctionLevel.HIGH else SanctionLevel.NONE,
+        blockAppAccess: Boolean = sanctionLevel.defaultBlockAppAccess,
+        blockComments: Boolean = sanctionLevel.defaultBlockComments,
+        hidePublicProfile: Boolean = sanctionLevel.defaultHidePublicProfile,
+        blockPointEarning: Boolean = sanctionLevel.defaultBlockPointEarning,
+        blockStoreAccess: Boolean = sanctionLevel.defaultBlockStoreAccess,
+        penaltyPointsDelta: Int = 0,
+        purgePublicProfile: Boolean = hidePublicProfile,
     ) {
         if (!requireCap({ it.canModerateUsers }, "Sin permisos para moderar cuentas.")) return
+        val targetRole = allAdminRoles.value.firstOrNull { it.userId == targetUserId }
+        if (!adminAccess.value.canModerateTarget(targetRole = targetRole, isTargetSelf = targetUserId == currentUserId)) {
+            postNotice(
+                "Tu rango (${adminAccess.value.actorStaffLevel.label}) no puede sancionar a una cuenta de rango igual o superior.",
+                NotificationSeverity.ERROR,
+            )
+            return
+        }
         viewModelScope.launch {
             _busy.value = true
             val res = adminRepo.setUserBanStatus(
@@ -808,15 +837,23 @@ class AdminConsoleViewModel(
                 banned = banned,
                 reason = reason,
                 duration = duration,
+                sanctionLevel = sanctionLevel,
+                blockAppAccess = blockAppAccess,
+                blockComments = blockComments,
+                hidePublicProfile = hidePublicProfile,
+                blockPointEarning = blockPointEarning,
+                blockStoreAccess = blockStoreAccess,
+                penaltyPointsDelta = penaltyPointsDelta,
                 purgePublicProfile = purgePublicProfile,
             )
             if (res.isSuccess) {
                 val displayTarget = username.ifBlank { targetUserId.take(10) }
+                val penaltyLabel = if (banned && penaltyPointsDelta > 0) " • -$penaltyPointsDelta pts" else ""
                 postNotice(
                     message = if (banned) {
-                        "Cuenta $displayTarget suspendida (${duration.label})."
+                        "Sanción ${sanctionLevel.label} aplicada a $displayTarget (${duration.label}$penaltyLabel)."
                     } else {
-                        "Suspensión levantada para $displayTarget."
+                        "Restricciones levantadas para $displayTarget."
                     },
                     severity = NotificationSeverity.SUCCESS,
                     dedupKey = "admin_ban_$targetUserId",
@@ -904,25 +941,41 @@ class AdminConsoleViewModel(
         if (!requireCap({ it.canCustomizeIdentity }, "Sin permisos para personalizar identidad.")) return
         viewModelScope.launch {
             _busy.value = true
+            _identitySyncStatus.value = AdminIdentitySyncStatus.Saving
             val res = adminRepo.updateAdminIdentityStyle(
                 targetUserId = targetUserId,
                 style = style,
                 resetToGoldDefault = resetToGoldDefault,
             )
             if (res.isSuccess) {
+                val savedStyle = res.getOrThrow()
+                if (targetUserId == currentUserId && preferences != null) {
+                    val local = preferences.localProfileFlowFor(currentUserId).first()
+                    preferences.saveLocalProfileFor(
+                        currentUserId,
+                        local.copy(
+                            userId = currentUserId,
+                            adminIdentity = savedStyle,
+                            updatedAtMs = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+                _identitySyncStatus.value = AdminIdentitySyncStatus.Saved(System.currentTimeMillis())
                 postNotice(
                     message = if (resetToGoldDefault) {
-                        "Identidad restaurada al dorado predeterminado."
+                        "Identidad restaurada y sincronizada en la nube."
                     } else {
-                        "Personalización exclusiva guardada."
+                        "Personalización exclusiva sincronizada en la nube."
                     },
                     severity = NotificationSeverity.SUCCESS,
                     dedupKey = "admin_identity_save",
                 )
-                onSaved(res.getOrThrow())
+                onSaved(savedStyle)
             } else {
+                val errMsg = res.exceptionOrNull()?.localizedMessage ?: "No se pudo guardar la personalización."
+                _identitySyncStatus.value = AdminIdentitySyncStatus.Error(errMsg)
                 postNotice(
-                    message = res.exceptionOrNull()?.localizedMessage ?: "No se pudo guardar la personalización.",
+                    message = errMsg,
                     severity = NotificationSeverity.ERROR,
                     dedupKey = "admin_identity_err",
                 )
@@ -939,6 +992,7 @@ class AdminConsoleViewModel(
             reportsRepo: ModerationReportsRepository,
             notificationHub: AppNotificationHub,
             currentUserId: String,
+            preferences: UserPreferencesRepository? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -949,6 +1003,7 @@ class AdminConsoleViewModel(
                     reportsRepo = reportsRepo,
                     notificationHub = notificationHub,
                     currentUserId = currentUserId,
+                    preferences = preferences,
                 ) as T
             }
         }

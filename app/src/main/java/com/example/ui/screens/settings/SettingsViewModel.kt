@@ -108,7 +108,40 @@ class SettingsViewModel(
         viewModelScope.launch {
             repository.preferences.updateThemePreset(id)
             repository.notifySettingsChanged()
-            postNotice("Tema visual actualizado.", NotificationSeverity.SUCCESS, dedupKey = "settings_theme")
+            postNotice("Estilo visual actualizado.", NotificationSeverity.SUCCESS, dedupKey = "settings_theme")
+        }
+    }
+
+    fun setVisualStyle(style: com.example.ui.theme.AppVisualStyle) {
+        viewModelScope.launch {
+            val current = com.example.ui.theme.ThemeSelection.decode(settings.value.themePresetId)
+            val updated = current.copy(style = style)
+            repository.preferences.updateThemePreset(updated.encode())
+            repository.notifySettingsChanged()
+            postNotice("Estilo: ${style.displayName}.", NotificationSeverity.SUCCESS, dedupKey = "settings_theme")
+        }
+    }
+
+    fun setThemeMode(mode: com.example.ui.theme.ThemeMode) {
+        viewModelScope.launch {
+            val current = com.example.ui.theme.ThemeSelection.decode(settings.value.themePresetId)
+            val updated = current.copy(mode = mode)
+            repository.preferences.updateThemePreset(updated.encode())
+            repository.notifySettingsChanged()
+            postNotice("Luminancia: ${mode.displayName}.", NotificationSeverity.SUCCESS, dedupKey = "settings_theme_mode")
+        }
+    }
+
+    fun resetAppearanceToDefault() {
+        viewModelScope.launch {
+            val defaultSelection = com.example.ui.theme.ThemeSelection.DEFAULT
+            repository.preferences.updateThemePreset(defaultSelection.encode())
+            repository.notifySettingsChanged()
+            postNotice(
+                "Apariencia restablecida a ${defaultSelection.style.displayName}.",
+                NotificationSeverity.INFO,
+                dedupKey = "settings_theme",
+            )
         }
     }
 

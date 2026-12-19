@@ -140,6 +140,7 @@ fun PointsProgressDialog(
                 ),
                 shadowElevation = 24.dp,
             ) {
+                val badgeAmber = KoriPalette.BadgeAmber
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -147,7 +148,7 @@ fun PointsProgressDialog(
                             drawCircle(
                                 brush = Brush.radialGradient(
                                     colors = listOf(
-                                        KoriPalette.BadgeAmber.copy(alpha = 0.16f),
+                                        badgeAmber.copy(alpha = 0.16f),
                                         Color.Transparent,
                                     ),
                                     center = Offset(size.width * 0.5f, 0f),
@@ -287,6 +288,7 @@ fun PointsProgressDialog(
                                     )
                                 }
                                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    val isNegative = animatedBalance < 0
                                     Row(
                                         verticalAlignment = Alignment.Bottom,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -298,14 +300,22 @@ fun PointsProgressDialog(
                                                 lineHeight = 38.sp,
                                             ),
                                             fontWeight = FontWeight.ExtraBold,
-                                            color = KoriPalette.TextPrimary,
+                                            color = if (isNegative) KoriPalette.ErrorRed else KoriPalette.TextPrimary,
                                         )
                                         Text(
                                             text = "pts",
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
-                                            color = KoriPalette.BadgeAmber,
+                                            color = if (isNegative) KoriPalette.ErrorRed else KoriPalette.BadgeAmber,
                                             modifier = Modifier.padding(bottom = 4.dp),
+                                        )
+                                    }
+                                    if (economy.penaltyPoints > 0) {
+                                        Text(
+                                            text = "Penalización aplicada: -${economy.penaltyPoints} pts",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = KoriPalette.ErrorRed,
                                         )
                                     }
                                     Text(

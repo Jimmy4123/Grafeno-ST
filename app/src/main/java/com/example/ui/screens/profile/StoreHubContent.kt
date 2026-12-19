@@ -110,6 +110,7 @@ fun LazyListScope.storeCatalogHubItems(
     selectedCategory: StoreCategory,
     onSelectCategory: (StoreCategory) -> Unit,
     isStoreBusy: Boolean,
+    storeBlocked: Boolean = false,
     onPurchaseOrEquip: (StoreCosmeticItem) -> Unit,
     onUnequipCategory: (StoreCategory) -> Unit = {},
     isItemOwned: (StoreCosmeticItem) -> Boolean,
@@ -191,6 +192,7 @@ fun LazyListScope.storeCatalogHubItems(
                         equipped = equipped,
                         availablePoints = economy.availablePoints,
                         busy = isStoreBusy,
+                        storeBlocked = storeBlocked,
                         onAction = {
                             if (equipped && !item.isFreeStarter) {
                                 onUnequipCategory(item.category)
@@ -253,12 +255,13 @@ private fun StoreCatalogGridCard(
     equipped: Boolean,
     availablePoints: Int,
     busy: Boolean,
+    storeBlocked: Boolean = false,
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val presetTheme = LocalArcticTheme.current
     val rarityColor = parseHexColorOrFallback(item.rarity.accentHex, presetTheme.primaryAccent)
-    val canAfford = availablePoints >= item.pricePoints
+    val canAfford = !storeBlocked && availablePoints >= item.pricePoints
 
     GlassCard(
         modifier = modifier.testTag("store_item_${item.itemId}"),
@@ -511,6 +514,34 @@ private fun StoreCatalogGridCard(
                         )
                         Spacer(Modifier.width(5.dp))
                         Text("Obtener", fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+
+                storeBlocked -> {
+                    OutlinedButton(
+                        onClick = {},
+                        enabled = false,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("store_blocked_btn_${item.itemId}"),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        border = BorderStroke(1.dp, KoriPalette.ErrorRed.copy(alpha = 0.45f)),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = KoriPalette.ErrorRed,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Restringido",
+                            color = KoriPalette.ErrorRed,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
 

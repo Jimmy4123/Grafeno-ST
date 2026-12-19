@@ -75,6 +75,7 @@ function validEffectConfig() {
 
 function validBannerGradientConfig(style = "SOFT_FADE") {
   return {
+    enabled: false,
     style,
     topColorHex: "#060E1F",
     midColorHex: "#0A1A36",
@@ -84,6 +85,7 @@ function validBannerGradientConfig(style = "SOFT_FADE") {
     intensity: 0.92,
     patternScale: 1.0,
     animated: true,
+    foregroundOverlay: false,
   };
 }
 
@@ -2142,6 +2144,7 @@ test("public_profiles: full 40-field Android payload create, update, atomic hand
       intensity: 0.7,
     },
     bannerGradient: {
+      enabled: false,
       style: "SOFT_FADE",
       topColorHex: "#060E1F",
       midColorHex: "#0A1A36",
@@ -2151,6 +2154,7 @@ test("public_profiles: full 40-field Android payload create, update, atomic hand
       intensity: 0.92,
       patternScale: 1.0,
       animated: true,
+      foregroundOverlay: false,
     },
     frameMediaType: "PRESET",
     frameMediaValue: "",
@@ -2753,4 +2757,219 @@ test("Hardened admin rules: reports, templates, warnings, redeem codes, alerts, 
     })
   );
 });
+
+test("Hierarchy & 3-Tier Sanctions & PenaltyPoints: enforce rank levels, granular flags, and bounded penalties", async () => {
+  const ADMIN_EMAIL = "saoblood77@gmail.com";
+  const superAdminUid = "sa_hier_uid";
+  const adminRoleUid = "admin_lvl80_uid";
+  const modRoleUid = "mod_lvl50_uid";
+  const supportRoleUid = "support_lvl20_uid";
+  const peerModUid = "mod_lvl50_peer_uid";
+  const regularUid = "regular_hier_uid";
+
+  const superAdminDb = testEnv.authenticatedContext(superAdminUid, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const adminLvlDb = testEnv.authenticatedContext(adminRoleUid, { email: "admin80@example.com", email_verified: true }).firestore();
+  const modLvlDb = testEnv.authenticatedContext(modRoleUid, { email: "mod50@example.com", email_verified: true }).firestore();
+  const peerModDb = testEnv.authenticatedContext(peerModUid, { email: "mod50peer@example.com", email_verified: true }).firestore();
+  const supportDb = testEnv.authenticatedContext(supportRoleUid, { email: "support20@example.com", email_verified: true }).firestore();
+  const userDb = testEnv.authenticatedContext(regularUid, { email: "user@example.com", email_verified: true }).firestore();
+
+  const now = pastDate(5000);
+  const nowMs = Date.now();
+
+  const baseRole = (uid, email, label, level) => ({
+    userId: uid,
+    email,
+    displayLabel: label,
+    roleLevel: level,
+    canManageCatalog: false,
+    canManageEvents: false,
+    canManageEconomy: false,
+    canGrantRewards: false,
+    canModerateUsers: true,
+    canManageReports: true,
+    canCustomizeIdentity: false,
+    canViewAuditLogs: false,
+    active: true,
+    grantedBy: ADMIN_EMAIL,
+    updatedAtMs: nowMs,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // Super Admin provisions Admin (80), Mod (50), Peer Mod (50), Support (20) and own protected profile
+  await assertSucceeds(
+    superAdminDb.collection("public_profiles").doc(superAdminUid).set({
+      ...validPublicProfilePayload(superAdminUid),
+      adminIdentity: {
+        enabled: true,
+        isAdminIdentity: true,
+        iconId: "crown_classic",
+        iconPrimaryHex: "#F5B942",
+        iconSecondaryHex: "#FFE082",
+        iconUseGradient: true,
+        iconContainer: "GLOW_HALO",
+        iconScale: 1.12,
+        iconAnimation: "SHIMMER_SWEEP",
+        nameColorMode: "GRADIENT",
+        namePrimaryHex: "#FFE082",
+        nameSecondaryHex: "#F59E0B",
+        nameGlowStrength: 0.25,
+        nameBoldBoost: true,
+        handleAccentHex: "#F5B942",
+        handleHighlight: true,
+        cardBorderStyle: "GOLD_METALLIC",
+        cardBorderHex: "#F5B942",
+        cardBorderSecondaryHex: "#FFE082",
+        bannerVeilHex: "#F5B942",
+        bannerVeilAlpha: 0.08,
+        commentHeaderAccentHex: "#F5B942",
+        staffTitle: "Super Admin",
+        staffTitleStyle: "METALLIC_OUTLINE",
+        staffTitleHex: "#F5B942",
+        presenceStyle: "PULSING_DOT",
+        presenceColorHex: "#F5B942",
+        presenceLabel: "Activo",
+      },
+    })
+  );
+  await assertSucceeds(superAdminDb.collection("admin_roles").doc(adminRoleUid).set(baseRole(adminRoleUid, "admin80@example.com", "Admin", 80)));
+  await assertSucceeds(superAdminDb.collection("admin_roles").doc(modRoleUid).set(baseRole(modRoleUid, "mod50@example.com", "Moderador", 50)));
+  await assertSucceeds(superAdminDb.collection("admin_roles").doc(peerModUid).set(baseRole(peerModUid, "mod50peer@example.com", "Moderador 2", 50)));
+  await assertSucceeds(superAdminDb.collection("admin_roles").doc(supportRoleUid).set(baseRole(supportRoleUid, "support20@example.com", "Soporte", 20)));
+
+  // Admin (80) cannot escalate self or write admin_roles
+  await assertFails(adminLvlDb.collection("admin_roles").doc(supportRoleUid).update({ roleLevel: 80, updatedAt: now }));
+
+  // Hierarchy checks: cannot sanction equal or higher rank; can sanction strictly lower rank
+  const sampleBan = (uid, by, tier, flags) => ({
+    userId: uid,
+    username: "TestUser",
+    banned: true,
+    sanctionLevel: tier,
+    blockAppAccess: flags.app,
+    blockComments: flags.comments,
+    hidePublicProfile: flags.hide,
+    blockPointEarning: flags.points,
+    blockStoreAccess: flags.store,
+    penaltyPoints: flags.penalty || 0,
+    reason: "Prueba jerarquía",
+    bannedBy: by,
+    expiresAtMs: 0,
+    updatedAtMs: nowMs,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // Support (20) cannot sanction Mod (50) or Admin (80)
+  await assertFails(supportDb.collection("user_bans").doc(modRoleUid).set(sampleBan(modRoleUid, "support20@example.com", "LOW", { app: false, comments: true, hide: false, points: false, store: false })));
+  await assertFails(supportDb.collection("user_bans").doc(adminRoleUid).set(sampleBan(adminRoleUid, "support20@example.com", "HIGH", { app: true, comments: true, hide: true, points: true, store: true })));
+
+  // Mod (50) cannot sanction Peer Mod (50) or Admin (80) or Super Admin (100)
+  await assertFails(modLvlDb.collection("user_bans").doc(peerModUid).set(sampleBan(peerModUid, "mod50@example.com", "LOW", { app: false, comments: true, hide: false, points: false, store: false })));
+  await assertFails(modLvlDb.collection("user_bans").doc(adminRoleUid).set(sampleBan(adminRoleUid, "mod50@example.com", "LOW", { app: false, comments: true, hide: false, points: false, store: false })));
+  await assertFails(modLvlDb.collection("user_bans").doc(superAdminUid).set(sampleBan(superAdminUid, "mod50@example.com", "HIGH", { app: true, comments: true, hide: true, points: true, store: true })));
+
+  // Admin (80) cannot sanction Super Admin (100), CAN sanction Mod (50)
+  await assertFails(adminLvlDb.collection("user_bans").doc(superAdminUid).set(sampleBan(superAdminUid, "admin80@example.com", "LOW", { app: false, comments: true, hide: false, points: false, store: false })));
+  await assertSucceeds(adminLvlDb.collection("user_bans").doc(modRoleUid).set(sampleBan(modRoleUid, "admin80@example.com", "LOW", { app: false, comments: true, hide: false, points: false, store: false })));
+
+  // Regular user starts with valid profile, wallet, point claims
+  await assertSucceeds(userDb.collection("public_profiles").doc(regularUid).set(validPublicProfilePayload(regularUid)));
+  await assertSucceeds(
+    userDb.collection("users").doc(regularUid).collection("store_wallet").doc("state").set({
+      userId: regularUid,
+      ownedItemIds: [],
+      spentPoints: 0,
+      updatedAtMs: nowMs,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // LOW sanction: blocks comments, allows store wallet and point claims and public profile
+  await assertSucceeds(supportDb.collection("user_bans").doc(regularUid).set(sampleBan(regularUid, "support20@example.com", "LOW", { app: false, comments: true, hide: false, points: false, store: false })));
+  await assertFails(
+    userDb.collection("episode_comments").doc("c_blocked_low").set({
+      commentId: "c_blocked_low", episodeKey: "ep_1", slug: "s", episodeNumber: 1,
+      userId: regularUid, body: "No deberia pasar", parentId: "", replyToHandle: "",
+      isSpoiler: false, likeCount: 0, deleted: false, createdAtMs: nowMs, createdAt: now, updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    userDb.collection("users").doc(regularUid).collection("point_claims").doc("state").set({
+      userId: regularUid, claimedEpisodeKeys: ["ep_1"], claimedCompletedSlugs: [], claimedSavedSlugs: [],
+      dailyDateKey: "2026-12-19", dailyEarnedPoints: 10, lifetimeEarnedPoints: 10, updatedAtMs: nowMs, createdAt: now, updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    userDb.collection("users").doc(regularUid).collection("store_wallet").doc("state").update({
+      spentPoints: 10, updatedAtMs: nowMs + 1, updatedAt: pastDate(1000),
+    })
+  );
+
+  // MEDIUM sanction: blocks comments, public profile, points, and store access
+  await assertSucceeds(
+    adminLvlDb.collection("user_bans").doc(regularUid).update({
+      sanctionLevel: "MEDIUM",
+      blockAppAccess: false,
+      blockComments: true,
+      hidePublicProfile: true,
+      blockPointEarning: true,
+      blockStoreAccess: true,
+      penaltyPoints: 250,
+      reason: "Reincidencia",
+      bannedBy: "admin80@example.com",
+      updatedAtMs: nowMs + 2,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    userDb.collection("users").doc(regularUid).collection("point_claims").doc("state").update({
+      dailyDateKey: "2026-12-19", dailyEarnedPoints: 20, lifetimeEarnedPoints: 20, updatedAtMs: nowMs + 3, updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    userDb.collection("users").doc(regularUid).collection("store_wallet").doc("state").update({
+      spentPoints: 20, updatedAtMs: nowMs + 3, updatedAt: pastDate(500),
+    })
+  );
+
+  // Admin (moderator) can write ONLY penaltyPoints on admin_grants for lower-ranked user; cannot touch bonusPoints
+  await assertSucceeds(
+    adminLvlDb.collection("admin_grants").doc(regularUid).set({
+      userId: regularUid,
+      bonusPoints: 0,
+      penaltyPoints: 250,
+      giftedItemIds: [],
+      lastGiftNote: "Penalización sanción Medio",
+      updatedBy: "admin80@example.com",
+      updatedAtMs: nowMs + 4,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    adminLvlDb.collection("admin_grants").doc(regularUid).update({
+      bonusPoints: 9999,
+      updatedBy: "admin80@example.com",
+      updatedAtMs: nowMs + 5,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    adminLvlDb.collection("admin_grants").doc(superAdminUid).set({
+      userId: superAdminUid,
+      bonusPoints: 0,
+      penaltyPoints: 500,
+      giftedItemIds: [],
+      lastGiftNote: "Intento inválido",
+      updatedBy: "admin80@example.com",
+      updatedAtMs: nowMs + 6,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
 

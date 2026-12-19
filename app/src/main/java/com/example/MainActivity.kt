@@ -8,6 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -43,6 +44,7 @@ import com.example.ui.components.ReportRequest
 import com.example.ui.components.SubmitReportDialog
 import com.example.ui.navigation.AdminConsoleRoute
 import com.example.ui.navigation.AnimeDetailRoute
+import com.example.ui.navigation.AppearanceStudioRoute
 import com.example.ui.navigation.CollectionRoute
 import com.example.ui.navigation.FloatingBottomDock
 import com.example.ui.navigation.HomeRoute
@@ -70,13 +72,19 @@ import com.example.ui.screens.profile.ProfileViewModel
 import com.example.ui.screens.profile.PublicProfileScreen
 import com.example.ui.screens.search.SearchScreen
 import com.example.ui.screens.search.SearchViewModel
+import com.example.ui.screens.settings.AppearanceStudioScreen
 import com.example.ui.screens.settings.SettingsScreen
 import com.example.ui.screens.settings.SettingsViewModel
 import com.example.ui.screens.stats.StatsScreen
 import com.example.ui.screens.stats.StatsViewModel
 import com.example.ui.theme.ArcticBackdrop
 import com.example.ui.theme.KoriAnimeTheme
-import com.example.ui.theme.ThemePreset
+import com.example.ui.theme.LocalAppDesign
+import com.example.ui.theme.LocalBackdropCapture
+import com.example.ui.theme.ThemeSelection
+import com.example.ui.theme.backdropSource
+import com.example.ui.theme.rememberBackdropCaptureState
+import com.example.ui.theme.resolveIsDark
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
@@ -92,9 +100,27 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by app.container.animeRepository.settingsFlow
                 .collectAsStateWithLifecycle(initialValue = AppSettings())
-            val preset = ThemePreset.fromId(settings.themePresetId)
+            val selection = remember(settings.themePresetId) {
+                ThemeSelection.decode(settings.themePresetId)
+            }
+            val isDark = resolveIsDark(selection.mode)
 
-            KoriAnimeTheme(preset = preset) {
+            LaunchedEffect(isDark) {
+                val style = if (isDark) {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT,
+                    )
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = style,
+                    navigationBarStyle = style,
+                )
+            }
+
+            KoriAnimeTheme(selection = selection) {
                 AppAuthGate(app = app)
             }
         }
@@ -209,7 +235,11 @@ private fun KoriAnimeRoot(
     var showRedeemDialog by remember { mutableStateOf(false) }
 
     val activeBan = ownBanRecord?.takeIf { it.isActiveAt() }
-    if (activeBan != null && !adminAccess.isSuperAdmin) {
+    LaunchedEffect(activeBan, adminAccess.isSuperAdmin) {
+        repository.activePointEarningBlocked =
+            activeBan != null && activeBan.blocksPointEarning && !adminAccess.isSuperAdmin
+    }
+    if (activeBan != null && activeBan.blocksAppAccess && !adminAccess.isSuperAdmin) {
         BannedAccountScreen(
             banRecord = activeBan,
             onSignOut = {
@@ -261,13 +291,24 @@ private fun KoriAnimeRoot(
         }
     }
 
-    ArcticBackdrop {
+    val tokens = LocalAppDesign.current
+    val backdropCapture = rememberBackdropCaptureState(
+        enabled = tokens.elevation.useOpticalBlur,
+    )
+
+    CompositionLocalProvider(LocalBackdropCapture provides backdropCapture) {
         Box(modifier = Modifier.fillMaxSize()) {
-            NavHost(
-                navController = navController,
-                startDestination = HomeRoute,
-                modifier = Modifier.fillMaxSize(),
+            // Recorded layer: atmospheric backdrop + screen content ONLY (never wraps overlays)
+            ArcticBackdrop(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .backdropSource(backdropCapture),
             ) {
+                NavHost(
+                    navController = navController,
+                    startDestination = HomeRoute,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                 composable<HomeRoute> {
                     HomeScreen(
                         viewModel = homeViewModel,
@@ -367,6 +408,7 @@ private fun KoriAnimeRoot(
                             reportsRepo = app.container.moderationReportsRepository,
                             notificationHub = app.container.notificationHub,
                             currentUserId = currentUserId,
+                            preferences = app.container.preferencesRepository,
                         ),
                     )
                     AdminConsoleScreen(
@@ -415,6 +457,11 @@ private fun KoriAnimeRoot(
                         viewModel = settingsViewModel,
                         contentBottomPadding = 24.dp,
                         onBack = { navController.popBackStack() },
+                        onOpenAppearanceStudio = {
+                            navController.navigate(AppearanceStudioRoute) {
+                                launchSingleTop = true
+                            }
+                        },
                         onOpenRedeemCode = {
                             if (currentUserId == "guest") {
                                 rootScope.launch {
@@ -438,6 +485,21 @@ private fun KoriAnimeRoot(
                                 ),
                             )
                         },
+                    )
+                }
+
+                composable<AppearanceStudioRoute> {
+                    val settingsViewModel: SettingsViewModel = viewModel(
+                        key = "settings_$currentUserId",
+                        factory = SettingsViewModel.factory(
+                            repository = repository,
+                            notificationHub = app.container.notificationHub,
+                        ),
+                    )
+                    AppearanceStudioScreen(
+                        viewModel = settingsViewModel,
+                        contentBottomPadding = 24.dp,
+                        onBack = { navController.popBackStack() },
                     )
                 }
 
@@ -519,6 +581,7 @@ private fun KoriAnimeRoot(
                         },
                     )
                 }
+                }
             }
 
             if (currentTab != null) {
@@ -540,7 +603,6 @@ private fun KoriAnimeRoot(
                     .align(Alignment.TopCenter)
                     .zIndex(50f),
             )
-        }
 
         pendingCollision?.let { collision ->
             HandleCollisionDialog(
@@ -609,6 +671,7 @@ private fun KoriAnimeRoot(
                     )
                 },
             )
+        }
         }
     }
 }

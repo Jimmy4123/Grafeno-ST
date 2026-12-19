@@ -17,6 +17,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
@@ -432,6 +433,26 @@ class CommunityProfileRepository(
                     userId = uid,
                 )
 
+                val profileMap = if (profileSnap.exists()) {
+                    val baseMap = profileDoc.toUpdateMap().toMutableMap()
+                    val hasIncomingIdentity = cleanProfile.adminIdentity.enabled || cleanProfile.adminIdentity.isAdminIdentity
+                    if (!hasIncomingIdentity && profileSnap.contains("adminIdentity")) {
+                        // Never wipe an existing staff identity during regular profile customization edits
+                        baseMap.remove("adminIdentity")
+                    }
+                    baseMap
+                } else {
+                    profileDoc.toCreateMap(uid)
+                }
+
+                val estimatedBytes = estimateFirestoreMapBytes(profileMap)
+                if (estimatedBytes > MAX_SAFE_PROFILE_PAYLOAD_BYTES) {
+                    val sizeKb = estimatedBytes / 1024
+                    throw IllegalStateException(
+                        "Tu perfil pesa ~${sizeKb} KB y supera el límite seguro de 950 KB en la nube. Reduce el tamaño de tu avatar, banner, marco o audio.",
+                    )
+                }
+
                 if (oldHandleRef != null && oldHandleSnap?.exists() == true &&
                     oldHandleSnap.getString("userId") == uid
                 ) {
@@ -445,12 +466,21 @@ class CommunityProfileRepository(
                 }
 
                 if (profileSnap.exists()) {
-                    tx.update(profileRef, profileDoc.toUpdateMap())
+                    tx.update(profileRef, profileMap)
                 } else {
-                    tx.set(profileRef, profileDoc.toCreateMap(uid))
+                    tx.set(profileRef, profileMap)
                 }
 
-                profileDoc.toDomain()
+                if (profileSnap.exists() && !cleanProfile.adminIdentity.enabled && !cleanProfile.adminIdentity.isAdminIdentity) {
+                    val serverIdentity = snapshotToPublicUserProfile(profileSnap)?.adminIdentity
+                    if (serverIdentity != null && (serverIdentity.enabled || serverIdentity.isAdminIdentity)) {
+                        profileDoc.toDomain().copy(adminIdentity = serverIdentity)
+                    } else {
+                        profileDoc.toDomain()
+                    }
+                } else {
+                    profileDoc.toDomain()
+                }
             }.await()
 
             Result.success(finalProfile)
@@ -515,10 +545,7 @@ class CommunityProfileRepository(
         return try {
             val snap = docRef.get().await()
             val profile = if (snap.exists()) {
-                snap.toObject(
-                    PublicUserProfileDoc::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                )?.toDomain()
+                snapshotToPublicUserProfile(snap)
             } else {
                 null
             }
@@ -529,6 +556,50 @@ class CommunityProfileRepository(
             handleFirestoreError(e, OperationType.GET, docRef.path)
             Result.failure(e)
         }
+    }
+
+    suspend fun updatePublicProfileFields(
+        userId: String,
+        fields: Map<String, Any>,
+    ): Result<Unit> {
+        val uid = sanitizeFirestoreDocId(userId.trim())
+        if (uid.isBlank() || uid == "guest") {
+            return Result.failure(IllegalArgumentException("UID inválido para actualización parcial."))
+        }
+        val estimatedBytes = estimateFirestoreMapBytes(fields)
+        if (estimatedBytes > MAX_SAFE_PROFILE_PAYLOAD_BYTES) {
+            val sizeKb = estimatedBytes / 1024
+            return Result.failure(
+                IllegalStateException(
+                    "Los datos a guardar pesan ~${sizeKb} KB y superan el límite de 950 KB en la nube.",
+                ),
+            )
+        }
+        val docRef = db.collection("public_profiles").document(uid)
+        return try {
+            val payload = fields.toMutableMap().apply {
+                putIfAbsent("updatedAtMs", System.currentTimeMillis())
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            docRef.update(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    private fun estimateFirestoreMapBytes(value: Any?): Int = when (value) {
+        null -> 1
+        is String -> value.encodeToByteArray().size + 1
+        is Number, is Boolean -> 8
+        is Map<*, *> -> value.entries.sumOf { (k, v) ->
+            (k?.toString()?.encodeToByteArray()?.size ?: 0) + estimateFirestoreMapBytes(v) + 2
+        }
+        is Collection<*> -> value.sumOf { estimateFirestoreMapBytes(it) + 1 }
+        else -> 16
     }
 
     suspend fun purchaseStoreItemTransaction(
@@ -553,12 +624,14 @@ class CommunityProfileRepository(
                 .document(receiptId)
             path = walletRef.path
 
+            val penaltyPoints = (adminGrant?.penaltyPoints ?: 0).coerceAtLeast(0)
             val summaryBase = PointsEconomySummary.fromClaimsAndEconomy(
                 claims = claimsState,
                 economy = economyConfig,
                 bonusPoints = adminGrant?.bonusPoints ?: 0,
                 spentPoints = 0,
                 redeemedBonusPoints = redeemedBonusPoints,
+                penaltyPoints = penaltyPoints,
             )
             val totalEarned = summaryBase.totalEarned
 
@@ -575,7 +648,7 @@ class CommunityProfileRepository(
                 if (item.itemId in currentWallet.ownedItemIds) {
                     return@runTransaction currentWallet
                 }
-                val available = (totalEarned - currentWallet.spentPoints).coerceAtLeast(0)
+                val available = totalEarned - currentWallet.spentPoints - penaltyPoints
                 val price = item.pricePoints.coerceAtLeast(0)
                 if (available < price) {
                     val missing = price - available
@@ -818,5 +891,6 @@ class CommunityProfileRepository(
 
     companion object {
         const val WALLET_DOC_ID = "state"
+        private const val MAX_SAFE_PROFILE_PAYLOAD_BYTES = 950_000
     }
 }

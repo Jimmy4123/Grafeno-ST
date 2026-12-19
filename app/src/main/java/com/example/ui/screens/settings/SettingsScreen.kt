@@ -85,14 +85,15 @@ import com.example.ui.screens.stats.StatPillCard
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalArcticTheme
-import com.example.ui.theme.ThemePreset
+import com.example.ui.theme.StyledDivider
+import com.example.ui.theme.StyledPill
+import com.example.ui.theme.StyledSwitch
 import com.example.ui.theme.TintedIconBadge
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
 private enum class SettingsSheetType {
-    APPEARANCE,
     LAYOUT,
     SCRAPER,
     PLAYER,
@@ -106,6 +107,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     contentBottomPadding: Dp,
     onBack: (() -> Unit)? = null,
+    onOpenAppearanceStudio: (() -> Unit)? = null,
     onOpenRedeemCode: (() -> Unit)? = null,
     onOpenSupportReport: (() -> Unit)? = null,
 ) {
@@ -446,9 +448,9 @@ fun SettingsScreen(
                         icon = Icons.Rounded.Palette,
                         badgeTint = KoriPalette.BadgeCyan,
                         title = "Apariencia y estilos",
-                        subtitle = "${preset.displayName} • Oscuro • ${if (settings.compactGrid) "Compacta" else "Equilibrada"}",
+                        subtitle = "${preset.style.displayName} • ${preset.resolvedModeLabel} • ${if (settings.compactGrid) "Compacta" else "Equilibrada"}",
                         tag = "settings_appearance",
-                        onClick = { activeSheet = SettingsSheetType.APPEARANCE },
+                        onClick = { onOpenAppearanceStudio?.invoke() },
                     )
                     SettingsRowDivider()
                     SettingsMenuRow(
@@ -535,23 +537,6 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 when (sheetType) {
-                    SettingsSheetType.APPEARANCE -> {
-                        Text(
-                            text = "Apariencia y estilos",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = KoriPalette.TextPrimary,
-                        )
-                        ThemePreset.entries.forEach { option ->
-                            val selected = option.id == settings.themePresetId
-                            SelectableSheetOption(
-                                title = option.displayName,
-                                subtitle = "Gradiente oscuro con acento cristalizado",
-                                selected = selected,
-                                onClick = { viewModel.setThemePreset(option.id) },
-                            )
-                        }
-                    }
-
                     SettingsSheetType.LAYOUT -> {
                         Text(
                             text = "Diseño y cuadrícula",
@@ -575,13 +560,9 @@ fun SettingsScreen(
                                     color = KoriPalette.TextSecondary,
                                 )
                             }
-                            Switch(
+                            StyledSwitch(
                                 checked = settings.compactGrid,
                                 onCheckedChange = viewModel::setCompactGrid,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = preset.onPrimaryAccent,
-                                    checkedTrackColor = preset.primaryAccent,
-                                ),
                             )
                         }
                     }
@@ -717,13 +698,9 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = KoriPalette.TextPrimary,
                             )
-                            Switch(
+                            StyledSwitch(
                                 checked = settings.autoPlayNext,
                                 onCheckedChange = viewModel::setAutoPlayNext,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = preset.onPrimaryAccent,
-                                    checkedTrackColor = preset.primaryAccent,
-                                ),
                             )
                         }
                     }
@@ -956,10 +933,8 @@ private fun SettingsMenuRow(
 
 @Composable
 private fun SettingsRowDivider() {
-    HorizontalDivider(
+    StyledDivider(
         modifier = Modifier.padding(horizontal = 16.dp),
-        thickness = 1.dp,
-        color = KoriPalette.DividerSubtle,
     )
 }
 
@@ -1019,26 +994,10 @@ private fun SelectableChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val preset = LocalArcticTheme.current
-    Surface(
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) preset.primaryAccent else preset.glassSurface,
-        border = BorderStroke(1.dp, preset.glassBorder),
-    ) {
-        Box(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (selected) preset.onPrimaryAccent else KoriPalette.TextPrimary,
-                maxLines = 1,
-            )
-        }
-    }
+    StyledPill(
+        label = label,
+        selected = selected,
+        onClick = onClick,
+        modifier = modifier,
+    )
 }

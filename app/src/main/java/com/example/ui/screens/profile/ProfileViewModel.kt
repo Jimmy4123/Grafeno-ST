@@ -61,6 +61,15 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+sealed interface ProfileSyncStatus {
+    data object Idle : ProfileSyncStatus
+    data object Syncing : ProfileSyncStatus
+    data class Synced(val atMs: Long) : ProfileSyncStatus
+    data class Error(val message: String) : ProfileSyncStatus
+}
 
 sealed interface HandleCheckState {
     data object Idle : HandleCheckState
@@ -104,6 +113,12 @@ class ProfileViewModel(
 
     private val _isStoreBusy = MutableStateFlow(false)
     val isStoreBusy: StateFlow<Boolean> = _isStoreBusy.asStateFlow()
+
+    private val _profileSyncStatus = MutableStateFlow<ProfileSyncStatus>(ProfileSyncStatus.Idle)
+    val profileSyncStatus: StateFlow<ProfileSyncStatus> = _profileSyncStatus.asStateFlow()
+
+    private val profileWriteMutex = Mutex()
+    private var lastFailedProfileDraft: PublicUserProfile? = null
 
     val ownSavedAnime: StateFlow<List<SavedAnimeEntity>> = animeRepository.savedAnimeFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -341,6 +356,7 @@ class ProfileViewModel(
             bonusPoints = grant?.bonusPoints ?: 0,
             spentPoints = wallet.spentPoints,
             redeemedBonusPoints = redemptions.sumOf { it.bonusPoints },
+            penaltyPoints = grant?.penaltyPoints ?: 0,
         )
     }
         .flowOn(AppDispatchers.compute)
@@ -618,6 +634,15 @@ class ProfileViewModel(
 
     fun purchaseStoreItem(item: StoreCosmeticItem) {
         if (_isStoreBusy.value) return
+        val activeBan = ownBanRecord.value?.takeIf { it.isActiveAt() }
+        if (activeBan != null && activeBan.blocksStoreAccess && !adminAccess.value.isSuperAdmin) {
+            postNotice(
+                "El acceso a la tienda está restringido en tu cuenta.",
+                NotificationSeverity.ERROR,
+                dedupKey = "store_restricted",
+            )
+            return
+        }
         val currentWallet = walletState.value
         if (isItemOwned(item, currentWallet)) {
             equipStoreItem(item)
@@ -674,6 +699,15 @@ class ProfileViewModel(
         onSuccess: () -> Unit = {},
     ) {
         if (_isStoreBusy.value) return
+        val activeBan = ownBanRecord.value?.takeIf { it.isActiveAt() }
+        if (activeBan != null && activeBan.blocksStoreAccess && !adminAccess.value.isSuperAdmin) {
+            postNotice(
+                "No puedes canjear códigos mientras tu acceso a la tienda esté restringido.",
+                NotificationSeverity.ERROR,
+                dedupKey = "store_restricted",
+            )
+            return
+        }
         if (isGuest) {
             postNotice(
                 "Conecta Google para canjear códigos en tu cuenta.",
@@ -994,36 +1028,73 @@ class ProfileViewModel(
         }
     }
 
+    fun retryPendingProfileSync() {
+        val draft = lastFailedProfileDraft ?: ownProfile.value
+        if (isGuest) return
+        viewModelScope.launch {
+            profileWriteMutex.withLock {
+                _isStoreBusy.value = true
+                _profileSyncStatus.value = ProfileSyncStatus.Syncing
+                try {
+                    val res = communityRepo.upsertPublicProfile(
+                        draft.copy(userId = currentUserId, updatedAtMs = System.currentTimeMillis()),
+                    )
+                    if (res.isSuccess) {
+                        val confirmed = res.getOrThrow()
+                        preferences.saveLocalProfileFor(currentUserId, confirmed)
+                        lastFailedProfileDraft = null
+                        _profileSyncStatus.value = ProfileSyncStatus.Synced(System.currentTimeMillis())
+                        postNotice("Cambios sincronizados en la nube.", NotificationSeverity.SUCCESS, dedupKey = "profile_retry_ok")
+                    } else {
+                        val errMsg = res.exceptionOrNull()?.localizedMessage ?: "Error al sincronizar con la nube."
+                        _profileSyncStatus.value = ProfileSyncStatus.Error(errMsg)
+                        postNotice(errMsg, NotificationSeverity.ERROR, dedupKey = "profile_retry_err")
+                    }
+                } finally {
+                    _isStoreBusy.value = false
+                }
+            }
+        }
+    }
+
     private fun updateAndSyncProfile(
         successMessage: String,
         dedupKey: String,
         transform: (PublicUserProfile) -> PublicUserProfile,
     ) {
-        if (_isStoreBusy.value) return
-        _isStoreBusy.value = true
         viewModelScope.launch {
-            try {
-                val updated = transform(ownProfile.value).copy(
-                    userId = if (isGuest) "guest" else currentUserId,
-                    updatedAtMs = System.currentTimeMillis(),
-                )
-                preferences.saveLocalProfileFor(currentUserId, updated)
-                if (!isGuest) {
-                    val res = communityRepo.upsertPublicProfile(updated)
-                    if (res.isSuccess) {
-                        postNotice(successMessage, NotificationSeverity.SUCCESS, dedupKey = dedupKey)
+            profileWriteMutex.withLock {
+                _isStoreBusy.value = true
+                _profileSyncStatus.value = ProfileSyncStatus.Syncing
+                try {
+                    val base = lastFailedProfileDraft ?: ownProfile.value
+                    val updated = transform(base).copy(
+                        userId = if (isGuest) "guest" else currentUserId,
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                    if (!isGuest) {
+                        val res = communityRepo.upsertPublicProfile(updated)
+                        if (res.isSuccess) {
+                            val confirmed = res.getOrThrow()
+                            preferences.saveLocalProfileFor(currentUserId, confirmed)
+                            lastFailedProfileDraft = null
+                            _profileSyncStatus.value = ProfileSyncStatus.Synced(System.currentTimeMillis())
+                            postNotice(successMessage, NotificationSeverity.SUCCESS, dedupKey = dedupKey)
+                        } else {
+                            // Keep draft locally only in memory / retry queue so we never mask a cloud failure as saved
+                            lastFailedProfileDraft = updated
+                            val errMsg = res.exceptionOrNull()?.localizedMessage ?: "No se pudo sincronizar con la nube."
+                            _profileSyncStatus.value = ProfileSyncStatus.Error(errMsg)
+                            postNotice("$errMsg Pulsa Reintentar para subirlo.", NotificationSeverity.ERROR, dedupKey = dedupKey)
+                        }
                     } else {
-                        postNotice(
-                            res.exceptionOrNull()?.localizedMessage ?: "No se pudo sincronizar con la nube.",
-                            NotificationSeverity.ERROR,
-                            dedupKey = dedupKey,
-                        )
+                        preferences.saveLocalProfileFor(currentUserId, updated)
+                        _profileSyncStatus.value = ProfileSyncStatus.Synced(System.currentTimeMillis())
+                        postNotice("$successMessage (modo local)", NotificationSeverity.INFO, dedupKey = dedupKey)
                     }
-                } else {
-                    postNotice("$successMessage (modo local)", NotificationSeverity.INFO, dedupKey = dedupKey)
+                } finally {
+                    _isStoreBusy.value = false
                 }
-            } finally {
-                _isStoreBusy.value = false
             }
         }
     }
@@ -1041,57 +1112,64 @@ class ProfileViewModel(
         placementConfig: CosmeticPlacementConfig? = null,
         bannerAudio: BannerAudioConfig? = null,
     ) {
-        if (_isStoreBusy.value) return
-        _isStoreBusy.value = true
         viewModelScope.launch {
-            try {
-                val current = ownProfile.value
-                val updatedFrame = current.activeFrame.copy(
-                    primaryColorHex = normalizeHexColor(framePrimaryHex, current.activeFrame.primaryColorHex),
-                    secondaryColorHex = normalizeHexColor(frameSecondaryHex, current.activeFrame.secondaryColorHex),
-                ).clamped()
-                val updatedEffect = current.activeEffect.copy(
-                    accentColorHex = normalizeHexColor(effectAccentHex, current.activeEffect.accentColorHex),
-                    secondaryColorHex = normalizeHexColor(frameSecondaryHex, current.activeEffect.secondaryColorHex),
-                    intensity = effectIntensity.coerceIn(0.1f, 1.0f),
-                    speedMultiplier = effectSpeed.coerceIn(0.25f, 3.0f),
-                ).clamped()
-                val updatedGradient = bannerGradient.clamped()
-                val updatedPlacement = (placementConfig ?: current.placementConfig.copy(
-                    bannerAlignX = bannerAlignX,
-                    bannerAlignY = bannerAlignY,
-                    profileScale = frameScale,
-                )).clamped()
-                val updatedAudio = (bannerAudio ?: current.bannerAudio).clamped()
+            profileWriteMutex.withLock {
+                _isStoreBusy.value = true
+                _profileSyncStatus.value = ProfileSyncStatus.Syncing
+                try {
+                    val current = lastFailedProfileDraft ?: ownProfile.value
+                    val updatedFrame = current.activeFrame.copy(
+                        primaryColorHex = normalizeHexColor(framePrimaryHex, current.activeFrame.primaryColorHex),
+                        secondaryColorHex = normalizeHexColor(frameSecondaryHex, current.activeFrame.secondaryColorHex),
+                    ).clamped()
+                    val updatedEffect = current.activeEffect.copy(
+                        accentColorHex = normalizeHexColor(effectAccentHex, current.activeEffect.accentColorHex),
+                        secondaryColorHex = normalizeHexColor(frameSecondaryHex, current.activeEffect.secondaryColorHex),
+                        intensity = effectIntensity.coerceIn(0.1f, 1.0f),
+                        speedMultiplier = effectSpeed.coerceIn(0.25f, 3.0f),
+                    ).clamped()
+                    val updatedGradient = bannerGradient.clamped()
+                    val updatedPlacement = (placementConfig ?: current.placementConfig.copy(
+                        bannerAlignX = bannerAlignX,
+                        bannerAlignY = bannerAlignY,
+                        profileScale = frameScale,
+                    )).clamped()
+                    val updatedAudio = (bannerAudio ?: current.bannerAudio).clamped()
 
-                val updated = current.copy(
-                    userId = if (isGuest) "guest" else currentUserId,
-                    bannerAlignX = updatedPlacement.bannerAlignX,
-                    bannerAlignY = updatedPlacement.bannerAlignY,
-                    frameScale = updatedPlacement.profileScale,
-                    placementConfig = updatedPlacement,
-                    bannerAudio = updatedAudio,
-                    activeFrame = updatedFrame,
-                    activeEffect = updatedEffect,
-                    bannerGradient = updatedGradient,
-                    updatedAtMs = System.currentTimeMillis(),
-                )
-                preferences.saveLocalProfileFor(currentUserId, updated)
-                if (!isGuest) {
-                    val res = communityRepo.upsertPublicProfile(updated)
-                    if (res.isSuccess) {
-                        postNotice("Ajustes visuales guardados globalmente.", NotificationSeverity.SUCCESS, dedupKey = "visual_customizer")
+                    val updated = current.copy(
+                        userId = if (isGuest) "guest" else currentUserId,
+                        bannerAlignX = updatedPlacement.bannerAlignX,
+                        bannerAlignY = updatedPlacement.bannerAlignY,
+                        frameScale = updatedPlacement.profileScale,
+                        placementConfig = updatedPlacement,
+                        bannerAudio = updatedAudio,
+                        activeFrame = updatedFrame,
+                        activeEffect = updatedEffect,
+                        bannerGradient = updatedGradient,
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                    if (!isGuest) {
+                        val res = communityRepo.upsertPublicProfile(updated)
+                        if (res.isSuccess) {
+                            val confirmed = res.getOrThrow()
+                            preferences.saveLocalProfileFor(currentUserId, confirmed)
+                            lastFailedProfileDraft = null
+                            _profileSyncStatus.value = ProfileSyncStatus.Synced(System.currentTimeMillis())
+                            postNotice("Ajustes visuales guardados en la nube.", NotificationSeverity.SUCCESS, dedupKey = "visual_customizer")
+                        } else {
+                            lastFailedProfileDraft = updated
+                            val errMsg = res.exceptionOrNull()?.localizedMessage ?: "No se pudieron sincronizar los ajustes."
+                            _profileSyncStatus.value = ProfileSyncStatus.Error(errMsg)
+                            postNotice("$errMsg Pulsa Reintentar para guardarlos.", NotificationSeverity.ERROR, dedupKey = "visual_customizer")
+                        }
                     } else {
-                        postNotice(
-                            res.exceptionOrNull()?.localizedMessage ?: "No se pudieron sincronizar los ajustes.",
-                            NotificationSeverity.ERROR,
-                        )
+                        preferences.saveLocalProfileFor(currentUserId, updated)
+                        _profileSyncStatus.value = ProfileSyncStatus.Synced(System.currentTimeMillis())
+                        postNotice("Ajustes aplicados localmente.", NotificationSeverity.SUCCESS, dedupKey = "visual_customizer")
                     }
-                } else {
-                    postNotice("Ajustes aplicados localmente.", NotificationSeverity.SUCCESS, dedupKey = "visual_customizer")
+                } finally {
+                    _isStoreBusy.value = false
                 }
-            } finally {
-                _isStoreBusy.value = false
             }
         }
     }

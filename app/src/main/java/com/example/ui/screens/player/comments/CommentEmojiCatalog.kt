@@ -98,12 +98,11 @@ fun CommentEmojiPanel(
             ?: COMMENT_EMOJI_CATEGORIES.first()
     }
     val panelShape = RoundedCornerShape(22.dp)
-    val panelBorderBrush = remember {
+    val borderTop = KoriPalette.FloatingGlassBorderTop
+    val borderBottom = KoriPalette.FloatingGlassBorderBottom
+    val panelBorderBrush = remember(borderTop, borderBottom) {
         Brush.verticalGradient(
-            colors = listOf(
-                KoriPalette.FloatingGlassBorderTop,
-                KoriPalette.FloatingGlassBorderBottom,
-            ),
+            colors = listOf(borderTop, borderBottom),
         )
     }
 

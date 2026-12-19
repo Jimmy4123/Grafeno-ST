@@ -175,6 +175,8 @@ fun PublicProfileScreen(
                                 isAudioMuted = isBannerAudioMuted,
                                 onToggleAudioMute = { isBannerAudioMuted = !isBannerAudioMuted },
                                 topInsetPadding = statusBarTopPadding + 64.dp,
+                                audioToggleTopPadding = statusBarTopPadding + 10.dp,
+                                audioToggleEndPadding = 14.dp,
                             )
                         }
 

@@ -134,11 +134,30 @@ fun EpisodeCommentsSection(
                             tint = KoriPalette.ErrorRed,
                             modifier = Modifier.size(18.dp),
                         )
-                        Text(
-                            text = "Tu cuenta está suspendida para publicar o reaccionar.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = KoriPalette.TextPrimary,
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            val restriction = state.commentRestriction
+                            Text(
+                                text = "Comentarios restringidos en tu cuenta (${restriction?.effectiveSanctionLevel?.label ?: "Sanción"}).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = KoriPalette.TextPrimary,
+                            )
+                            val detail = buildString {
+                                if (!restriction?.reason.isNullOrBlank()) append("Motivo: ${restriction?.reason}")
+                                val exp = restriction?.expiresAtMs ?: 0L
+                                if (exp > 0L) {
+                                    if (isNotEmpty()) append(" • ")
+                                    val fmt = java.text.SimpleDateFormat("dd MMM yyyy HH:mm", java.util.Locale.getDefault())
+                                    append("Hasta ${fmt.format(java.util.Date(exp))}")
+                                }
+                            }
+                            if (detail.isNotBlank()) {
+                                Text(
+                                    text = detail,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = KoriPalette.TextSecondary,
+                                )
+                            }
+                        }
                     }
                 }
             }

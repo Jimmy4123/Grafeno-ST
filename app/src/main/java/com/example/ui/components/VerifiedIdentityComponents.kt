@@ -678,8 +678,9 @@ fun AdminPresenceDot(
     animate: Boolean = true,
 ) {
     if (style.resolvedPresence == PresenceStyle.OFF) return
-    val dotColor = remember(style.presenceColorHex) {
-        parseIdentityHex(style.presenceColorHex, KoriPalette.BadgeEmerald)
+    val defaultEmerald = KoriPalette.BadgeEmerald
+    val dotColor = remember(style.presenceColorHex, defaultEmerald) {
+        parseIdentityHex(style.presenceColorHex, defaultEmerald)
     }
     val pulsing = animate && style.resolvedPresence == PresenceStyle.PULSING_DOT
     val alphaAnim = if (pulsing) {
@@ -709,8 +710,9 @@ fun AdminStaffTitleChip(
 ) {
     val text = style.staffTitle.trim()
     if (text.isEmpty()) return
-    val accent = remember(style.staffTitleHex) {
-        parseIdentityHex(style.staffTitleHex, KoriPalette.BadgeAmber)
+    val defaultAmber = KoriPalette.BadgeAmber
+    val accent = remember(style.staffTitleHex, defaultAmber) {
+        parseIdentityHex(style.staffTitleHex, defaultAmber)
     }
     when (style.resolvedTitleStyle) {
         StaffTitleStyle.SOLID_PILL -> {
@@ -766,6 +768,7 @@ fun AdminStaffTitleChip(
     }
 }
 
+@Composable
 fun resolveAdminCardBorderStroke(
     style: AdminIdentityStyle,
     defaultBorder: Color,

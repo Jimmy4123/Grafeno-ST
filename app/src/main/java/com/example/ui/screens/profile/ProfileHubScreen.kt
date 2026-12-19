@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
@@ -162,9 +163,13 @@ fun ProfileHubScreen(
     val adminAccess by viewModel.adminAccess.collectAsStateWithLifecycle()
     val activeGlobalEvents by viewModel.activeGlobalEvents.collectAsStateWithLifecycle()
     val ownAdminGrant by viewModel.ownAdminGrant.collectAsStateWithLifecycle()
+    val ownBanRecord by viewModel.ownBanRecord.collectAsStateWithLifecycle()
+    val profileSyncStatus by viewModel.profileSyncStatus.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val isSavingProfile by viewModel.isSavingProfile.collectAsStateWithLifecycle()
     val isStoreBusy by viewModel.isStoreBusy.collectAsStateWithLifecycle()
+    val activeBan = ownBanRecord?.takeIf { it.isActiveAt() }
+    val storeBlocked = activeBan != null && activeBan.blocksStoreAccess && !adminAccess.isSuperAdmin
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var selectedStoreCategory by remember { mutableStateOf(StoreCategory.ALL) }
@@ -325,6 +330,16 @@ fun ProfileHubScreen(
                         ProfileHubTab.MY_PROFILE -> {
                             // 1. Unified Edge-to-Edge Hero Showcase (banner flows behind top bar)
                             item(key = "own_hero") {
+                                val audioToggleTop = androidx.compose.ui.unit.lerp(
+                                    statusBarTopPadding + 68.dp,
+                                    statusBarTopPadding + 10.dp,
+                                    dockProgress,
+                                )
+                                val audioToggleEnd = androidx.compose.ui.unit.lerp(
+                                    14.dp,
+                                    48.dp,
+                                    dockProgress,
+                                )
                                 ProfileHeroShowcaseCard(
                                     profile = ownProfile,
                                     isOwnProfile = true,
@@ -359,7 +374,64 @@ fun ProfileHubScreen(
                                     onToggleAudioMute = { isBannerAudioMuted = !isBannerAudioMuted },
                                     isKnownAdmin = adminAccess.hasAnyAccess,
                                     topInsetPadding = statusBarTopPadding + 74.dp,
+                                    audioToggleTopPadding = audioToggleTop,
+                                    audioToggleEndPadding = audioToggleEnd,
                                 )
+                            }
+
+                            if (profileSyncStatus !is ProfileSyncStatus.Idle && !viewModel.isGuest) {
+                                item(key = "own_profile_sync_status") {
+                                    val (msg, accent) = when (profileSyncStatus) {
+                                        is ProfileSyncStatus.Syncing -> "Sincronizando perfil con la nube…" to KoriPalette.BadgeAmber
+                                        is ProfileSyncStatus.Synced -> "Perfil sincronizado en la nube" to KoriPalette.BadgeEmerald
+                                        is ProfileSyncStatus.Error -> "Sin guardar en la nube: ${(profileSyncStatus as ProfileSyncStatus.Error).message}" to KoriPalette.ErrorRed
+                                        ProfileSyncStatus.Idle -> "" to KoriPalette.TextMuted
+                                    }
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp)
+                                            .testTag("profile_sync_status_chip"),
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = accent.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = msg,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = accent,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (profileSyncStatus is ProfileSyncStatus.Error) {
+                                                Spacer(Modifier.width(8.dp))
+                                                Surface(
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .clickable { viewModel.retryPendingProfileSync() }
+                                                        .testTag("profile_sync_retry_btn"),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = KoriPalette.ErrorRed.copy(alpha = 0.2f),
+                                                    border = BorderStroke(1.dp, KoriPalette.ErrorRed.copy(alpha = 0.6f)),
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                                        Text("Reintentar", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = KoriPalette.ErrorRed)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             if (activeGlobalEvents.isNotEmpty()) {
@@ -582,6 +654,33 @@ fun ProfileHubScreen(
                             }
                         }
                     }
+                    if (storeBlocked) {
+                        item(key = "store_restricted_banner") {
+                            GlassCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("store_restricted_banner"),
+                                shape = RoundedCornerShape(18.dp),
+                                borderColor = KoriPalette.ErrorRed.copy(alpha = 0.55f),
+                                contentPadding = PaddingValues(12.dp),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        text = "Tienda y canjes restringidos (${activeBan?.effectiveSanctionLevel?.label ?: "Sanción"})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = KoriPalette.ErrorRed,
+                                    )
+                                    Text(
+                                        text = activeBan?.reason?.takeIf { it.isNotBlank() }
+                                            ?: "Tu cuenta tiene una restricción temporal para comprar o canjear artículos.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = KoriPalette.TextSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     storeCatalogHubItems(
                         ownProfile = ownProfile,
                         catalog = storeCatalog,
@@ -590,9 +689,10 @@ fun ProfileHubScreen(
                         selectedCategory = selectedStoreCategory,
                         onSelectCategory = { selectedStoreCategory = it },
                         isStoreBusy = isStoreBusy,
+                        storeBlocked = storeBlocked,
                         onPurchaseOrEquip = { item ->
                             val owned = viewModel.isItemOwned(item, walletState)
-                            val canAfford = economySummary.availablePoints >= item.pricePoints
+                            val canAfford = !storeBlocked && economySummary.availablePoints >= item.pricePoints
                             if (!owned && item.pricePoints > 0 && canAfford) {
                                 pendingPurchaseItem = item
                             } else {
@@ -921,6 +1021,7 @@ fun ProfileHubScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
+                        val isNegative = pointsValue < 0
                         Text(
                             text = "$pointsValue",
                             style = MaterialTheme.typography.labelLarge.copy(
@@ -928,7 +1029,7 @@ fun ProfileHubScreen(
                                 lineHeight = pointsFontSize,
                             ),
                             fontWeight = FontWeight.ExtraBold,
-                            color = KoriPalette.TextPrimary,
+                            color = if (isNegative) KoriPalette.ErrorRed else KoriPalette.TextPrimary,
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -939,7 +1040,7 @@ fun ProfileHubScreen(
                                 lineHeight = 9.sp,
                             ),
                             fontWeight = FontWeight.SemiBold,
-                            color = KoriPalette.BadgeAmber,
+                            color = if (isNegative) KoriPalette.ErrorRed else KoriPalette.BadgeAmber,
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -1217,8 +1318,10 @@ private fun CommunityUserCard(
                 bannerAlignY = placement.bannerAlignY,
                 bannerZoom = placement.bannerZoom,
                 drawBottomScrim = false,
-                animate = false,
-                playVideo = false,
+                animate = true,
+                playVideo = true,
+                videoMuted = true,
+                videoVolume = 0f,
                 modifier = Modifier.fillMaxSize(),
             )
             // Soft bottom scrim only for legibility of avatar, @handle, verified mark & tags
@@ -1236,12 +1339,31 @@ private fun CommunityUserCard(
                         ),
                     ),
             )
+            val communityAvatarSize = 54.dp
+            val communityIdentitySpacing = remember(
+                user.frameMediaType,
+                user.frameMediaValue,
+                placement.profileScale,
+                placement.profileOffsetX,
+            ) {
+                com.example.ui.components.framedAvatarEndSpacing(
+                    avatarSize = communityAvatarSize,
+                    frameScale = placement.profileScale,
+                    frameOffsetX = placement.profileOffsetX,
+                    frameMediaType = user.frameMediaType,
+                    frameMediaValue = user.frameMediaValue,
+                    baseGapNoFrame = 12.dp,
+                    baseGapPresetFrame = 14.dp,
+                    baseGapCustomFrame = 16.dp,
+                    maxTotalGap = 32.dp,
+                )
+            }
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(communityIdentitySpacing),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ModularFramedAvatar(
@@ -1249,7 +1371,7 @@ private fun CommunityUserCard(
                     avatarValue = user.avatarValue,
                     username = user.username,
                     frameConfig = user.activeFrame,
-                    size = 54.dp,
+                    size = communityAvatarSize,
                     frameScale = placement.profileScale,
                     frameOffsetX = placement.profileOffsetX,
                     frameOffsetY = placement.profileOffsetY,

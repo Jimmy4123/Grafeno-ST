@@ -170,6 +170,7 @@ internal fun CategoryDistributionCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     val emptyRingColor = preset.glassBorder.copy(alpha = 0.42f)
+                    val resolvedCategoryColors = items.map { categoryColor(it.category) }
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val strokePx = 17.dp.toPx()
                         val diameter = size.minDimension - strokePx - 6.dp.toPx()
@@ -193,7 +194,7 @@ internal fun CategoryDistributionCard(
                                 if (sweep > 0.3f) {
                                     val isFocused = inspectedCategory == null || inspectedCategory == item.category
                                     val isExact = inspectedCategory == item.category
-                                    val baseColor = categoryColor(item.category)
+                                    val baseColor = resolvedCategoryColors[idx]
                                     val color = baseColor.copy(alpha = if (isFocused) 1f else 0.25f)
                                     val width = if (isExact) strokePx + 3.5.dp.toPx() else strokePx
                                     drawArc(
@@ -799,6 +800,7 @@ internal fun PaceAndTimeOfDayCard(
     }
 }
 
+@Composable
 internal fun categoryColor(category: TelemetryCategory): Color = when (category) {
     TelemetryCategory.MOVIES -> KoriPalette.BadgeCyan
     TelemetryCategory.SERIES -> KoriPalette.BadgeAmber

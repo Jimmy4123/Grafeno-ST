@@ -45,4 +45,9 @@
     <string name="store_tab_inventory">Mi Inventario</string>
     <string name="admin_store_title">Panel de Administración</string>
     <string name="admin_console_title">Consola de Administración</string>
+    <string name="appearance_studio_title">Apariencia y estilos</string>
+    <string name="appearance_preview_badge">Vista previa interactiva</string>
+    <string name="appearance_mode_section_title">Modo de luminancia</string>
+    <string name="appearance_style_section_title">Estilo visual global</string>
+    <string name="appearance_style_section_subtitle">Cambia superficies, bordes, sombras, píldoras, tipografía y animaciones en toda la app.</string>
 </resources>

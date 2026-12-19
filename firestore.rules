@@ -51,14 +51,74 @@ service cloud.firestore {
              (banData.get('expiresAtMs', 0) == 0 || request.time.toMillis() < banData.get('expiresAtMs', 0));
     }
 
-    function isBanned(uid) {
+    function isLegacyFullBan(banData) {
+      return banData.banned == true &&
+             banData.get('sanctionLevel', 'NONE') == 'NONE' &&
+             banData.get('blockAppAccess', false) == false &&
+             banData.get('blockComments', false) == false &&
+             banData.get('hidePublicProfile', false) == false &&
+             banData.get('blockPointEarning', false) == false &&
+             banData.get('blockStoreAccess', false) == false;
+    }
+
+    function isBanFlagActive(uid, flag) {
       return exists(/databases/$(database)/documents/user_bans/$(uid)) &&
-             isBanDocActive(get(/databases/$(database)/documents/user_bans/$(uid)).data);
+             isBanDocActive(get(/databases/$(database)/documents/user_bans/$(uid)).data) &&
+             (
+               get(/databases/$(database)/documents/user_bans/$(uid)).data.get(flag, false) == true ||
+               isLegacyFullBan(get(/databases/$(database)/documents/user_bans/$(uid)).data)
+             );
+    }
+
+    function isAppBlocked(uid) {
+      return isBanFlagActive(uid, 'blockAppAccess');
+    }
+
+    function isCommentBlocked(uid) {
+      return isBanFlagActive(uid, 'blockComments');
+    }
+
+    function isPublicProfileHidden(uid) {
+      return isBanFlagActive(uid, 'hidePublicProfile');
+    }
+
+    function isPointEarningBlocked(uid) {
+      return isBanFlagActive(uid, 'blockPointEarning');
+    }
+
+    function isStoreBlocked(uid) {
+      return isBanFlagActive(uid, 'blockStoreAccess');
+    }
+
+    function isBanned(uid) {
+      return isAppBlocked(uid);
     }
 
     function hasDelegatedRole(uid) {
       return exists(/databases/$(database)/documents/admin_roles/$(uid)) &&
              get(/databases/$(database)/documents/admin_roles/$(uid)).data.active == true;
+    }
+
+    function staffRoleLevel(uid) {
+      return (exists(/databases/$(database)/documents/admin_roles/$(uid)) &&
+              get(/databases/$(database)/documents/admin_roles/$(uid)).data.active == true)
+        ? get(/databases/$(database)/documents/admin_roles/$(uid)).data.get('roleLevel', 50)
+        : (exists(/databases/$(database)/documents/public_profiles/$(uid)) &&
+           isProtectedStaffProfile(get(/databases/$(database)/documents/public_profiles/$(uid)).data)
+            ? 100
+            : 0);
+    }
+
+    function actorRoleLevel() {
+      return isSuperAdmin() ? 100 : (isSignedIn() ? staffRoleLevel(request.auth.uid) : 0);
+    }
+
+    function canModerateTarget(targetUid) {
+      return isSuperAdmin() || (
+        isSignedIn() &&
+        targetUid != request.auth.uid &&
+        actorRoleLevel() > staffRoleLevel(targetUid)
+      );
     }
 
     function isRoleWithCap(roleData, cap) {
@@ -167,16 +227,26 @@ service cloud.firestore {
 
     function isValidBannerGradient(grad) {
       return grad is map &&
-             grad.size() == 9 &&
-             grad.style in ['SOFT_FADE', 'BLOOD_DRIPS', 'CYBERPUNK_GRID', 'AURORA_WAVE', 'INK_SPLASH', 'RADIAL_HALO'] &&
+             grad.keys().hasOnly([
+               'enabled', 'style', 'topColorHex', 'midColorHex', 'bottomColorHex',
+               'accentColorHex', 'coverage', 'intensity', 'patternScale',
+               'animated', 'foregroundOverlay'
+             ]) &&
+             grad.get('enabled', false) is bool &&
+             grad.style in [
+               'SOFT_FADE', 'BLOOD_DRIPS', 'INK_SPLASH', 'MOLTEN_MAGMA',
+               'FROST_SHARDS', 'GOLDEN_ICHOR', 'ACID_SLIME', 'SHADOW_SMOKE',
+               'CYBERPUNK_GRID', 'AURORA_WAVE', 'RADIAL_HALO'
+             ] &&
              grad.topColorHex.matches('^#[0-9a-fA-F]{6,8}$') &&
              grad.midColorHex.matches('^#[0-9a-fA-F]{6,8}$') &&
              grad.bottomColorHex.matches('^#[0-9a-fA-F]{6,8}$') &&
              grad.accentColorHex.matches('^#[0-9a-fA-F]{6,8}$') &&
-             grad.coverage >= 0.25 && grad.coverage <= 1.0 &&
-             grad.intensity >= 0.15 && grad.intensity <= 1.0 &&
+             grad.coverage >= 0.20 && grad.coverage <= 1.0 &&
+             grad.intensity >= 0.10 && grad.intensity <= 1.0 &&
              grad.patternScale >= 0.5 && grad.patternScale <= 2.0 &&
-             grad.animated is bool;
+             grad.animated is bool &&
+             grad.get('foregroundOverlay', false) is bool;
     }
 
     function isValidCosmeticPlacement(cfg) {
@@ -383,7 +453,7 @@ service cloud.firestore {
                      )
                    : (
                        hasAdminCap('canModerateUsers') &&
-                       (isSuperAdmin() || (!hasDelegatedRole(userId) && userId != request.auth.uid && !isProtectedStaffProfile(prev))) &&
+                       (isSuperAdmin() || (canModerateTarget(userId) && !isProtectedStaffProfile(prev))) &&
                        changed.hasOnly(['handle', 'handleLower', 'updatedAtMs', 'updatedAt']) &&
                        isValidHandleFormat(d.get('handle', '')) &&
                        d.get('handleLower', '') == d.get('handle', '') &&
@@ -558,6 +628,7 @@ service cloud.firestore {
     function isValidAdminGrant(data, userId) {
       return data.userId is string && data.userId == userId &&
              data.bonusPoints is int && data.bonusPoints >= 0 && data.bonusPoints <= 10000000 &&
+             (!('penaltyPoints' in data) || (data.penaltyPoints is int && data.penaltyPoints >= 0 && data.penaltyPoints <= 10000000)) &&
              data.giftedItemIds is list && data.giftedItemIds.size() <= 300 &&
              (data.giftedItemIds.size() == 0 || data.giftedItemIds[0] is string) &&
              data.lastGiftNote is string && data.lastGiftNote.size() <= 160 &&
@@ -572,6 +643,13 @@ service cloud.firestore {
       return data.userId is string && data.userId == userId &&
              data.username is string && data.username.size() <= 40 &&
              data.banned is bool &&
+             (!('sanctionLevel' in data) || data.sanctionLevel in ['NONE', 'LOW', 'MEDIUM', 'HIGH']) &&
+             (!('blockAppAccess' in data) || data.blockAppAccess is bool) &&
+             (!('blockComments' in data) || data.blockComments is bool) &&
+             (!('hidePublicProfile' in data) || data.hidePublicProfile is bool) &&
+             (!('blockPointEarning' in data) || data.blockPointEarning is bool) &&
+             (!('blockStoreAccess' in data) || data.blockStoreAccess is bool) &&
+             (!('penaltyPoints' in data) || (data.penaltyPoints is int && data.penaltyPoints >= 0 && data.penaltyPoints <= 10000000)) &&
              data.reason is string && data.reason.size() <= 240 &&
              isValidActorField(data.bannedBy) &&
              (!('expiresAtMs' in data) || (data.expiresAtMs is int && data.expiresAtMs >= 0)) &&
@@ -585,6 +663,7 @@ service cloud.firestore {
       return data.userId is string && data.userId == userId &&
              data.email is string && data.email.size() <= 128 &&
              data.displayLabel is string && data.displayLabel.size() >= 1 && data.displayLabel.size() <= 40 &&
+             (!('roleLevel' in data) || (data.roleLevel is int && data.roleLevel >= 20 && data.roleLevel <= 80)) &&
              data.canManageCatalog is bool &&
              data.canManageEvents is bool &&
              data.canManageEconomy is bool &&
@@ -644,6 +723,7 @@ service cloud.firestore {
              data.name is string && data.name.size() >= 2 && data.name.size() <= 40 &&
              data.description is string && data.description.size() <= 160 &&
              isValidHexColor(data.accentColorHex) &&
+             (!('roleLevel' in data) || (data.roleLevel is int && data.roleLevel >= 20 && data.roleLevel <= 80)) &&
              data.canManageCatalog is bool &&
              data.canManageEvents is bool &&
              data.canManageEconomy is bool &&
@@ -765,17 +845,17 @@ service cloud.firestore {
                  prev.authorId == uid &&
                  prev.deleted == false &&
                  d.edited == true &&
-                 !isBanned(uid)
+                 !isAppBlocked(uid) && !isCommentBlocked(uid)
                ) || (
                  changed.hasOnly(['body', 'spoiler', 'deleted', 'updatedAt']) &&
                  prev.deleted == false &&
                  d.deleted == true &&
                  d.spoiler == false &&
                  d.body == '' &&
-                 ((prev.authorId == uid && !isBanned(uid)) || hasAdminCap('canModerateUsers') || hasAdminCap('canManageReports'))
+                 ((prev.authorId == uid && !isAppBlocked(uid) && !isCommentBlocked(uid)) || hasAdminCap('canModerateUsers') || hasAdminCap('canManageReports'))
                ) || (
                  changed.hasOnly(['likesCount', 'updatedAt']) &&
-                 !isBanned(uid) &&
+                 !isAppBlocked(uid) && !isCommentBlocked(uid) &&
                  (
                    (
                      d.likesCount == prev.likesCount + 1 &&
@@ -795,7 +875,7 @@ service cloud.firestore {
                    d.repliesCount == prev.repliesCount + 1 ||
                    (prev.repliesCount > 0 && d.repliesCount == prev.repliesCount - 1)
                  ) &&
-                 (!isBanned(uid) || hasAdminCap('canModerateUsers'))
+                 ((!isAppBlocked(uid) && !isCommentBlocked(uid)) || hasAdminCap('canModerateUsers'))
                )
              ) &&
              isValidEpisodeComment(d, commentId);
@@ -975,7 +1055,7 @@ service cloud.firestore {
         allow create: if isValidId(userId) &&
                          isValidId(docId) &&
                          isOwner(userId) &&
-                         !isBanned(request.auth.uid) &&
+                         !isAppBlocked(request.auth.uid) && !isStoreBlocked(request.auth.uid) &&
                          incoming().keys().hasAll([
                            'userId', 'ownedItemIds', 'spentPoints', 'updatedAtMs', 'createdAt', 'updatedAt'
                          ]) &&
@@ -987,7 +1067,7 @@ service cloud.firestore {
         allow update: if isValidId(userId) &&
                          isValidId(docId) &&
                          isOwner(userId) &&
-                         !isBanned(request.auth.uid) &&
+                         !isAppBlocked(request.auth.uid) && !isStoreBlocked(request.auth.uid) &&
                          isValidStoreWallet(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
@@ -1011,7 +1091,7 @@ service cloud.firestore {
         allow create: if isValidId(userId) &&
                          docId == 'state' &&
                          isOwner(userId) &&
-                         !isBanned(request.auth.uid) &&
+                         !isAppBlocked(request.auth.uid) && !isPointEarningBlocked(request.auth.uid) &&
                          incoming().keys().hasAll([
                            'userId', 'claimedEpisodeKeys', 'claimedCompletedSlugs',
                            'claimedSavedSlugs', 'dailyDateKey', 'dailyEarnedPoints',
@@ -1027,7 +1107,7 @@ service cloud.firestore {
         allow update: if isValidId(userId) &&
                          docId == 'state' &&
                          isOwner(userId) &&
-                         !isBanned(request.auth.uid) &&
+                         !isAppBlocked(request.auth.uid) && !isPointEarningBlocked(request.auth.uid) &&
                          isValidPointClaims(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
@@ -1056,7 +1136,7 @@ service cloud.firestore {
         allow create: if isValidId(userId) &&
                          isValidId(receiptId) &&
                          isOwner(userId) &&
-                         !isBanned(request.auth.uid) &&
+                         !isAppBlocked(request.auth.uid) && !isStoreBlocked(request.auth.uid) &&
                          incoming().keys().hasAll([
                            'receiptId', 'userId', 'itemId', 'itemTitle',
                            'pricePoints', 'createdAtMs', 'createdAt', 'updatedAt'
@@ -1078,7 +1158,7 @@ service cloud.firestore {
 
       allow create: if isValidHandleFormat(handleLower) &&
                        isSignedIn() &&
-                       !isBanned(request.auth.uid) &&
+                       !isAppBlocked(request.auth.uid) && !isPublicProfileHidden(request.auth.uid) &&
                        incoming().keys().hasAll([
                          'handle', 'handleLower', 'userId', 'updatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
@@ -1090,12 +1170,12 @@ service cloud.firestore {
 
       allow update: if isValidHandleFormat(handleLower) &&
                        isSignedIn() &&
-                       !isBanned(request.auth.uid) &&
+                       !isAppBlocked(request.auth.uid) && !isPublicProfileHidden(request.auth.uid) &&
                        isValidUsernameReservation(incoming(), handleLower) &&
                        incoming().createdAt == existing().createdAt &&
                        (
                          (existing().userId == request.auth.uid && incoming().userId == request.auth.uid) ||
-                         hasAdminCap('canModerateUsers')
+                         (hasAdminCap('canModerateUsers') && canModerateTarget(existing().userId))
                        ) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'handle', 'handleLower', 'userId', 'updatedAtMs', 'updatedAt'
@@ -1104,8 +1184,8 @@ service cloud.firestore {
       allow delete: if isValidId(handleLower) &&
                        isSignedIn() &&
                        (
-                         (existing().userId == request.auth.uid && !isBanned(request.auth.uid)) ||
-                         hasAdminCap('canModerateUsers')
+                         (existing().userId == request.auth.uid && !isAppBlocked(request.auth.uid)) ||
+                         (hasAdminCap('canModerateUsers') && canModerateTarget(existing().userId))
                        );
     }
 
@@ -1116,14 +1196,14 @@ service cloud.firestore {
 
       allow create: if isValidId(userId) &&
                        isOwner(userId) &&
-                       !isBanned(request.auth.uid) &&
+                       !isAppBlocked(request.auth.uid) &&
                        isValidPublicProfile(request.resource.data, userId);
 
       allow update: if isValidId(userId) &&
                        isSignedIn() &&
                        isValidPublicProfileUpdate(request.resource.data, resource.data, userId);
 
-      allow delete: if isValidId(userId) && (isOwner(userId) || hasAdminCap('canModerateUsers'));
+      allow delete: if isValidId(userId) && (isOwner(userId) || (hasAdminCap('canModerateUsers') && canModerateTarget(userId)));
 
       // Subcollection: /public_profiles/{userId}/public_library/{docId}
       match /public_library/{docId} {
@@ -1133,7 +1213,7 @@ service cloud.firestore {
         allow create: if isValidId(userId) &&
                          isValidId(docId) &&
                          isOwner(userId) &&
-                         !isBanned(request.auth.uid) &&
+                         !isAppBlocked(request.auth.uid) &&
                          incoming().keys().hasAll([
                            'userId', 'slug', 'title', 'categoryId', 'categoryName',
                            'posterUrl', 'episodesCount', 'watchStatus', 'lastWatchedEpisode',
@@ -1149,7 +1229,7 @@ service cloud.firestore {
         allow update: if isValidId(userId) &&
                          isValidId(docId) &&
                          isOwner(userId) &&
-                         !isBanned(request.auth.uid) &&
+                         !isAppBlocked(request.auth.uid) &&
                          isValidPublicLibraryItem(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().slug == existing().slug &&
@@ -1160,7 +1240,7 @@ service cloud.firestore {
                            'lastWatchedEpisode', 'updatedAtMs', 'updatedAt'
                          ]);
 
-        allow delete: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || hasAdminCap('canModerateUsers'));
+        allow delete: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || (hasAdminCap('canModerateUsers') && canModerateTarget(userId)));
       }
     }
 
@@ -1171,7 +1251,7 @@ service cloud.firestore {
 
       allow create: if isValidId(cosmeticId) &&
                        isSignedIn() &&
-                       !isBanned(request.auth.uid) &&
+                       !isAppBlocked(request.auth.uid) && !isPublicProfileHidden(request.auth.uid) &&
                        incoming().authorId == request.auth.uid &&
                        incoming().usageCount == 0 &&
                        incoming().keys().hasAll([
@@ -1188,7 +1268,7 @@ service cloud.firestore {
 
       allow update: if isValidId(cosmeticId) &&
                        isSignedIn() &&
-                       !isBanned(request.auth.uid) &&
+                       !isAppBlocked(request.auth.uid) && !isPublicProfileHidden(request.auth.uid) &&
                        isValidCommunityCosmetic(incoming(), cosmeticId) &&
                        incoming().cosmeticId == existing().cosmeticId &&
                        incoming().authorId == existing().authorId &&
@@ -1207,7 +1287,7 @@ service cloud.firestore {
 
       allow delete: if isValidId(cosmeticId) &&
                        isSignedIn() &&
-                       !isBanned(request.auth.uid) &&
+                       !isAppBlocked(request.auth.uid) &&
                        existing().authorId == request.auth.uid;
     }
 
@@ -1359,28 +1439,57 @@ service cloud.firestore {
       allow list: if hasAdminCap('canGrantRewards') || hasAdminCap('canModerateUsers');
 
       allow create: if isValidId(userId) &&
-                       hasAdminCap('canGrantRewards') &&
-                       (isSuperAdmin() || (userId != request.auth.uid && incoming().bonusPoints <= delegatedGiftCap())) &&
+                       isValidAdminGrant(incoming(), userId) &&
                        incoming().keys().hasAll([
                          'userId', 'bonusPoints', 'giftedItemIds', 'lastGiftNote',
                          'updatedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'userId', 'bonusPoints', 'giftedItemIds', 'lastGiftNote',
+                         'userId', 'bonusPoints', 'penaltyPoints', 'giftedItemIds', 'lastGiftNote',
                          'updatedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
-                       isValidAdminGrant(incoming(), userId);
+                       (
+                         isSuperAdmin() ||
+                         (
+                           hasAdminCap('canGrantRewards') &&
+                           canModerateTarget(userId) &&
+                           incoming().bonusPoints <= delegatedGiftCap()
+                         ) ||
+                         (
+                           hasAdminCap('canModerateUsers') &&
+                           canModerateTarget(userId) &&
+                           incoming().bonusPoints == 0 &&
+                           incoming().giftedItemIds.size() == 0
+                         )
+                       );
 
       allow update: if isValidId(userId) &&
-                       hasAdminCap('canGrantRewards') &&
-                       (isSuperAdmin() || (userId != request.auth.uid && (incoming().bonusPoints - existing().bonusPoints) <= delegatedGiftCap())) &&
                        isValidAdminGrant(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'bonusPoints', 'giftedItemIds', 'lastGiftNote',
-                         'updatedBy', 'updatedAtMs', 'updatedAt'
-                       ]);
+                       (
+                         (
+                           isSuperAdmin() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'bonusPoints', 'penaltyPoints', 'giftedItemIds', 'lastGiftNote',
+                             'updatedBy', 'updatedAtMs', 'updatedAt'
+                           ])
+                         ) || (
+                           hasAdminCap('canGrantRewards') &&
+                           canModerateTarget(userId) &&
+                           (incoming().bonusPoints - existing().bonusPoints) <= delegatedGiftCap() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'bonusPoints', 'penaltyPoints', 'giftedItemIds', 'lastGiftNote',
+                             'updatedBy', 'updatedAtMs', 'updatedAt'
+                           ])
+                         ) || (
+                           hasAdminCap('canModerateUsers') &&
+                           canModerateTarget(userId) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'penaltyPoints', 'lastGiftNote', 'updatedBy', 'updatedAtMs', 'updatedAt'
+                           ])
+                         )
+                       );
 
       allow delete: if isValidId(userId) && isSuperAdmin();
     }
@@ -1392,26 +1501,31 @@ service cloud.firestore {
 
       allow create: if isValidId(userId) &&
                        hasAdminCap('canModerateUsers') &&
-                       (isSuperAdmin() || (!hasDelegatedRole(userId) && userId != request.auth.uid)) &&
+                       canModerateTarget(userId) &&
                        incoming().keys().hasAll([
                          'userId', 'username', 'banned', 'reason',
                          'bannedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'userId', 'username', 'banned', 'reason',
-                         'bannedBy', 'expiresAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+                         'userId', 'username', 'banned', 'sanctionLevel',
+                         'blockAppAccess', 'blockComments', 'hidePublicProfile',
+                         'blockPointEarning', 'blockStoreAccess', 'penaltyPoints',
+                         'reason', 'bannedBy', 'expiresAtMs', 'updatedAtMs',
+                         'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserBan(incoming(), userId);
 
       allow update: if isValidId(userId) &&
                        hasAdminCap('canModerateUsers') &&
-                       (isSuperAdmin() || (!hasDelegatedRole(userId) && userId != request.auth.uid)) &&
+                       canModerateTarget(userId) &&
                        isValidUserBan(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'username', 'banned', 'reason',
-                         'bannedBy', 'expiresAtMs', 'updatedAtMs', 'updatedAt'
+                         'username', 'banned', 'sanctionLevel',
+                         'blockAppAccess', 'blockComments', 'hidePublicProfile',
+                         'blockPointEarning', 'blockStoreAccess', 'penaltyPoints',
+                         'reason', 'bannedBy', 'expiresAtMs', 'updatedAtMs', 'updatedAt'
                        ]);
 
       allow delete: if isValidId(userId) && isSuperAdmin();
@@ -1430,7 +1544,7 @@ service cloud.firestore {
                          'grantedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'userId', 'email', 'displayLabel', 'canManageCatalog', 'canManageEvents',
+                         'userId', 'email', 'displayLabel', 'roleLevel', 'canManageCatalog', 'canManageEvents',
                          'canManageEconomy', 'canGrantRewards', 'canModerateUsers', 'canManageReports',
                          'canCustomizeIdentity', 'canViewAuditLogs', 'templateId', 'templateName',
                          'active', 'grantedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
@@ -1443,7 +1557,7 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'email', 'displayLabel', 'canManageCatalog', 'canManageEvents',
+                         'email', 'displayLabel', 'roleLevel', 'canManageCatalog', 'canManageEvents',
                          'canManageEconomy', 'canGrantRewards', 'canModerateUsers', 'canManageReports',
                          'canCustomizeIdentity', 'canViewAuditLogs', 'templateId', 'templateName',
                          'active', 'grantedBy', 'updatedAtMs', 'updatedAt'
@@ -1480,7 +1594,7 @@ service cloud.firestore {
 
       allow create: if isValidId(commentId) &&
                        isSignedIn() &&
-                       !isBanned(request.auth.uid) &&
+                       !isAppBlocked(request.auth.uid) && !isCommentBlocked(request.auth.uid) &&
                        incoming().keys().hasAll([
                          'commentId', 'episodeKey', 'slug', 'episodeNumber', 'parentCommentId',
                          'authorId', 'authorNameSnapshot', 'authorHandleSnapshot', 'body',
@@ -1517,7 +1631,7 @@ service cloud.firestore {
       allow delete: if isValidId(commentId) &&
                        isSignedIn() &&
                        (
-                         (existing().authorId == request.auth.uid && !isBanned(request.auth.uid)) ||
+                         (existing().authorId == request.auth.uid && !isAppBlocked(request.auth.uid) && !isCommentBlocked(request.auth.uid)) ||
                          hasAdminCap('canModerateUsers') || hasAdminCap('canManageReports')
                        );
 
@@ -1529,7 +1643,7 @@ service cloud.firestore {
         allow create: if isValidId(commentId) &&
                          isValidId(uid) &&
                          isOwner(uid) &&
-                         !isBanned(request.auth.uid) &&
+                         !isAppBlocked(request.auth.uid) && !isCommentBlocked(request.auth.uid) &&
                          incoming().keys().hasAll(['userId', 'createdAt']) &&
                          incoming().keys().hasOnly(['userId', 'createdAt']) &&
                          incoming().userId == uid &&
@@ -1540,7 +1654,7 @@ service cloud.firestore {
         allow delete: if isValidId(commentId) &&
                          isValidId(uid) &&
                          isOwner(uid) &&
-                         !isBanned(request.auth.uid);
+                         !isAppBlocked(request.auth.uid) && !isCommentBlocked(request.auth.uid);
       }
     }
 
@@ -1551,7 +1665,7 @@ service cloud.firestore {
 
       allow create: if isValidId(userId) &&
                        isOwner(userId) &&
-                       !isBanned(request.auth.uid) &&
+                       !isAppBlocked(request.auth.uid) && !isCommentBlocked(request.auth.uid) &&
                        incoming().keys().hasAll(['userId', 'lastPostedAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['userId', 'lastPostedAt', 'updatedAt']) &&
                        incoming().userId == userId &&
@@ -1561,7 +1675,7 @@ service cloud.firestore {
 
       allow update: if isValidId(userId) &&
                        isOwner(userId) &&
-                       !isBanned(request.auth.uid) &&
+                       !isAppBlocked(request.auth.uid) && !isCommentBlocked(request.auth.uid) &&
                        incoming().keys().hasAll(['userId', 'lastPostedAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['userId', 'lastPostedAt', 'updatedAt']) &&
                        incoming().userId == existing().userId &&
@@ -1663,7 +1777,7 @@ service cloud.firestore {
                          'updatedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'templateId', 'name', 'description', 'accentColorHex',
+                         'templateId', 'name', 'description', 'accentColorHex', 'roleLevel',
                          'canManageCatalog', 'canManageEvents', 'canManageEconomy',
                          'canGrantRewards', 'canModerateUsers', 'canManageReports',
                          'canCustomizeIdentity', 'canViewAuditLogs',
@@ -1691,7 +1805,7 @@ service cloud.firestore {
 
       allow create: if isValidId(warningId) &&
                        hasAdminCap('canModerateUsers') &&
-                       (isSuperAdmin() || (!hasDelegatedRole(incoming().targetUserId) && incoming().targetUserId != request.auth.uid)) &&
+                       canModerateTarget(incoming().targetUserId) &&
                        incoming().keys().hasAll([
                          'warningId', 'targetUserId', 'kind', 'severity', 'message',
                          'createdBy', 'active', 'createdAtMs', 'createdAt', 'updatedAt'
@@ -1704,7 +1818,7 @@ service cloud.firestore {
 
       allow update: if isValidId(warningId) &&
                        hasAdminCap('canModerateUsers') &&
-                       (isSuperAdmin() || (!hasDelegatedRole(existing().targetUserId) && existing().targetUserId != request.auth.uid)) &&
+                       canModerateTarget(existing().targetUserId) &&
                        incoming().warningId == existing().warningId &&
                        incoming().targetUserId == existing().targetUserId &&
                        incoming().createdAt == existing().createdAt &&
@@ -1748,7 +1862,7 @@ service cloud.firestore {
           ])
         ) || (
           isSignedIn() &&
-          !isBanned(request.auth.uid) &&
+          !isAppBlocked(request.auth.uid) && !isStoreBlocked(request.auth.uid) &&
           existing().active == true &&
           (existing().maxUses == 0 || existing().usedCount < existing().maxUses) &&
           (existing().expiresAtMs == 0 || request.time.toMillis() < existing().expiresAtMs) &&
@@ -1774,7 +1888,7 @@ service cloud.firestore {
 
       allow create: if isValidId(redemptionId) &&
                        isSignedIn() &&
-                       !isBanned(request.auth.uid) &&
+                       !isAppBlocked(request.auth.uid) && !isStoreBlocked(request.auth.uid) &&
                        incoming().keys().hasAll([
                          'redemptionId', 'code', 'userId', 'bonusPoints', 'itemIds',
                          'redeemedAtMs', 'createdAt', 'updatedAt'

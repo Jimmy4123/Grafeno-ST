@@ -92,6 +92,7 @@ fun LazyListScope.adminCustomizationTabItems(
     users: List<PublicUserProfile>,
     isSuperAdmin: Boolean,
     busy: Boolean,
+    identitySyncStatus: AdminIdentitySyncStatus = AdminIdentitySyncStatus.Idle,
     onSaveIdentity: (
         targetUserId: String,
         style: AdminIdentityStyle,
@@ -105,6 +106,7 @@ fun LazyListScope.adminCustomizationTabItems(
             users = users,
             isSuperAdmin = isSuperAdmin,
             busy = busy,
+            identitySyncStatus = identitySyncStatus,
             onSaveIdentity = onSaveIdentity,
         )
     }
@@ -116,6 +118,7 @@ private fun AdminCustomizationHubContent(
     users: List<PublicUserProfile>,
     isSuperAdmin: Boolean,
     busy: Boolean,
+    identitySyncStatus: AdminIdentitySyncStatus,
     onSaveIdentity: (String, AdminIdentityStyle, Boolean, (AdminIdentityStyle) -> Unit) -> Unit,
 ) {
     val presetTheme = LocalArcticTheme.current
@@ -578,7 +581,60 @@ private fun AdminCustomizationHubContent(
             }
         }
 
-        // 6. Save / Restore Gold Default Row
+        // 6. Cloud sync status chip
+        if (identitySyncStatus !is AdminIdentitySyncStatus.Idle) {
+            val (statusText, statusColor) = when (identitySyncStatus) {
+                is AdminIdentitySyncStatus.Saving -> "Guardando en la nube…" to KoriPalette.BadgeAmber
+                is AdminIdentitySyncStatus.Saved -> "Sincronizado en la nube" to KoriPalette.BadgeEmerald
+                is AdminIdentitySyncStatus.Error -> "Error al guardar: ${identitySyncStatus.message}" to KoriPalette.ErrorRed
+                AdminIdentitySyncStatus.Idle -> "" to KoriPalette.TextMuted
+            }
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_customize_sync_status"),
+                shape = RoundedCornerShape(12.dp),
+                color = statusColor.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = statusColor,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (identitySyncStatus is AdminIdentitySyncStatus.Error) {
+                        TextButtonLikeChip(
+                            label = "Reintentar",
+                            accent = KoriPalette.ErrorRed,
+                            enabled = !busy,
+                            onClick = {
+                                onSaveIdentity(
+                                    targetProfile.userId,
+                                    draft.sanitized(forceAdminFlag = true).copy(enabled = true),
+                                    false,
+                                ) { saved ->
+                                    hasLocalEdits = false
+                                    draft = saved
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 7. Save / Restore Gold Default Row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -638,5 +694,31 @@ private fun AdminCustomizationHubContent(
                 Text("Guardar estilo", fontWeight = FontWeight.Bold, maxLines = 1)
             }
         }
+    }
+}
+
+@Composable
+private fun TextButtonLikeChip(
+    label: String,
+    accent: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = accent.copy(alpha = 0.18f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = accent,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        )
     }
 }

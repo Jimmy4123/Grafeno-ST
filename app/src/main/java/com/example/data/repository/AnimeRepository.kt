@@ -65,6 +65,9 @@ class AnimeRepository(
     @Volatile
     var activeEconomyConfig: EconomyConfig = EconomyConfig()
 
+    @Volatile
+    var activePointEarningBlocked: Boolean = false
+
     val cloudSyncState: StateFlow<CloudSyncState>? get() = cloudSync?.syncState
 
     val settingsFlow: Flow<AppSettings> = preferences.settingsFlow
@@ -653,6 +656,7 @@ class AnimeRepository(
         completedSlug: String? = null,
         savedSlug: String? = null,
     ) {
+        if (activePointEarningBlocked) return
         val scope = preferences.scopeKeyFor(activeScopeProvider())
         val eco = activeEconomyConfig
         val today = todayDateKey()

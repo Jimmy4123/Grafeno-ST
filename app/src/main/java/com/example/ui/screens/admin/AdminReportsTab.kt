@@ -682,6 +682,7 @@ internal fun BadgeTag(
     }
 }
 
+@androidx.compose.runtime.Composable
 private fun statusColor(status: ReportStatus) = when (status) {
     ReportStatus.OPEN -> KoriPalette.ErrorRed
     ReportStatus.IN_REVIEW -> KoriPalette.BadgeAmber
@@ -689,6 +690,7 @@ private fun statusColor(status: ReportStatus) = when (status) {
     ReportStatus.DISMISSED -> KoriPalette.TextMuted
 }
 
+@androidx.compose.runtime.Composable
 private fun priorityColor(priority: ReportPriority) = when (priority) {
     ReportPriority.LOW -> KoriPalette.TextSecondary
     ReportPriority.NORMAL -> KoriPalette.BadgeCyan

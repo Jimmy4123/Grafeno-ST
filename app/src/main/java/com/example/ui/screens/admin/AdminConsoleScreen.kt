@@ -185,6 +185,7 @@ fun AdminConsoleScreen(
     val openReportsCount by viewModel.openReportsCount.collectAsStateWithLifecycle()
     val unackedAlertsCount by viewModel.unackedAlertsCount.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
+    val identitySyncStatus by viewModel.identitySyncStatus.collectAsStateWithLifecycle()
 
     var selectedTab by remember(availableTabs) {
         mutableStateOf(availableTabs.firstOrNull() ?: AdminConsoleTab.CATALOG)
@@ -386,6 +387,8 @@ fun AdminConsoleScreen(
                                     reports = moderationReports,
                                     warnings = userWarnings,
                                     breakdowns = breakdowns,
+                                    adminAccess = adminAccess,
+                                    currentUserId = ownProfile.userId,
                                     initialInspectUid = pendingInspectUid,
                                     busy = busy,
                                     onRequestBreakdown = viewModel::loadAccountPointsBreakdown,
@@ -398,7 +401,23 @@ fun AdminConsoleScreen(
                                             selectedTab = AdminConsoleTab.GIFTS
                                         }
                                     },
-                                    onSetBanStatus = viewModel::setUserBanStatus,
+                                    onSetBanStatus = { uid, username, banned, reason, duration, sanctionLevel, blockApp, blockComments, hidePublic, blockPoints, blockStore, penaltyDelta, purgeProfile ->
+                                        viewModel.setUserBanStatus(
+                                            targetUserId = uid,
+                                            username = username,
+                                            banned = banned,
+                                            reason = reason,
+                                            duration = duration,
+                                            sanctionLevel = sanctionLevel,
+                                            blockAppAccess = blockApp,
+                                            blockComments = blockComments,
+                                            hidePublicProfile = hidePublic,
+                                            blockPointEarning = blockPoints,
+                                            blockStoreAccess = blockStore,
+                                            penaltyPointsDelta = penaltyDelta,
+                                            purgePublicProfile = purgeProfile,
+                                        )
+                                    },
                                     onForceRenameHandle = viewModel::forceRenameUserHandle,
                                 )
                             }
@@ -430,6 +449,7 @@ fun AdminConsoleScreen(
                                     users = communityUsers,
                                     isSuperAdmin = adminAccess.isSuperAdmin,
                                     busy = busy,
+                                    identitySyncStatus = identitySyncStatus,
                                     onSaveIdentity = viewModel::saveAdminIdentityStyle,
                                 )
                             }

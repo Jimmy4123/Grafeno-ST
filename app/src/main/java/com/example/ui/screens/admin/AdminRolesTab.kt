@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.model.AdminRoleRecord
 import com.example.domain.model.AdminRoleTemplate
 import com.example.domain.model.PublicUserProfile
+import com.example.domain.model.StaffRoleLevel
 import com.example.ui.components.ModularFramedAvatar
 import com.example.ui.components.VerifiedIdentityName
 import com.example.ui.components.parseHexColorOrFallback
@@ -169,6 +170,7 @@ private fun AdminRoleTemplatesSection(
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var accentHex by remember { mutableStateOf("#33C9FF") }
+    var roleLevel by remember { mutableStateOf(StaffRoleLevel.MODERATOR.level) }
     var canCatalog by remember { mutableStateOf(false) }
     var canEvents by remember { mutableStateOf(false) }
     var canEconomy by remember { mutableStateOf(false) }
@@ -179,6 +181,23 @@ private fun AdminRoleTemplatesSection(
     var canAudit by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<AdminRoleTemplate?>(null) }
+
+    fun resetTemplateForm() {
+        editingId = ""
+        name = ""
+        description = ""
+        accentHex = "#33C9FF"
+        roleLevel = StaffRoleLevel.MODERATOR.level
+        canCatalog = false
+        canEvents = false
+        canEconomy = false
+        canGifts = false
+        canModerate = true
+        canReports = true
+        canCustomize = false
+        canAudit = false
+        errorMsg = null
+    }
 
     pendingDelete?.let { tpl ->
         AlertDialog(
@@ -233,6 +252,12 @@ private fun AdminRoleTemplatesSection(
                 )
                 ColorSwatchPickerRow(label = "Color distintivo", selectedHex = accentHex, onSelectHex = { accentHex = it })
 
+                StaffRankLevelSelector(
+                    selectedLevel = roleLevel,
+                    onSelectLevel = { roleLevel = it.level },
+                    testTagPrefix = "admin_template_level",
+                )
+
                 CapabilityToggleList(
                     canCatalog = canCatalog, onCatalog = { canCatalog = it },
                     canEvents = canEvents, onEvents = { canEvents = it },
@@ -249,7 +274,7 @@ private fun AdminRoleTemplatesSection(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (editingId.isNotBlank()) {
                         TextButton(
-                            onClick = { editingId = ""; name = ""; description = "" },
+                            onClick = { resetTemplateForm() },
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text("Cancelar")
@@ -268,6 +293,7 @@ private fun AdminRoleTemplatesSection(
                                     name = name.trim(),
                                     description = description.trim(),
                                     accentColorHex = accentHex,
+                                    roleLevel = StaffRoleLevel.normalizeDelegated(roleLevel),
                                     canManageCatalog = canCatalog,
                                     canManageEvents = canEvents,
                                     canManageEconomy = canEconomy,
@@ -278,9 +304,7 @@ private fun AdminRoleTemplatesSection(
                                     canViewAuditLogs = canAudit,
                                 ),
                             ) {
-                                editingId = ""
-                                name = ""
-                                description = ""
+                                resetTemplateForm()
                             }
                         },
                         enabled = !busy,
@@ -317,8 +341,11 @@ private fun AdminRoleTemplatesSection(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(tpl.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = accent)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(tpl.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = accent)
+                                    BadgeTag("Nv. ${StaffRoleLevel.normalizeDelegated(tpl.roleLevel)}", accent)
+                                }
                                 if (tpl.description.isNotBlank()) {
                                     Text(tpl.description, style = MaterialTheme.typography.labelSmall, color = KoriPalette.TextSecondary)
                                 }
@@ -329,6 +356,7 @@ private fun AdminRoleTemplatesSection(
                                     name = tpl.name
                                     description = tpl.description
                                     accentHex = tpl.accentColorHex
+                                    roleLevel = StaffRoleLevel.normalizeDelegated(tpl.roleLevel)
                                     canCatalog = tpl.canManageCatalog
                                     canEvents = tpl.canManageEvents
                                     canEconomy = tpl.canManageEconomy
@@ -337,6 +365,7 @@ private fun AdminRoleTemplatesSection(
                                     canReports = tpl.canManageReports
                                     canCustomize = tpl.canCustomizeIdentity
                                     canAudit = tpl.canViewAuditLogs
+                                    errorMsg = null
                                 }) {
                                     Icon(Icons.Rounded.Edit, contentDescription = "Editar plantilla", tint = presetTheme.primaryAccent)
                                 }
@@ -376,7 +405,8 @@ private fun AdminRoleAssignmentsSection(
     var userSearch by remember { mutableStateOf("") }
     var targetUid by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
-    var displayLabel by remember { mutableStateOf("Moderador") }
+    var displayLabel by remember { mutableStateOf(StaffRoleLevel.SUPPORT.label) }
+    var roleLevel by remember { mutableStateOf(StaffRoleLevel.SUPPORT.level) }
     var templateId by remember { mutableStateOf("") }
     var templateName by remember { mutableStateOf("") }
     var active by remember { mutableStateOf(true) }
@@ -384,12 +414,54 @@ private fun AdminRoleAssignmentsSection(
     var canEvents by remember { mutableStateOf(false) }
     var canEconomy by remember { mutableStateOf(false) }
     var canGifts by remember { mutableStateOf(false) }
-    var canModerate by remember { mutableStateOf(true) }
-    var canReports by remember { mutableStateOf(true) }
+    var canModerate by remember { mutableStateOf(false) }
+    var canReports by remember { mutableStateOf(false) }
     var canCustomize by remember { mutableStateOf(false) }
     var canAudit by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
     var pendingRevokeRole by remember { mutableStateOf<AdminRoleRecord?>(null) }
+
+    fun resetRoleForm(keepUid: String = "") {
+        targetUid = keepUid
+        email = ""
+        displayLabel = StaffRoleLevel.SUPPORT.label
+        roleLevel = StaffRoleLevel.SUPPORT.level
+        templateId = ""
+        templateName = ""
+        active = true
+        canCatalog = false
+        canEvents = false
+        canEconomy = false
+        canGifts = false
+        canModerate = false
+        canReports = false
+        canCustomize = false
+        canAudit = false
+        formError = null
+    }
+
+    fun loadRoleFormFor(user: PublicUserProfile?, existing: AdminRoleRecord?) {
+        if (existing != null) {
+            targetUid = existing.userId
+            email = existing.email
+            displayLabel = existing.displayLabel
+            roleLevel = StaffRoleLevel.normalizeDelegated(existing.roleLevel)
+            templateId = existing.templateId
+            templateName = existing.templateName
+            active = existing.active
+            canCatalog = existing.canManageCatalog
+            canEvents = existing.canManageEvents
+            canEconomy = existing.canManageEconomy
+            canGifts = existing.canGrantRewards
+            canModerate = existing.canModerateUsers
+            canReports = existing.canManageReports
+            canCustomize = existing.canCustomizeIdentity
+            canAudit = existing.canViewAuditLogs
+            formError = null
+        } else {
+            resetRoleForm(keepUid = user?.userId.orEmpty())
+        }
+    }
 
     pendingRevokeRole?.let { target ->
         AlertDialog(
@@ -451,29 +523,16 @@ private fun AdminRoleAssignmentsSection(
                     ) {
                         filteredUsers.forEach { user ->
                             val selected = targetUid == user.userId
+                            val existingRole = roles.firstOrNull { it.userId == user.userId }
+                            val badgeLevel = existingRole?.takeIf { it.active }?.staffLevel
                             Surface(
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable {
-                                        targetUid = user.userId
-                                        val existing = roles.firstOrNull { it.userId == user.userId }
-                                        if (existing != null) {
-                                            email = existing.email
-                                            displayLabel = existing.displayLabel
-                                            templateId = existing.templateId
-                                            templateName = existing.templateName
-                                            active = existing.active
-                                            canCatalog = existing.canManageCatalog
-                                            canEvents = existing.canManageEvents
-                                            canEconomy = existing.canManageEconomy
-                                            canGifts = existing.canGrantRewards
-                                            canModerate = existing.canModerateUsers
-                                            canReports = existing.canManageReports
-                                            canCustomize = existing.canCustomizeIdentity
-                                            canAudit = existing.canViewAuditLogs
-                                        }
-                                    },
+                                        loadRoleFormFor(user = user, existing = existingRole)
+                                    }
+                                    .testTag("admin_role_pick_${user.userId}"),
                                 shape = RoundedCornerShape(14.dp),
                                 color = if (selected) presetTheme.activePillBg else presetTheme.glassSurfaceElevated,
                                 border = BorderStroke(1.dp, if (selected) presetTheme.primaryAccent else presetTheme.glassBorder),
@@ -494,6 +553,9 @@ private fun AdminRoleAssignmentsSection(
                                         defaultColor = if (selected) presetTheme.primaryAccent else KoriPalette.TextPrimary,
                                         badgeSize = 13.dp, animateBadge = false,
                                     )
+                                    if (badgeLevel != null && badgeLevel != StaffRoleLevel.USER) {
+                                        BadgeTag("Nv. ${badgeLevel.level}", staffLevelColor(badgeLevel))
+                                    }
                                 }
                             }
                         }
@@ -517,6 +579,7 @@ private fun AdminRoleAssignmentsSection(
                                         templateId = tpl.templateId
                                         templateName = tpl.name
                                         displayLabel = tpl.name
+                                        roleLevel = StaffRoleLevel.normalizeDelegated(tpl.roleLevel)
                                         canCatalog = tpl.canManageCatalog
                                         canEvents = tpl.canManageEvents
                                         canEconomy = tpl.canManageEconomy
@@ -531,7 +594,7 @@ private fun AdminRoleAssignmentsSection(
                                 border = BorderStroke(1.dp, if (selected) accent else presetTheme.glassBorder),
                             ) {
                                 Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
-                                    Text(tpl.name, style = MaterialTheme.typography.labelSmall, color = accent, fontWeight = FontWeight.Bold)
+                                    Text("${tpl.name} · Nv. ${StaffRoleLevel.normalizeDelegated(tpl.roleLevel)}", style = MaterialTheme.typography.labelSmall, color = accent, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -540,13 +603,42 @@ private fun AdminRoleAssignmentsSection(
 
                 OutlinedTextField(
                     value = targetUid,
-                    onValueChange = { targetUid = it },
+                    onValueChange = { typed ->
+                        val existing = roles.firstOrNull { it.userId == typed.trim() }
+                        if (existing != null) {
+                            loadRoleFormFor(user = users.firstOrNull { it.userId == typed.trim() }, existing = existing)
+                        } else if (typed.trim() != targetUid.trim()) {
+                            resetRoleForm(keepUid = typed)
+                        } else {
+                            targetUid = typed
+                        }
+                    },
                     label = { Text("UID de la cuenta") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("admin_role_uid_input"),
                     shape = RoundedCornerShape(14.dp),
                     colors = adminInputColors(),
                 )
+                val selectedUserHasRole = targetUid.trim().isNotEmpty() && roles.any { it.userId == targetUid.trim() }
+                if (targetUid.trim().isNotEmpty()) {
+                    Text(
+                        text = if (selectedUserHasRole) "Editando rol existente de ${targetUid.trim()}" else "Nuevo rol limpio para ${targetUid.trim()}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (selectedUserHasRole) KoriPalette.BadgeAmber else KoriPalette.BadgeEmerald,
+                    )
+                }
+
+                StaffRankLevelSelector(
+                    selectedLevel = roleLevel,
+                    onSelectLevel = { chosen ->
+                        roleLevel = chosen.level
+                        if (displayLabel.isBlank() || displayLabel in StaffRoleLevel.assignableLevels.map { it.label }) {
+                            displayLabel = chosen.label
+                        }
+                    },
+                    testTagPrefix = "admin_role_level",
+                )
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = displayLabel,
@@ -582,48 +674,57 @@ private fun AdminRoleAssignmentsSection(
 
                 formError?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = KoriPalette.ErrorRed) }
 
-                Button(
-                    onClick = {
-                        val cleanUid = targetUid.trim()
-                        if (cleanUid.isEmpty() || cleanUid == "guest") {
-                            formError = "Ingresa un UID de cuenta válido."
-                            return@Button
-                        }
-                        if (displayLabel.trim().isEmpty()) {
-                            formError = "Asigna una etiqueta al rol."
-                            return@Button
-                        }
-                        formError = null
-                        onUpsertRole(
-                            AdminRoleRecord(
-                                userId = cleanUid,
-                                email = email.trim(),
-                                displayLabel = displayLabel.trim(),
-                                canManageCatalog = canCatalog,
-                                canManageEvents = canEvents,
-                                canManageEconomy = canEconomy,
-                                canGrantRewards = canGifts,
-                                canModerateUsers = canModerate,
-                                canManageReports = canReports,
-                                canCustomizeIdentity = canCustomize,
-                                canViewAuditLogs = canAudit,
-                                templateId = templateId,
-                                templateName = templateName,
-                                active = active,
-                            ),
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (targetUid.isNotBlank()) {
+                        TextButton(
+                            onClick = { resetRoleForm() },
+                            enabled = !busy,
+                            modifier = Modifier.heightIn(min = 50.dp).testTag("admin_clear_role_form_button"),
                         ) {
-                            targetUid = ""
-                            email = ""
-                            templateId = ""
-                            templateName = ""
+                            Text("Limpiar")
                         }
-                    },
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("admin_save_role_button"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = presetTheme.primaryAccent, contentColor = presetTheme.onPrimaryAccent),
-                ) {
-                    Text("Guardar rol delegado", fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = {
+                            val cleanUid = targetUid.trim()
+                            if (cleanUid.isEmpty() || cleanUid == "guest") {
+                                formError = "Ingresa un UID de cuenta válido."
+                                return@Button
+                            }
+                            if (displayLabel.trim().isEmpty()) {
+                                formError = "Asigna una etiqueta al rol."
+                                return@Button
+                            }
+                            formError = null
+                            onUpsertRole(
+                                AdminRoleRecord(
+                                    userId = cleanUid,
+                                    email = email.trim(),
+                                    displayLabel = displayLabel.trim(),
+                                    roleLevel = StaffRoleLevel.normalizeDelegated(roleLevel),
+                                    canManageCatalog = canCatalog,
+                                    canManageEvents = canEvents,
+                                    canManageEconomy = canEconomy,
+                                    canGrantRewards = canGifts,
+                                    canModerateUsers = canModerate,
+                                    canManageReports = canReports,
+                                    canCustomizeIdentity = canCustomize,
+                                    canViewAuditLogs = canAudit,
+                                    templateId = templateId,
+                                    templateName = templateName,
+                                    active = active,
+                                ),
+                            ) {
+                                resetRoleForm()
+                            }
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f).heightIn(min = 50.dp).testTag("admin_save_role_button"),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = presetTheme.primaryAccent, contentColor = presetTheme.onPrimaryAccent),
+                    ) {
+                        Text("Guardar rol delegado", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -645,10 +746,10 @@ private fun AdminRoleAssignmentsSection(
                                 Text(col, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = KoriPalette.TextSecondary, modifier = Modifier.size(width = 34.dp, height = 20.dp))
                             }
                         }
-                        roles.forEach { r ->
+                        roles.sortedByDescending { it.roleLevel }.forEach { r ->
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = r.displayLabel.ifBlank { r.userId.take(10) },
+                                    text = "${r.displayLabel.ifBlank { r.userId.take(8) }} (Nv.${r.staffLevel.level})",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (r.active) KoriPalette.TextPrimary else KoriPalette.TextMuted,
                                     maxLines = 1,
@@ -681,11 +782,12 @@ private fun AdminRoleAssignmentsSection(
                 Text("No hay administradores delegados configurados.", style = MaterialTheme.typography.bodyMedium, color = KoriPalette.TextSecondary)
             }
         } else {
-            roles.forEach { role ->
+            roles.sortedByDescending { it.roleLevel }.forEach { role ->
+                val levelColor = staffLevelColor(role.staffLevel)
                 GlassCard(
                     modifier = Modifier.fillMaxWidth().testTag("admin_role_row_${role.userId}"),
                     shape = RoundedCornerShape(18.dp),
-                    borderColor = if (role.active) KoriPalette.BadgeAmber.copy(alpha = 0.45f) else presetTheme.glassBorder,
+                    borderColor = if (role.active) levelColor.copy(alpha = 0.45f) else presetTheme.glassBorder,
                     contentPadding = PaddingValues(14.dp),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -694,13 +796,16 @@ private fun AdminRoleAssignmentsSection(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${role.displayLabel}${if (!role.active) " (Pausado)" else ""}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (role.active) KoriPalette.TextPrimary else KoriPalette.TextMuted,
-                                )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "${role.displayLabel}${if (!role.active) " (Pausado)" else ""}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (role.active) KoriPalette.TextPrimary else KoriPalette.TextMuted,
+                                    )
+                                    BadgeTag("${role.staffLevel.label} · Nv. ${role.staffLevel.level}", levelColor)
+                                }
                                 Text(
                                     text = buildString {
                                         append(role.email.ifBlank { "UID: ${role.userId}" })
@@ -715,20 +820,7 @@ private fun AdminRoleAssignmentsSection(
                             Row {
                                 IconButton(
                                     onClick = {
-                                        targetUid = role.userId
-                                        email = role.email
-                                        displayLabel = role.displayLabel
-                                        templateId = role.templateId
-                                        templateName = role.templateName
-                                        active = role.active
-                                        canCatalog = role.canManageCatalog
-                                        canEvents = role.canManageEvents
-                                        canEconomy = role.canManageEconomy
-                                        canGifts = role.canGrantRewards
-                                        canModerate = role.canModerateUsers
-                                        canReports = role.canManageReports
-                                        canCustomize = role.canCustomizeIdentity
-                                        canAudit = role.canViewAuditLogs
+                                        loadRoleFormFor(user = users.firstOrNull { it.userId == role.userId }, existing = role)
                                     },
                                     enabled = !busy,
                                 ) {
@@ -808,6 +900,77 @@ private fun RoleCapabilitiesFlow(
             Text("Sin capacidades activas", style = MaterialTheme.typography.labelSmall, color = KoriPalette.TextMuted)
         } else {
             caps.forEach { BadgeTag(it, presetTheme.primaryAccent) }
+        }
+    }
+}
+
+@Composable
+internal fun staffLevelColor(level: StaffRoleLevel) = when (level) {
+    StaffRoleLevel.SUPER_ADMIN -> KoriPalette.BadgeAmber
+    StaffRoleLevel.ADMIN -> KoriPalette.ErrorRed
+    StaffRoleLevel.MODERATOR -> KoriPalette.BadgeCyan
+    StaffRoleLevel.SUPPORT -> KoriPalette.BadgeEmerald
+    StaffRoleLevel.USER -> KoriPalette.TextSecondary
+}
+
+@Composable
+private fun StaffRankLevelSelector(
+    selectedLevel: Int,
+    onSelectLevel: (StaffRoleLevel) -> Unit,
+    testTagPrefix: String,
+) {
+    val presetTheme = LocalArcticTheme.current
+    val normalized = StaffRoleLevel.normalizeDelegated(selectedLevel)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "Nivel de jerarquía",
+            style = MaterialTheme.typography.labelLarge,
+            color = KoriPalette.TextPrimary,
+        )
+        Text(
+            text = "Ninguna cuenta puede modificar, advertir o suspender a un rango igual o superior. Super Admin (Nv. 100) está reservado.",
+            style = MaterialTheme.typography.labelSmall,
+            color = KoriPalette.TextMuted,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            StaffRoleLevel.assignableLevels.forEach { lvl ->
+                val isSelected = normalized == lvl.level
+                val accent = staffLevelColor(lvl)
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelectLevel(lvl) }
+                        .testTag("${testTagPrefix}_${lvl.name.lowercase()}"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isSelected) accent.copy(alpha = 0.22f) else presetTheme.glassSurfaceElevated,
+                    border = BorderStroke(1.dp, if (isSelected) accent else presetTheme.glassBorder),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            text = lvl.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) accent else KoriPalette.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Nv. ${lvl.level}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSelected) accent else KoriPalette.TextMuted,
+                        )
+                    }
+                }
+            }
         }
     }
 }

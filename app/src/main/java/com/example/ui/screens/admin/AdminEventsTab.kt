@@ -701,6 +701,7 @@ private fun AdminEventRowCard(
     }
 }
 
+@androidx.compose.runtime.Composable
 private fun eventStatusColor(status: EventOperationalStatus) = when (status) {
     EventOperationalStatus.ACTIVE_NOW -> KoriPalette.BadgeEmerald
     EventOperationalStatus.SCHEDULED -> KoriPalette.BadgeCyan

@@ -153,8 +153,13 @@ class AdminExtendedRepository(
             }
             if (!access.isSuperAdmin) {
                 val targetRoleSnap = runCatching { db.collection("admin_roles").document(uid).get().await() }.getOrNull()
-                if (targetRoleSnap?.exists() == true && targetRoleSnap.getBoolean("active") == true) {
-                    return Result.failure(SecurityException("Solo el Super Admin puede advertir a otra cuenta de staff."))
+                val targetRole = if (targetRoleSnap?.exists() == true) {
+                    targetRoleSnap.toObject(AdminRoleDoc::class.java)?.copy(userId = targetRoleSnap.id)?.toDomain()
+                } else {
+                    null
+                }
+                if (!access.canModerateTarget(targetRole = targetRole)) {
+                    return Result.failure(SecurityException("Tu rango no puede advertir a una cuenta de rango igual o superior."))
                 }
             }
             val actor = access.actorEmail.ifBlank { auth.currentUser?.uid.orEmpty() }
@@ -192,6 +197,21 @@ class AdminExtendedRepository(
             val access = resolveAdminAccessState(db, auth)
             if (!access.canModerateUsers) {
                 return Result.failure(SecurityException("Sin permisos para actualizar advertencias."))
+            }
+            if (!access.isSuperAdmin) {
+                val warnSnap = docRef.get().await()
+                val targetUid = warnSnap.getString("targetUserId").orEmpty()
+                if (targetUid.isNotBlank()) {
+                    val targetRoleSnap = runCatching { db.collection("admin_roles").document(targetUid).get().await() }.getOrNull()
+                    val targetRole = if (targetRoleSnap?.exists() == true) {
+                        targetRoleSnap.toObject(AdminRoleDoc::class.java)?.copy(userId = targetRoleSnap.id)?.toDomain()
+                    } else {
+                        null
+                    }
+                    if (!access.canModerateTarget(targetRole = targetRole, isTargetSelf = targetUid == auth.currentUser?.uid)) {
+                        return Result.failure(SecurityException("Tu rango no puede modificar advertencias de una cuenta igual o superior."))
+                    }
+                }
             }
             docRef.update(
                 mapOf(
@@ -551,6 +571,7 @@ class AdminExtendedRepository(
                 }
             } ?: 0
             val bonus = grantSnap?.getLong("bonusPoints")?.toInt()?.coerceAtLeast(0) ?: 0
+            val penalty = grantSnap?.getLong("penaltyPoints")?.toInt()?.coerceAtLeast(0) ?: 0
             @Suppress("UNCHECKED_CAST")
             val gifted = (grantSnap?.get("giftedItemIds") as? List<String>)?.filter { it.isNotBlank() }?.toSet().orEmpty()
             val redeemedPts = redemptionsSnap?.documents?.sumOf {
@@ -564,6 +585,7 @@ class AdminExtendedRepository(
                 adminBonusPoints = bonus,
                 redeemedBonusPoints = redeemedPts,
                 spentPoints = spent,
+                penaltyPoints = penalty,
                 ownedItemsCount = ownedCount,
                 giftedItemIds = gifted,
                 isLoading = false,

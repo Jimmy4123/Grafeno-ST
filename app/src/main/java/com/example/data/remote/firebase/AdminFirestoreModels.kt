@@ -9,6 +9,8 @@ import com.example.domain.model.EventCtaType
 import com.example.domain.model.EventTargetAudience
 import com.example.domain.model.GlobalEventAnnouncement
 import com.example.domain.model.PointsEconomySummary
+import com.example.domain.model.SanctionLevel
+import com.example.domain.model.StaffRoleLevel
 import com.example.domain.model.StoreCatalogConfig
 import com.example.domain.model.UserAdminGrant
 import com.example.domain.model.UserBanRecord
@@ -176,6 +178,7 @@ data class GlobalEventAnnouncementDoc(
 data class UserAdminGrantDoc(
     val userId: String = "",
     val bonusPoints: Long = 0L,
+    val penaltyPoints: Long = 0L,
     val giftedItemIds: List<String> = emptyList(),
     val lastGiftNote: String = "",
     val updatedBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
@@ -186,6 +189,7 @@ data class UserAdminGrantDoc(
     fun toDomain(): UserAdminGrant = UserAdminGrant(
         userId = userId,
         bonusPoints = bonusPoints.toInt().coerceIn(0, 10_000_000),
+        penaltyPoints = penaltyPoints.toInt().coerceIn(0, 10_000_000),
         giftedItemIds = giftedItemIds.filter { it.isNotBlank() }.toSet(),
         lastGiftNote = lastGiftNote,
         updatedBy = updatedBy,
@@ -195,6 +199,7 @@ data class UserAdminGrantDoc(
     fun toCreateMap(targetUid: String, adminEmail: String): Map<String, Any> = mapOf(
         "userId" to targetUid,
         "bonusPoints" to bonusPoints.coerceIn(0L, 10_000_000L),
+        "penaltyPoints" to penaltyPoints.coerceIn(0L, 10_000_000L),
         "giftedItemIds" to giftedItemIds.filter { it.isNotBlank() }.distinct().take(300),
         "lastGiftNote" to lastGiftNote.trim().take(160),
         "updatedBy" to adminEmail.take(128).ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL },
@@ -205,6 +210,7 @@ data class UserAdminGrantDoc(
 
     fun toUpdateMap(adminEmail: String): Map<String, Any> = mapOf(
         "bonusPoints" to bonusPoints.coerceIn(0L, 10_000_000L),
+        "penaltyPoints" to penaltyPoints.coerceIn(0L, 10_000_000L),
         "giftedItemIds" to giftedItemIds.filter { it.isNotBlank() }.distinct().take(300),
         "lastGiftNote" to lastGiftNote.trim().take(160),
         "updatedBy" to adminEmail.take(128).ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL },
@@ -219,6 +225,13 @@ data class UserBanRecordDoc(
     val userId: String = "",
     val username: String = "",
     val banned: Boolean = true,
+    val sanctionLevel: String = SanctionLevel.NONE.name,
+    val blockAppAccess: Boolean = false,
+    val blockComments: Boolean = false,
+    val hidePublicProfile: Boolean = false,
+    val blockPointEarning: Boolean = false,
+    val blockStoreAccess: Boolean = false,
+    val penaltyPoints: Long = 0L,
     val reason: String = "",
     val bannedBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
     val expiresAtMs: Long = 0L,
@@ -230,6 +243,13 @@ data class UserBanRecordDoc(
         userId = userId,
         username = username,
         banned = banned,
+        sanctionLevel = SanctionLevel.fromRaw(sanctionLevel),
+        blockAppAccess = blockAppAccess,
+        blockComments = blockComments,
+        hidePublicProfile = hidePublicProfile,
+        blockPointEarning = blockPointEarning,
+        blockStoreAccess = blockStoreAccess,
+        penaltyPoints = penaltyPoints.toInt().coerceIn(0, 10_000_000),
         reason = reason,
         bannedBy = bannedBy,
         expiresAtMs = expiresAtMs,
@@ -240,6 +260,13 @@ data class UserBanRecordDoc(
         "userId" to targetUid,
         "username" to username.trim().take(40),
         "banned" to banned,
+        "sanctionLevel" to SanctionLevel.fromRaw(sanctionLevel).name,
+        "blockAppAccess" to blockAppAccess,
+        "blockComments" to blockComments,
+        "hidePublicProfile" to hidePublicProfile,
+        "blockPointEarning" to blockPointEarning,
+        "blockStoreAccess" to blockStoreAccess,
+        "penaltyPoints" to penaltyPoints.coerceIn(0L, 10_000_000L),
         "reason" to reason.trim().take(240),
         "bannedBy" to adminEmail.take(128).ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL },
         "expiresAtMs" to expiresAtMs.coerceAtLeast(0L),
@@ -251,6 +278,13 @@ data class UserBanRecordDoc(
     fun toUpdateMap(adminEmail: String): Map<String, Any> = mapOf(
         "username" to username.trim().take(40),
         "banned" to banned,
+        "sanctionLevel" to SanctionLevel.fromRaw(sanctionLevel).name,
+        "blockAppAccess" to blockAppAccess,
+        "blockComments" to blockComments,
+        "hidePublicProfile" to hidePublicProfile,
+        "blockPointEarning" to blockPointEarning,
+        "blockStoreAccess" to blockStoreAccess,
+        "penaltyPoints" to penaltyPoints.coerceIn(0L, 10_000_000L),
         "reason" to reason.trim().take(240),
         "bannedBy" to adminEmail.take(128).ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL },
         "expiresAtMs" to expiresAtMs.coerceAtLeast(0L),
@@ -373,6 +407,7 @@ data class AdminRoleDoc(
     val userId: String = "",
     val email: String = "",
     val displayLabel: String = "",
+    val roleLevel: Long = StaffRoleLevel.MODERATOR.level.toLong(),
     val canManageCatalog: Boolean = false,
     val canManageEvents: Boolean = false,
     val canManageEconomy: Boolean = false,
@@ -393,6 +428,7 @@ data class AdminRoleDoc(
         userId = userId,
         email = email,
         displayLabel = displayLabel,
+        roleLevel = StaffRoleLevel.normalizeDelegated(roleLevel.toInt()),
         canManageCatalog = canManageCatalog,
         canManageEvents = canManageEvents,
         canManageEconomy = canManageEconomy,
@@ -412,6 +448,7 @@ data class AdminRoleDoc(
         "userId" to targetUid,
         "email" to email.trim().take(128),
         "displayLabel" to displayLabel.trim().ifBlank { "Admin Delegado" }.take(40),
+        "roleLevel" to StaffRoleLevel.normalizeDelegated(roleLevel.toInt()).toLong(),
         "canManageCatalog" to canManageCatalog,
         "canManageEvents" to canManageEvents,
         "canManageEconomy" to canManageEconomy,
@@ -432,6 +469,7 @@ data class AdminRoleDoc(
     fun toUpdateMap(granterEmail: String): Map<String, Any> = mapOf(
         "email" to email.trim().take(128),
         "displayLabel" to displayLabel.trim().ifBlank { "Admin Delegado" }.take(40),
+        "roleLevel" to StaffRoleLevel.normalizeDelegated(roleLevel.toInt()).toLong(),
         "canManageCatalog" to canManageCatalog,
         "canManageEvents" to canManageEvents,
         "canManageEconomy" to canManageEconomy,
@@ -453,6 +491,7 @@ data class AdminRoleDoc(
             userId = sanitizeFirestoreDocId(role.userId),
             email = role.email.trim().take(128),
             displayLabel = role.displayLabel.trim().ifBlank { "Admin Delegado" }.take(40),
+            roleLevel = StaffRoleLevel.normalizeDelegated(role.roleLevel).toLong(),
             canManageCatalog = role.canManageCatalog,
             canManageEvents = role.canManageEvents,
             canManageEconomy = role.canManageEconomy,

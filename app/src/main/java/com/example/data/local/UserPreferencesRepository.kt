@@ -761,7 +761,7 @@ class UserPreferencesRepository(private val context: Context) {
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
         AppSettings(
-            themePresetId = prefs[Keys.THEME_PRESET] ?: "cristal_artico",
+            themePresetId = prefs[Keys.THEME_PRESET] ?: "glassmorphism:system",
             preferredAudio = prefs[Keys.PREFERRED_AUDIO]
                 ?.let { runCatching { AudioTrackType.valueOf(it) }.getOrNull() }
                 ?: AudioTrackType.SUB,

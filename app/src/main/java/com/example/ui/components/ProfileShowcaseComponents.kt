@@ -92,14 +92,17 @@ import com.example.ui.theme.GlassCard
 import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalArcticTheme
 
-private val ChartPaletteColors = listOf(
-    KoriPalette.BadgeCyan,
-    KoriPalette.BadgePurple,
-    KoriPalette.BadgeTeal,
-    KoriPalette.BadgeAmber,
-    KoriPalette.BadgeBlue,
-    KoriPalette.BadgeEmerald,
-)
+private val ChartPaletteColors: List<Color>
+    @Composable
+    @androidx.compose.runtime.ReadOnlyComposable
+    get() = listOf(
+        KoriPalette.BadgeCyan,
+        KoriPalette.BadgePurple,
+        KoriPalette.BadgeTeal,
+        KoriPalette.BadgeAmber,
+        KoriPalette.BadgeBlue,
+        KoriPalette.BadgeEmerald,
+    )
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -116,6 +119,8 @@ fun ProfileHeroShowcaseCard(
     onToggleAudioMute: (() -> Unit)? = null,
     isKnownAdmin: Boolean = false,
     topInsetPadding: Dp = 0.dp,
+    audioToggleTopPadding: Dp = 10.dp,
+    audioToggleEndPadding: Dp = 14.dp,
     modifier: Modifier = Modifier,
 ) {
     val presetTheme = LocalArcticTheme.current
@@ -183,18 +188,22 @@ fun ProfileHeroShowcaseCard(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(
-                                top = topInsetPadding + 8.dp,
-                                end = 12.dp,
+                                top = audioToggleTopPadding,
+                                end = audioToggleEndPadding,
                             )
                             .size(48.dp)
                             .clip(CircleShape)
                             .clickable(onClick = onToggleAudioMute)
                             .testTag("profile_banner_audio_toggle"),
                         shape = CircleShape,
-                        color = presetTheme.glassSurfaceElevated.copy(alpha = 0.82f),
+                        color = Color.Black.copy(alpha = 0.28f),
                         border = BorderStroke(
                             1.dp,
-                            if (!isAudioMuted) presetTheme.primaryAccent.copy(alpha = 0.72f) else presetTheme.glassBorder,
+                            if (!isAudioMuted) {
+                                presetTheme.primaryAccent.copy(alpha = 0.45f)
+                            } else {
+                                Color.White.copy(alpha = 0.16f)
+                            },
                         ),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -209,7 +218,11 @@ fun ProfileHeroShowcaseCard(
                                 } else {
                                     "Silenciar sonido del banner"
                                 },
-                                tint = if (isAudioMuted) KoriPalette.TextSecondary else presetTheme.primaryAccent,
+                                tint = if (isAudioMuted) {
+                                    Color.White.copy(alpha = 0.72f)
+                                } else {
+                                    Color.White.copy(alpha = 0.92f)
+                                },
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -217,12 +230,31 @@ fun ProfileHeroShowcaseCard(
                 }
 
                 // Bottom-anchored avatar + identity
+                val avatarSize = 86.dp
+                val identityStartSpacing = remember(
+                    profile.frameMediaType,
+                    profile.frameMediaValue,
+                    placement.profileScale,
+                    placement.profileOffsetX,
+                ) {
+                    framedAvatarEndSpacing(
+                        avatarSize = avatarSize,
+                        frameScale = placement.profileScale,
+                        frameOffsetX = placement.profileOffsetX,
+                        frameMediaType = profile.frameMediaType,
+                        frameMediaValue = profile.frameMediaValue,
+                        baseGapNoFrame = 16.dp,
+                        baseGapPresetFrame = 20.dp,
+                        baseGapCustomFrame = 24.dp,
+                        maxTotalGap = 48.dp,
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(identityStartSpacing),
                     verticalAlignment = Alignment.Bottom,
                 ) {
                     ModularFramedAvatar(
@@ -230,7 +262,7 @@ fun ProfileHeroShowcaseCard(
                         avatarValue = profile.avatarValue,
                         username = profile.username,
                         frameConfig = profile.activeFrame,
-                        size = 86.dp,
+                        size = avatarSize,
                         frameScale = placement.profileScale,
                         frameOffsetX = placement.profileOffsetX,
                         frameOffsetY = placement.profileOffsetY,
@@ -1315,6 +1347,7 @@ private fun GenreDistributionChartCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // Donut chart
+                    val chartColors = ChartPaletteColors
                     Box(
                         modifier = Modifier.size(104.dp),
                         contentAlignment = Alignment.Center,
@@ -1329,7 +1362,7 @@ private fun GenreDistributionChartCard(
                                 val sweep = (entry.count / total) * 360f
                                 val gap = if (genreStats.size > 1) 4f else 0f
                                 drawArc(
-                                    color = ChartPaletteColors[idx % ChartPaletteColors.size],
+                                    color = chartColors[idx % chartColors.size],
                                     startAngle = startAngle,
                                     sweepAngle = (sweep - gap).coerceAtLeast(4f),
                                     useCenter = false,

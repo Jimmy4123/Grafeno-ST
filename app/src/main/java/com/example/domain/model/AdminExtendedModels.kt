@@ -118,6 +118,7 @@ data class AdminRoleTemplate(
     val name: String = "",
     val description: String = "",
     val accentColorHex: String = "#33C9FF",
+    val roleLevel: Int = StaffRoleLevel.MODERATOR.level,
     val canManageCatalog: Boolean = false,
     val canManageEvents: Boolean = false,
     val canManageEconomy: Boolean = false,
@@ -256,6 +257,7 @@ data class AccountPointsBreakdown(
     val adminBonusPoints: Int = 0,
     val redeemedBonusPoints: Int = 0,
     val spentPoints: Int = 0,
+    val penaltyPoints: Int = 0,
     val ownedItemsCount: Int = 0,
     val giftedItemIds: Set<String> = emptySet(),
     val isLoading: Boolean = false,
@@ -265,7 +267,7 @@ data class AccountPointsBreakdown(
         get() = welcomeBonus + activityEarned + adminBonusPoints + redeemedBonusPoints
 
     val availablePoints: Int
-        get() = (totalEarned - spentPoints).coerceAtLeast(0)
+        get() = totalEarned - spentPoints - penaltyPoints
 }
 
 data class GiftPackPreset(

@@ -306,6 +306,39 @@ fun ProfileAvatarImage(
     }
 }
 
+/**
+ * Computes the horizontal spacing needed between a [ModularFramedAvatar] layout box
+ * and adjacent identity text so scaled or offset frames do not overlap the text.
+ */
+fun framedAvatarEndSpacing(
+    avatarSize: Dp,
+    frameScale: Float,
+    frameOffsetX: Float,
+    frameMediaType: MediaSourceType,
+    frameMediaValue: String,
+    baseGapNoFrame: Dp = 16.dp,
+    baseGapPresetFrame: Dp = 20.dp,
+    baseGapCustomFrame: Dp = 24.dp,
+    maxTotalGap: Dp = 48.dp,
+): Dp {
+    val isNoFrame = ModularFrameConfig.isNoFrame(frameMediaType, frameMediaValue)
+    if (isNoFrame) return baseGapNoFrame
+
+    val hasCustomFrameMedia = frameMediaType != MediaSourceType.PRESET && frameMediaValue.isNotBlank()
+    val clampedScale = frameScale.coerceIn(
+        com.example.domain.model.CosmeticPlacementBounds.MIN_FRAME_SCALE,
+        com.example.domain.model.CosmeticPlacementBounds.MAX_FRAME_SCALE,
+    )
+    val clampedOffsetX = frameOffsetX.coerceIn(
+        -com.example.domain.model.CosmeticPlacementBounds.MAX_FRAME_OFFSET,
+        com.example.domain.model.CosmeticPlacementBounds.MAX_FRAME_OFFSET,
+    )
+    val overflowRatio = ((clampedScale - 1f) * 0.5f + clampedOffsetX).coerceAtLeast(0f)
+    val baseGap = if (hasCustomFrameMedia) baseGapCustomFrame else baseGapPresetFrame
+    val overflowDp = avatarSize * overflowRatio
+    return (baseGap + overflowDp).coerceAtMost(maxTotalGap)
+}
+
 @Composable
 fun ModularFramedAvatar(
     avatarType: MediaSourceType,

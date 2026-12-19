@@ -1,5 +1,6 @@
 package com.example.data.remote.firebase
 
+import android.util.Log
 import com.example.core.concurrency.AppDispatchers
 import com.example.data.local.KoriDao
 import com.example.data.local.PlaybackSessionEntity
@@ -376,7 +377,7 @@ class FirestoreSyncCoordinator(
     ) {
         val repo = communityRepo ?: return
         val uid = user.uid
-        runCatching {
+        try {
             val saved = dao.observeSavedAnime().first()
             val historyCount = dao.observeHistory().first().size
             val watchingCount = saved.count { it.watchStatus == WatchStatus.WATCHING.name }
@@ -389,7 +390,13 @@ class FirestoreSyncCoordinator(
             }
 
             // Merge PointClaimsState strictly inside this UID's scope
-            val remoteClaims = repo.getPointClaimsOnce(uid).getOrNull()
+            val remoteClaimsResult = repo.getPointClaimsOnce(uid)
+            val remoteClaims = if (remoteClaimsResult.isSuccess) {
+                remoteClaimsResult.getOrNull()
+            } else {
+                Log.w("FirestoreSync", "getPointClaimsOnce failed for $uid: ${remoteClaimsResult.exceptionOrNull()?.message}")
+                null
+            }
             val localClaims = preferences.pointClaimsFlowFor(uid).first()
             val guestClaims = guestOnboarding?.third
             val mergedClaims = mergePointClaims(
@@ -402,7 +409,7 @@ class FirestoreSyncCoordinator(
                 mergedClaims.claimedEpisodeKeys.isNotEmpty() ||
                 mergedClaims.claimedCompletedSlugs.isNotEmpty() ||
                 mergedClaims.claimedSavedSlugs.isNotEmpty()
-            if (hasClaimData && mergedClaims != remoteClaims) {
+            if (remoteClaimsResult.isSuccess && hasClaimData && mergedClaims != remoteClaims) {
                 repo.savePointClaims(uid, mergedClaims)
             }
 
@@ -419,20 +426,58 @@ class FirestoreSyncCoordinator(
                 repo.saveStoreWallet(migrated)
             }
 
-            // Authoritative public profile hydration
-            val existingRemote = repo.getOwnPublicProfileOnce().getOrNull()
+            // Authoritative public profile hydration — NEVER treat a read error as a missing profile
+            val existingRemoteResult = repo.getOwnPublicProfileOnce()
+            if (existingRemoteResult.isFailure) {
+                val err = existingRemoteResult.exceptionOrNull()
+                Log.w("FirestoreSync", "Aborting profile hydration due to read failure: ${err?.message}")
+                _syncState.value = CloudSyncState.Error(
+                    err?.localizedMessage ?: "No se pudo verificar tu perfil en la nube.",
+                )
+                return
+            }
+            val existingRemote = existingRemoteResult.getOrNull()
             val savedProfile = if (existingRemote != null) {
-                val updated = existingRemote.copy(
+                val now = System.currentTimeMillis()
+                // Only update counters on sync; never overwrite avatar, banner, frame, audio, or adminIdentity
+                val countsUpdate = mapOf<String, Any>(
+                    "savedCount" to saved.size.toLong(),
+                    "watchingCount" to watchingCount.toLong(),
+                    "completedCount" to completedCount.toLong(),
+                    "watchedEpisodesCount" to historyCount.toLong(),
+                    "updatedAtMs" to now,
+                )
+                val patchRes = repo.updatePublicProfileFields(uid, countsUpdate)
+                if (patchRes.isFailure) {
+                    Log.w("FirestoreSync", "Counts-only update failed for $uid: ${patchRes.exceptionOrNull()?.message}")
+                }
+                val hydrated = existingRemote.copy(
                     userId = uid,
                     savedCount = saved.size,
                     watchingCount = watchingCount,
                     completedCount = completedCount,
                     watchedEpisodesCount = historyCount,
-                    updatedAtMs = System.currentTimeMillis(),
+                    updatedAtMs = if (patchRes.isSuccess) now else existingRemote.updatedAtMs,
                 )
-                val synced = repo.upsertPublicProfile(updated).getOrNull() ?: updated
-                preferences.saveLocalProfileFor(uid, synced)
-                synced
+                // Keep local copy synchronized with server-authoritative profile (including adminIdentity)
+                val localProfile = preferences.localProfileFlowFor(uid).first()
+                val authoritative = if (existingRemote.updatedAtMs >= localProfile.updatedAtMs) {
+                    hydrated
+                } else {
+                    localProfile.copy(
+                        adminIdentity = if (existingRemote.adminIdentity.enabled || existingRemote.adminIdentity.isAdminIdentity) {
+                            existingRemote.adminIdentity
+                        } else {
+                            localProfile.adminIdentity
+                        },
+                        savedCount = saved.size,
+                        watchingCount = watchingCount,
+                        completedCount = completedCount,
+                        watchedEpisodesCount = historyCount,
+                    )
+                }
+                preferences.saveLocalProfileFor(uid, authoritative)
+                authoritative
             } else {
                 val seedDraft = if (isGuestOnboardingNewAccount) {
                     guestOnboarding?.first ?: PublicUserProfile(userId = uid)
@@ -511,6 +556,13 @@ class FirestoreSyncCoordinator(
                 savedAnime = saved,
                 showPublicLibrary = savedProfile.showPublicLibrary,
                 visibleStatuses = savedProfile.visibleStatuses,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("FirestoreSync", "Profile/library sync error: ${e.message}")
+            _syncState.value = CloudSyncState.Error(
+                e.localizedMessage ?: "Error al sincronizar perfil.",
             )
         }
     }
@@ -730,20 +782,23 @@ class FirestoreSyncCoordinator(
     private suspend fun syncPublicProfileCountsOnly(
         uid: String,
         repo: CommunityProfileRepository,
-        profile: PublicUserProfile,
+        @Suppress("UNUSED_PARAMETER") profile: PublicUserProfile,
     ) {
         val saved = dao.observeSavedAnime().first()
         val historyCount = dao.observeHistory().first().size
-        repo.upsertPublicProfile(
-            profile.copy(
-                userId = uid,
-                savedCount = saved.size,
-                watchingCount = saved.count { it.watchStatus == WatchStatus.WATCHING.name },
-                completedCount = saved.count { it.watchStatus == WatchStatus.COMPLETED.name },
-                watchedEpisodesCount = historyCount,
-                updatedAtMs = System.currentTimeMillis(),
+        val res = repo.updatePublicProfileFields(
+            userId = uid,
+            fields = mapOf(
+                "savedCount" to saved.size.toLong(),
+                "watchingCount" to saved.count { it.watchStatus == WatchStatus.WATCHING.name }.toLong(),
+                "completedCount" to saved.count { it.watchStatus == WatchStatus.COMPLETED.name }.toLong(),
+                "watchedEpisodesCount" to historyCount.toLong(),
+                "updatedAtMs" to System.currentTimeMillis(),
             ),
         )
+        if (res.isFailure) {
+            Log.w("FirestoreSync", "Counts patch failed for $uid: ${res.exceptionOrNull()?.message}")
+        }
     }
 
     fun pushWatchHistoryAsync(entity: WatchHistoryEntity) {

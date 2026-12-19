@@ -589,6 +589,7 @@ data class PointsEconomySummary(
     val bonusPoints: Int = 0,
     val redeemedBonusPoints: Int = 0,
     val spentPoints: Int = 0,
+    val penaltyPoints: Int = 0,
 ) {
     val totalEarned: Int
         get() = welcomeBonus + maxOf(
@@ -596,7 +597,7 @@ data class PointsEconomySummary(
             earnedFromEpisodes + earnedFromCompleted + earnedFromSaved,
         ) + bonusPoints + redeemedBonusPoints
 
-    val availablePoints: Int get() = (totalEarned - spentPoints).coerceAtLeast(0)
+    val availablePoints: Int get() = totalEarned - spentPoints - penaltyPoints
     val dailyRemainingPoints: Int get() = (dailyEarnedCap - dailyEarnedPoints).coerceAtLeast(0)
 
     companion object {
@@ -612,6 +613,7 @@ data class PointsEconomySummary(
             spentPoints: Int = 0,
             todayDateKey: String = "",
             redeemedBonusPoints: Int = 0,
+            penaltyPoints: Int = 0,
         ): PointsEconomySummary {
             val epPts = claims.claimedEpisodeKeys.size * economy.pointsPerEpisode.coerceAtLeast(0)
             val compPts = claims.claimedCompletedSlugs.size * economy.pointsPerCompletedTitle.coerceAtLeast(0)
@@ -637,6 +639,7 @@ data class PointsEconomySummary(
                 bonusPoints = bonusPoints.coerceAtLeast(0),
                 redeemedBonusPoints = redeemedBonusPoints.coerceAtLeast(0),
                 spentPoints = spentPoints.coerceAtLeast(0),
+                penaltyPoints = penaltyPoints.coerceAtLeast(0),
             )
         }
 

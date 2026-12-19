@@ -13,6 +13,7 @@ import com.example.domain.model.ReportReason
 import com.example.domain.model.ReportStatus
 import com.example.domain.model.ReportType
 import com.example.domain.model.SecurityAlertCategory
+import com.example.domain.model.StaffRoleLevel
 import com.example.domain.model.UserWarningRecord
 import com.example.domain.model.WarningSeverity
 import com.example.domain.model.normalizeHexColor
@@ -95,6 +96,7 @@ data class AdminRoleTemplateDoc(
     val name: String = "",
     val description: String = "",
     val accentColorHex: String = "#33C9FF",
+    val roleLevel: Long = StaffRoleLevel.MODERATOR.level.toLong(),
     val canManageCatalog: Boolean = false,
     val canManageEvents: Boolean = false,
     val canManageEconomy: Boolean = false,
@@ -113,6 +115,7 @@ data class AdminRoleTemplateDoc(
         name = name,
         description = description,
         accentColorHex = normalizeHexColor(accentColorHex, "#33C9FF"),
+        roleLevel = StaffRoleLevel.normalizeDelegated(roleLevel.toInt()),
         canManageCatalog = canManageCatalog,
         canManageEvents = canManageEvents,
         canManageEconomy = canManageEconomy,
@@ -132,6 +135,7 @@ data class AdminRoleTemplateDoc(
             "name" to cleanName,
             "description" to description.trim().take(160),
             "accentColorHex" to normalizeHexColor(accentColorHex, "#33C9FF"),
+            "roleLevel" to StaffRoleLevel.normalizeDelegated(roleLevel.toInt()).toLong(),
             "canManageCatalog" to canManageCatalog,
             "canManageEvents" to canManageEvents,
             "canManageEconomy" to canManageEconomy,
@@ -155,6 +159,7 @@ data class AdminRoleTemplateDoc(
                 name = template.name,
                 description = template.description,
                 accentColorHex = template.accentColorHex,
+                roleLevel = StaffRoleLevel.normalizeDelegated(template.roleLevel).toLong(),
                 canManageCatalog = template.canManageCatalog,
                 canManageEvents = template.canManageEvents,
                 canManageEconomy = template.canManageEconomy,

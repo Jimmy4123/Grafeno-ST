@@ -135,12 +135,11 @@ fun CommentComposerBar(
             ),
         )
     }
-    val contextBorderBrush = remember {
+    val glassBorderTop = KoriPalette.FloatingGlassBorderTop
+    val glassBorderBottom = KoriPalette.FloatingGlassBorderBottom
+    val contextBorderBrush = remember(glassBorderTop, glassBorderBottom) {
         Brush.verticalGradient(
-            colors = listOf(
-                KoriPalette.FloatingGlassBorderTop,
-                KoriPalette.FloatingGlassBorderBottom,
-            ),
+            colors = listOf(glassBorderTop, glassBorderBottom),
         )
     }
 

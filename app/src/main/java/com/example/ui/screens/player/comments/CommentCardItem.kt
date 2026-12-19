@@ -232,12 +232,10 @@ private fun SingleCommentBlock(
         val base = CommentTimeFormatter.formatRelative(comment.createdAtMs)
         if (comment.edited) "$base · Editado" else base
     }
-    val cardBorder = remember(effectiveIdentity, presetTheme.glassBorder) {
-        if (comment.deleted) {
-            BorderStroke(0.75.dp, presetTheme.glassBorder)
-        } else {
-            resolveAdminCardBorderStroke(effectiveIdentity, presetTheme.glassBorder)
-        }
+    val cardBorder = if (comment.deleted) {
+        BorderStroke(0.75.dp, presetTheme.glassBorder)
+    } else {
+        resolveAdminCardBorderStroke(effectiveIdentity, presetTheme.glassBorder)
     }
 
     Surface(

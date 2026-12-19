@@ -18,6 +18,9 @@ data object StatsRoute
 data object SettingsRoute
 
 @Serializable
+data object AppearanceStudioRoute
+
+@Serializable
 data object ProfileRoute
 
 @Serializable

@@ -50,9 +50,100 @@ data class GlobalEventAnnouncement(
     }
 }
 
+enum class StaffRoleLevel(
+    val level: Int,
+    val label: String,
+    val accentHex: String,
+) {
+    USER(0, "Usuario", "#94A3B8"),
+    SUPPORT(20, "Soporte", "#38D4B8"),
+    MODERATOR(50, "Moderador", "#33C9FF"),
+    ADMIN(80, "Admin", "#A77BFF"),
+    SUPER_ADMIN(100, "Super Admin", "#F59E0B");
+
+    companion object {
+        val assignableLevels: List<StaffRoleLevel> = listOf(SUPPORT, MODERATOR, ADMIN)
+
+        fun fromLevel(rawLevel: Int): StaffRoleLevel = when {
+            rawLevel >= SUPER_ADMIN.level -> SUPER_ADMIN
+            rawLevel >= ADMIN.level -> ADMIN
+            rawLevel >= MODERATOR.level -> MODERATOR
+            rawLevel >= SUPPORT.level -> SUPPORT
+            else -> USER
+        }
+
+        fun normalizeDelegated(rawLevel: Int): Int = when {
+            rawLevel >= ADMIN.level -> ADMIN.level
+            rawLevel >= MODERATOR.level -> MODERATOR.level
+            rawLevel >= SUPPORT.level -> SUPPORT.level
+            else -> MODERATOR.level
+        }
+    }
+}
+
+enum class SanctionLevel(
+    val label: String,
+    val accentHex: String,
+    val summary: String,
+    val defaultBlockAppAccess: Boolean,
+    val defaultBlockComments: Boolean,
+    val defaultHidePublicProfile: Boolean,
+    val defaultBlockPointEarning: Boolean,
+    val defaultBlockStoreAccess: Boolean,
+) {
+    NONE(
+        label = "Sin sanción",
+        accentHex = "#38D4B8",
+        summary = "Sin restricciones activas",
+        defaultBlockAppAccess = false,
+        defaultBlockComments = false,
+        defaultHidePublicProfile = false,
+        defaultBlockPointEarning = false,
+        defaultBlockStoreAccess = false,
+    ),
+    LOW(
+        label = "Leve",
+        accentHex = "#33C9FF",
+        summary = "Bloquea comentarios. Mantiene acceso a la app.",
+        defaultBlockAppAccess = false,
+        defaultBlockComments = true,
+        defaultHidePublicProfile = false,
+        defaultBlockPointEarning = false,
+        defaultBlockStoreAccess = false,
+    ),
+    MEDIUM(
+        label = "Medio",
+        accentHex = "#F59E0B",
+        summary = "Bloquea comentarios, perfil público, puntos y tienda.",
+        defaultBlockAppAccess = false,
+        defaultBlockComments = true,
+        defaultHidePublicProfile = true,
+        defaultBlockPointEarning = true,
+        defaultBlockStoreAccess = true,
+    ),
+    HIGH(
+        label = "Alto",
+        accentHex = "#F43F5E",
+        summary = "Bloquea acceso a la app y todas las funciones.",
+        defaultBlockAppAccess = true,
+        defaultBlockComments = true,
+        defaultHidePublicProfile = true,
+        defaultBlockPointEarning = true,
+        defaultBlockStoreAccess = true,
+    );
+
+    companion object {
+        val selectableTiers: List<SanctionLevel> = listOf(LOW, MEDIUM, HIGH)
+
+        fun fromRaw(raw: String): SanctionLevel =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: NONE
+    }
+}
+
 data class UserAdminGrant(
     val userId: String = "",
     val bonusPoints: Int = 0,
+    val penaltyPoints: Int = 0,
     val giftedItemIds: Set<String> = emptySet(),
     val lastGiftNote: String = "",
     val updatedBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
@@ -63,11 +154,67 @@ data class UserBanRecord(
     val userId: String = "",
     val username: String = "",
     val banned: Boolean = false,
+    val sanctionLevel: SanctionLevel = SanctionLevel.NONE,
+    val blockAppAccess: Boolean = false,
+    val blockComments: Boolean = false,
+    val hidePublicProfile: Boolean = false,
+    val blockPointEarning: Boolean = false,
+    val blockStoreAccess: Boolean = false,
+    val penaltyPoints: Int = 0,
     val reason: String = "",
     val bannedBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
     val expiresAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
 ) {
+    private val isLegacyFullBan: Boolean
+        get() = banned &&
+            sanctionLevel == SanctionLevel.NONE &&
+            !blockAppAccess &&
+            !blockComments &&
+            !hidePublicProfile &&
+            !blockPointEarning &&
+            !blockStoreAccess
+
+    val hasAnyRestriction: Boolean
+        get() = blockAppAccess || blockComments || hidePublicProfile || blockPointEarning || blockStoreAccess
+
+    val effectiveSanctionLevel: SanctionLevel
+        get() = when {
+            !banned -> SanctionLevel.NONE
+            isLegacyFullBan -> SanctionLevel.HIGH
+            sanctionLevel != SanctionLevel.NONE -> sanctionLevel
+            blockAppAccess -> SanctionLevel.HIGH
+            hidePublicProfile || blockPointEarning || blockStoreAccess -> SanctionLevel.MEDIUM
+            blockComments -> SanctionLevel.LOW
+            else -> SanctionLevel.HIGH
+        }
+
+    val blocksAppAccess: Boolean
+        get() = banned && (blockAppAccess || isLegacyFullBan)
+
+    val blocksComments: Boolean
+        get() = banned && (blockComments || isLegacyFullBan)
+
+    val hidesPublicProfile: Boolean
+        get() = banned && (hidePublicProfile || isLegacyFullBan)
+
+    val blocksPointEarning: Boolean
+        get() = banned && (blockPointEarning || isLegacyFullBan)
+
+    val blocksStoreAccess: Boolean
+        get() = banned && (blockStoreAccess || isLegacyFullBan)
+
+    val activeRestrictionLabels: List<String>
+        get() = buildList {
+            if (!banned) return@buildList
+            if (blocksAppAccess) add("Acceso app")
+            if (blocksComments) add("Comentarios")
+            if (hidesPublicProfile) add("Perfil oculto")
+            if (blocksPointEarning) add("Sin puntos")
+            if (blocksStoreAccess) add("Sin tienda")
+            if (penaltyPoints > 0) add("-$penaltyPoints pts")
+        }
+
     fun isActiveAt(nowMs: Long = System.currentTimeMillis()): Boolean =
         banned && (expiresAtMs <= 0L || nowMs < expiresAtMs)
 }
@@ -83,6 +230,7 @@ data class AdminRoleRecord(
     val userId: String = "",
     val email: String = "",
     val displayLabel: String = "",
+    val roleLevel: Int = StaffRoleLevel.MODERATOR.level,
     val canManageCatalog: Boolean = false,
     val canManageEvents: Boolean = false,
     val canManageEconomy: Boolean = false,
@@ -97,6 +245,9 @@ data class AdminRoleRecord(
     val grantedBy: String = "",
     val updatedAtMs: Long = 0L,
 ) {
+    val staffLevel: StaffRoleLevel
+        get() = if (active) StaffRoleLevel.fromLevel(roleLevel) else StaffRoleLevel.USER
+
     val hasAnyCapability: Boolean
         get() = active && (
             canManageCatalog ||
@@ -127,6 +278,17 @@ data class AdminAccessState(
     val delegatedRole: AdminRoleRecord? = null,
     val actorEmail: String = "",
 ) {
+    val actorLevel: Int
+        get() = when {
+            isSuperAdmin -> StaffRoleLevel.SUPER_ADMIN.level
+            delegatedRole?.hasAnyCapability == true ->
+                StaffRoleLevel.normalizeDelegated(delegatedRole.roleLevel)
+            else -> StaffRoleLevel.USER.level
+        }
+
+    val actorStaffLevel: StaffRoleLevel
+        get() = StaffRoleLevel.fromLevel(actorLevel)
+
     val canManageCatalog: Boolean
         get() = isSuperAdmin || (delegatedRole?.active == true && delegatedRole.canManageCatalog)
 
@@ -159,11 +321,27 @@ data class AdminAccessState(
     val hasAnyAccess: Boolean
         get() = isSuperAdmin || (delegatedRole?.hasAnyCapability == true)
 
+    fun canModerateTarget(
+        targetRole: AdminRoleRecord?,
+        isTargetSuperAdmin: Boolean = false,
+        isTargetSelf: Boolean = false,
+    ): Boolean {
+        if (isTargetSelf || isTargetSuperAdmin) return false
+        if (isSuperAdmin) return true
+        if (!canModerateUsers && !canGrantRewards) return false
+        val targetLevel = if (targetRole?.active == true && targetRole.hasAnyCapability) {
+            StaffRoleLevel.normalizeDelegated(targetRole.roleLevel)
+        } else {
+            StaffRoleLevel.USER.level
+        }
+        return actorLevel > targetLevel
+    }
+
     val roleLabel: String
         get() = when {
             isSuperAdmin -> "Super Admin"
             delegatedRole?.hasAnyCapability == true -> delegatedRole.displayLabel.ifBlank {
-                delegatedRole.templateName.ifBlank { "Admin Delegado" }
+                delegatedRole.templateName.ifBlank { actorStaffLevel.label }
             }
             else -> "Sin permisos"
         }
