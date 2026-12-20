@@ -60,6 +60,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "86192717338-d117cfu5k0b2jtmqrh7dskdog3e377cl.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.applet.lpxvef",
+            "certificate_hash": "90f02c0ee66b32b24b78036f486129d90b142dc2"
+          }
+        },
+        {
           "client_id": "86192717338-mft3hg5rvc8j6dv83d2332bdp2depvhq.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
