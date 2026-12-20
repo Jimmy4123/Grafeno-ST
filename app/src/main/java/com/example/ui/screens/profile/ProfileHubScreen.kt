@@ -110,6 +110,7 @@ import com.example.core.network.UrlSecurity
 import com.example.data.local.SavedAnimeEntity
 import com.example.data.remote.firebase.CommunityLoadState
 import com.example.domain.model.EventCtaType
+import com.example.domain.model.GenreAffinityCalculator
 import com.example.domain.model.GlobalEventAnnouncement
 import com.example.domain.model.MediaSourceType
 import com.example.domain.model.PublicUserProfile
@@ -127,6 +128,10 @@ import com.example.ui.components.ProfileHeroShowcaseCard
 import com.example.ui.components.ProfilePinnedShowcaseSection
 import com.example.ui.components.ProfileRecentActivityCard
 import com.example.ui.components.ProfileStatsSection
+import com.example.ui.components.PublicLibraryBrowserSheet
+import com.example.ui.components.PublicLibraryCarouselRow
+import com.example.ui.components.PublicLibraryViewAllButton
+import com.example.ui.components.toPublicLibraryEntry
 import com.example.ui.theme.FrostedBackdropOverlay
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.KoriPalette
@@ -180,6 +185,7 @@ fun ProfileHubScreen(
 
     var showEditSheet by remember { mutableStateOf(false) }
     var showPointsPopup by remember { mutableStateOf(false) }
+    var showLibrarySheet by remember { mutableStateOf(false) }
     var pendingPurchaseItem by remember { mutableStateOf<StoreCosmeticItem?>(null) }
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
@@ -233,6 +239,7 @@ fun ProfileHubScreen(
     val canAutoDock = activeHubTab == ProfileHubTab.MY_PROFILE &&
         !showEditSheet &&
         !showPointsPopup &&
+        !showLibrarySheet &&
         pendingPurchaseItem == null
     val isProfileScrolling = profileListState.isScrollInProgress
 
@@ -522,17 +529,20 @@ fun ProfileHubScreen(
                                 )
                             }
 
-                            // 5. Gráfica de Géneros Favoritos (solo si ya hay datos)
-                            if (ownProfile.genreStats.isNotEmpty()) {
+                            // 5. Gráfica de Géneros Favoritos (solo géneros reales normalizados)
+                            val ownGenreStats = GenreAffinityCalculator.sanitizeGenreStats(ownProfile.genreStats)
+                            if (ownGenreStats.isNotEmpty()) {
                                 item(key = "own_genre_chart") {
                                     ProfileGenreTasteSection(
-                                        genreStats = ownProfile.genreStats,
+                                        genreStats = ownGenreStats,
                                         modifier = Modifier.padding(horizontal = 16.dp),
                                     )
                                 }
                             }
 
                             // 6. Public Library Preview
+                            val visibleAllowedForHeader = ownProfile.visibleStatuses.map { it.name }.toSet()
+                            val visibleSavedCount = ownSavedAnime.count { it.watchStatus in visibleAllowedForHeader }
                             item(key = "own_library_header") {
                                 Column(
                                     modifier = Modifier.padding(horizontal = 16.dp),
@@ -543,16 +553,27 @@ fun ProfileHubScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(
-                                            text = stringResource(R.string.public_library_section),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = KoriPalette.TextPrimary,
-                                        )
-                                        Text(
-                                            text = if (ownProfile.showPublicLibrary) "Visible" else "Privada",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (ownProfile.showPublicLibrary) KoriPalette.BadgeEmerald else KoriPalette.TextMuted,
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.public_library_section),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = KoriPalette.TextPrimary,
+                                            )
+                                            Text(
+                                                text = if (ownProfile.showPublicLibrary) "Visible" else "Privada",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (ownProfile.showPublicLibrary) KoriPalette.BadgeEmerald else KoriPalette.TextMuted,
+                                            )
+                                        }
+                                        if (ownProfile.showPublicLibrary && visibleSavedCount > 0) {
+                                            PublicLibraryViewAllButton(
+                                                totalCount = visibleSavedCount,
+                                                onClick = { showLibrarySheet = true },
+                                            )
+                                        }
                                     }
 
                                     if (ownProfile.showPublicLibrary && ownSavedAnime.isNotEmpty()) {
@@ -621,11 +642,12 @@ fun ProfileHubScreen(
                                 }
                             } else {
                                 val visibleAllowed = ownProfile.visibleStatuses.map { it.name }.toSet()
-                                val filteredSaved = ownSavedAnime
+                                val filteredEntries = ownSavedAnime
                                     .filter { it.watchStatus in visibleAllowed }
                                     .filter { selectedLibraryStatus == null || it.watchStatus == selectedLibraryStatus?.name }
+                                    .map { it.toPublicLibraryEntry() }
                                 item(key = "own_library_row") {
-                                    if (filteredSaved.isEmpty()) {
+                                    if (filteredEntries.isEmpty()) {
                                         GlassCard(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -639,17 +661,12 @@ fun ProfileHubScreen(
                                             )
                                         }
                                     } else {
-                                        LazyRow(
-                                            contentPadding = PaddingValues(horizontal = 16.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            items(filteredSaved.take(18), key = { it.slug }) { anime ->
-                                                CompactSavedAnimeCard(
-                                                    anime = anime,
-                                                    onClick = { onOpenAnime(anime.slug) },
-                                                )
-                                            }
-                                        }
+                                        PublicLibraryCarouselRow(
+                                            items = filteredEntries,
+                                            onOpenAnime = onOpenAnime,
+                                            onOpenAll = { showLibrarySheet = true },
+                                            cardTestTagPrefix = "own_library_preview",
+                                        )
                                     }
                                 }
                             }
@@ -1244,6 +1261,25 @@ fun ProfileHubScreen(
             },
         )
     }
+
+    if (showLibrarySheet && ownProfile.showPublicLibrary) {
+        val visibleAllowed = remember(ownProfile.visibleStatuses) {
+            ownProfile.visibleStatuses.map { it.name }.toSet()
+        }
+        val entries = remember(ownSavedAnime, visibleAllowed) {
+            ownSavedAnime
+                .filter { it.watchStatus in visibleAllowed }
+                .map { it.toPublicLibraryEntry() }
+        }
+        PublicLibraryBrowserSheet(
+            title = stringResource(R.string.public_library_section),
+            entries = entries,
+            visibleStatuses = ownProfile.visibleStatuses,
+            initialStatus = selectedLibraryStatus,
+            onOpenAnime = onOpenAnime,
+            onDismiss = { showLibrarySheet = false },
+        )
+    }
 }
 }
 
@@ -1271,69 +1307,6 @@ private fun OwnLibraryChip(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 color = if (selected) presetTheme.onPrimaryAccent else KoriPalette.TextPrimary,
-            )
-        }
-    }
-}
-
-@Composable
-private fun CompactSavedAnimeCard(
-    anime: SavedAnimeEntity,
-    onClick: () -> Unit,
-) {
-    val presetTheme = LocalArcticTheme.current
-    val context = LocalContext.current
-    val safeUrl = remember(anime.posterUrl) { UrlSecurity.validatePublicHttpsUrl(anime.posterUrl) }
-    val statusLabel = remember(anime.watchStatus) { WatchStatus.fromName(anime.watchStatus).label }
-
-    GlassCard(
-        modifier = Modifier
-            .width(124.dp)
-            .testTag("own_library_preview_${anime.slug}"),
-        shape = RoundedCornerShape(16.dp),
-        onClick = onClick,
-        contentPadding = PaddingValues(0.dp),
-    ) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(0.74f)
-                    .background(presetTheme.glassSurfaceElevated),
-            ) {
-                if (safeUrl != null) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(safeUrl)
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = anime.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(6.dp),
-                    shape = RoundedCornerShape(8.dp),
-                    color = presetTheme.glassSurfaceElevated.copy(alpha = 0.88f),
-                ) {
-                    Text(
-                        text = statusLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = presetTheme.primaryAccent,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-            }
-            Text(
-                text = anime.title,
-                style = MaterialTheme.typography.labelMedium,
-                color = KoriPalette.TextPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(8.dp),
             )
         }
     }

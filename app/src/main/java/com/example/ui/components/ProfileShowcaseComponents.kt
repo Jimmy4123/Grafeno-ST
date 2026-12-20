@@ -1318,6 +1318,9 @@ private fun GenreDistributionChartCard(
     modifier: Modifier = Modifier,
 ) {
     val presetTheme = LocalArcticTheme.current
+    val cleanStats = remember(genreStats) {
+        com.example.domain.model.GenreAffinityCalculator.sanitizeGenreStats(genreStats)
+    }
 
     GlassCard(
         modifier = modifier
@@ -1327,14 +1330,27 @@ private fun GenreDistributionChartCard(
         contentPadding = PaddingValues(16.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text(
-                text = "Afinidad por género",
-                style = MaterialTheme.typography.titleSmall,
-                color = KoriPalette.TextPrimary,
-            )
-            if (genreStats.isEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = "Agrega títulos a tu lista para generar tu gráfica pública de géneros.",
+                    text = "Afinidad por género",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = KoriPalette.TextPrimary,
+                )
+                if (cleanStats.isNotEmpty()) {
+                    Text(
+                        text = "Top ${cleanStats.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = KoriPalette.TextMuted,
+                    )
+                }
+            }
+            if (cleanStats.isEmpty()) {
+                Text(
+                    text = "Agrega y mira títulos para calcular tu afinidad real por género.",
                     style = MaterialTheme.typography.bodySmall,
                     color = KoriPalette.TextSecondary,
                 )
@@ -1344,21 +1360,21 @@ private fun GenreDistributionChartCard(
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Donut chart
+                    // Donut chart driven by rounded affinity percentages so ring and bars stay aligned
                     val chartColors = ChartPaletteColors
                     Box(
                         modifier = Modifier.size(104.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            val total = genreStats.sumOf { it.count }.coerceAtLeast(1).toFloat()
+                            val totalPct = cleanStats.sumOf { it.percentage }.coerceAtLeast(1).toFloat()
                             val strokeW = 14.dp.toPx()
                             val inset = strokeW / 2f + 2.dp.toPx()
                             val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
                             var startAngle = -90f
-                            genreStats.forEachIndexed { idx, entry ->
-                                val sweep = (entry.count / total) * 360f
-                                val gap = if (genreStats.size > 1) 4f else 0f
+                            cleanStats.forEachIndexed { idx, entry ->
+                                val sweep = (entry.percentage / totalPct) * 360f
+                                val gap = if (cleanStats.size > 1) 4f else 0f
                                 drawArc(
                                     color = chartColors[idx % chartColors.size],
                                     startAngle = startAngle,
@@ -1371,15 +1387,18 @@ private fun GenreDistributionChartCard(
                                 startAngle += sweep
                             }
                         }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                        ) {
                             Text(
-                                text = "${genreStats.first().percentage}%",
+                                text = "${cleanStats.first().percentage}%",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = accentColor,
                             )
                             Text(
-                                text = genreStats.first().genre,
+                                text = cleanStats.first().genre,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = KoriPalette.TextMuted,
                                 maxLines = 1,
@@ -1393,7 +1412,7 @@ private fun GenreDistributionChartCard(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        genreStats.take(5).forEachIndexed { idx, entry ->
+                        cleanStats.forEachIndexed { idx, entry ->
                             val barColor = ChartPaletteColors[idx % ChartPaletteColors.size]
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(

@@ -21,6 +21,7 @@ import com.example.domain.model.BannerGradientConfig
 import com.example.domain.model.CodeRedemption
 import com.example.domain.model.CosmeticPlacementConfig
 import com.example.domain.model.EconomyConfig
+import com.example.domain.model.GenreAffinityCalculator
 import com.example.domain.model.GenreStatEntry
 import com.example.domain.model.GlobalEventAnnouncement
 import com.example.domain.model.HandleValidator
@@ -227,9 +228,79 @@ class ProfileViewModel(
         )
     }
 
+    private val attemptedGenreBackfillSlugs = mutableSetOf<String>()
+    private var lastSyncedGenreSignature: String? = null
+
     init {
         viewModelScope.launch {
             animeRepository.ensureClaimsBootstrappedForLegacyUser(currentUserId)
+        }
+        viewModelScope.launch {
+            // Backfill missing real genres for saved titles so affinity reflects actual genres
+            delay(800L)
+            val saved = animeRepository.savedAnimeFlow.first()
+            val genresMap = preferences.savedGenresMapFlow.first()
+            val missing = saved
+                .map { it.slug }
+                .filter { slug ->
+                    slug.isNotBlank() &&
+                        slug !in attemptedGenreBackfillSlugs &&
+                        GenreAffinityCalculator.normalizeGenres(genresMap[slug].orEmpty()).isEmpty()
+                }
+                .distinct()
+                .take(8)
+            for (slug in missing) {
+                attemptedGenreBackfillSlugs.add(slug)
+                runCatching {
+                    val detail = animeRepository.fetchAnimeDetail(slug, bypassCache = false)
+                    val clean = GenreAffinityCalculator.normalizeGenres(detail.genres)
+                    if (clean.isNotEmpty()) {
+                        preferences.saveAnimeGenres(detail.slug, clean)
+                        if (detail.slug != slug) {
+                            preferences.saveAnimeGenres(slug, clean)
+                        }
+                    }
+                }
+                delay(200L)
+            }
+        }
+        if (!isGuest) {
+            viewModelScope.launch {
+                combine(
+                    remoteOwnProfileFlow,
+                    derivedActivityFlow,
+                ) { remoteState, snapshot ->
+                    val remote = (remoteState as? CommunityLoadState.Success)?.data ?: return@combine null
+                    val computed = GenreAffinityCalculator.computeAffinity(
+                        saved = snapshot.saved,
+                        history = snapshot.history,
+                        genresMap = snapshot.genresMap,
+                        pinnedSlugs = remote.pinnedFavorites.map { it.slug }.toSet(),
+                    )
+                    val sanitizedRemote = GenreAffinityCalculator.sanitizeGenreStats(remote.genreStats)
+                    val target = computed.ifEmpty { sanitizedRemote }
+                    if (!GenreAffinityCalculator.hasMeaningfulDifference(remote.genreStats, target)) {
+                        return@combine null
+                    }
+                    target
+                }.collect { targetGenres ->
+                    if (targetGenres == null) return@collect
+                    val signature = targetGenres.joinToString("|") { "${it.genre}:${it.count}:${it.percentage}" }
+                    if (signature == lastSyncedGenreSignature) return@collect
+                    lastSyncedGenreSignature = signature
+                    val payload = mapOf<String, Any>(
+                        "genreStats" to targetGenres.take(6).map { entry ->
+                            mapOf(
+                                "genre" to entry.genre.take(32),
+                                "count" to entry.count.coerceAtLeast(0),
+                                "percentage" to entry.percentage.coerceIn(0, 100),
+                            )
+                        },
+                        "updatedAtMs" to System.currentTimeMillis(),
+                    )
+                    communityRepo.updatePublicProfileFields(currentUserId, payload)
+                }
+            }
         }
     }
 
@@ -255,8 +326,14 @@ class ProfileViewModel(
             !isGuest -> Firebase.auth.currentUser?.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: "Explorador"
             else -> "Explorador"
         }
-        val computedGenres = buildGenreStats(snapshot.saved, snapshot.genresMap)
-            .ifEmpty { base.genreStats }
+        val computedGenres = GenreAffinityCalculator.computeAffinity(
+            saved = snapshot.saved,
+            history = snapshot.history,
+            genresMap = snapshot.genresMap,
+            pinnedSlugs = base.pinnedFavorites.map { it.slug }.toSet(),
+        ).ifEmpty {
+            GenreAffinityCalculator.sanitizeGenreStats(base.genreStats)
+        }
         val latestWatch = snapshot.history.maxByOrNull { it.watchedAt }
         val latestSaved = snapshot.saved.maxByOrNull { it.updatedAt }
         val recentTitle = when {
@@ -1262,37 +1339,6 @@ class ProfileViewModel(
             .filter { it.isFreeStarter }
             .map { it.itemId }
             .toSet()
-
-    private fun buildGenreStats(
-        saved: List<SavedAnimeEntity>,
-        genresMap: Map<String, List<String>>,
-    ): List<GenreStatEntry> {
-        if (saved.isEmpty()) return emptyList()
-        val counts = linkedMapOf<String, Int>()
-        saved.forEach { entity ->
-            val genres = genresMap[entity.slug].orEmpty()
-            if (genres.isNotEmpty()) {
-                genres.forEach { genre ->
-                    val label = genre.trim()
-                    if (label.isNotEmpty()) {
-                        counts[label] = (counts[label] ?: 0) + 1
-                    }
-                }
-            } else {
-                val cat = entity.categoryName.trim().ifBlank { "TV Anime" }
-                counts[cat] = (counts[cat] ?: 0) + 1
-            }
-        }
-        val sorted = counts.entries.sortedByDescending { it.value }.take(5)
-        val total = sorted.sumOf { it.value }.coerceAtLeast(1)
-        return sorted.map { entry ->
-            GenreStatEntry(
-                genre = entry.key,
-                count = entry.value,
-                percentage = ((entry.value * 100f) / total).toInt().coerceIn(1, 100),
-            )
-        }
-    }
 
     companion object {
         fun factory(

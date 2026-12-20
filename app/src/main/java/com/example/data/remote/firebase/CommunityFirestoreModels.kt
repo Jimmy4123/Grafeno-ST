@@ -345,7 +345,10 @@ data class PublicUserProfileDoc(
             }.distinct().ifEmpty { WatchStatus.entries },
             badges = badges.filter { it.isNotBlank() && !it.equals("Otaku", ignoreCase = true) }.take(4),
             pinnedFavorites = pinnedFavorites.mapNotNull(::pinnedFavoriteFromMap).take(5),
-            genreStats = genreStats.mapNotNull(::genreStatFromMap).take(6),
+            genreStats = com.example.domain.model.GenreAffinityCalculator.sanitizeGenreStats(
+                genreStats.mapNotNull(::genreStatFromMap),
+                maxEntries = 6,
+            ),
             recentActivityTitle = recentActivityTitle,
             recentActivityDetail = recentActivityDetail,
             totalWatchMinutes = totalWatchMinutes.toInt().coerceAtLeast(0),
@@ -399,7 +402,10 @@ data class PublicUserProfileDoc(
                 visibleStatuses = safeStatuses,
                 badges = safeBadges,
                 pinnedFavorites = profile.pinnedFavorites.take(5).map { it.toFirestoreMap() },
-                genreStats = profile.genreStats.take(6).map { it.toFirestoreMap() },
+                genreStats = com.example.domain.model.GenreAffinityCalculator.sanitizeGenreStats(
+                    profile.genreStats,
+                    maxEntries = 6,
+                ).map { it.toFirestoreMap() },
                 recentActivityTitle = profile.recentActivityTitle.trim().take(240),
                 recentActivityDetail = profile.recentActivityDetail.trim().take(160),
                 totalWatchMinutes = profile.totalWatchMinutes.toLong().coerceIn(0L, 10_000_000L),

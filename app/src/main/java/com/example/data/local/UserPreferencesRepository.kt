@@ -245,7 +245,9 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun saveAnimeGenres(slug: String, genres: List<String>) {
         val cleanSlug = slug.trim()
-        val cleanGenres = genres.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(8)
+        val cleanGenres = com.example.domain.model.GenreAffinityCalculator
+            .normalizeGenres(genres)
+            .take(8)
         if (cleanSlug.isEmpty() || cleanGenres.isEmpty()) return
         context.settingsDataStore.edit { prefs ->
             val existing = prefs[Keys.SAVED_GENRES_MAP_JSON]
@@ -580,7 +582,8 @@ class UserPreferencesRepository(private val context: Context) {
                             if (g.isNotEmpty()) add(g)
                         }
                     }
-                    if (list.isNotEmpty()) put(slug, list)
+                    val normalized = com.example.domain.model.GenreAffinityCalculator.normalizeGenres(list)
+                    if (normalized.isNotEmpty()) put(slug, normalized)
                 }
             }
         }.getOrElse { emptyMap() }

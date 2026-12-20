@@ -1,8 +1,6 @@
 package com.example.ui.screens.detail
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -431,7 +429,7 @@ fun AnimeDetailScreen(
                 }
             }
 
-                // Floating Sticky Top Navigation Bar (frosted backdrop prevents scrolled content bleed)
+                // Floating transparent top controls (no enclosing container or backdrop scrim)
                 DetailTopOverlayBar(
                     detail = detail,
                     activeStatus = activeStatus,
@@ -469,12 +467,6 @@ private fun DetailTopOverlayBar(
     val preset = LocalArcticTheme.current
     var showStatusMenu by remember { mutableStateOf(false) }
 
-    val scrimAlpha by animateFloatAsState(
-        targetValue = if (isScrolled) 1f else 0f,
-        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-        label = "detail_topbar_scrim",
-    )
-
     val categoryBadgeLabel = when (TelemetryCategory.fromCategoryId(detail.categoryId)) {
         TelemetryCategory.MOVIES -> "PELÍCULAS"
         TelemetryCategory.SERIES -> "SERIES"
@@ -486,147 +478,120 @@ private fun DetailTopOverlayBar(
         TelemetryCategory.OVAS_SPECIALS -> Icons.Rounded.VideoLibrary
     }
 
-    Column(modifier = modifier.fillMaxWidth()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(preset.bgTop.copy(alpha = 0.96f * scrimAlpha)),
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FloatingBackButton(
-                    onBack = onBack,
-                    elevatedSurface = isScrolled,
-                )
+            FloatingBackButton(onBack = onBack)
 
-                AnimatedContent(
-                    targetState = isScrolled,
-                    transitionSpec = {
-                        fadeIn(tween(220)) togetherWith fadeOut(tween(180))
-                    },
-                    label = "detail_topbar_title_badge",
-                ) { scrolled ->
-                    if (scrolled) {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = preset.glassSurfaceElevated.copy(alpha = 0.92f),
-                            border = BorderStroke(1.dp, preset.glassBorder),
+            AnimatedContent(
+                targetState = isScrolled,
+                transitionSpec = {
+                    fadeIn(tween(220)) togetherWith fadeOut(tween(180))
+                },
+                label = "detail_topbar_title_badge",
+            ) { scrolled ->
+                if (scrolled) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = KoriPalette.MediaOverlaySurface,
+                        border = BorderStroke(1.dp, KoriPalette.MediaOverlayBorder),
+                    ) {
+                        Text(
+                            text = detail.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = KoriPalette.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = KoriPalette.MediaOverlaySurface,
+                        border = BorderStroke(1.dp, KoriPalette.MediaOverlayBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            Icon(
+                                imageVector = categoryIcon,
+                                contentDescription = null,
+                                tint = preset.primaryAccent,
+                                modifier = Modifier.size(16.dp),
+                            )
                             Text(
-                                text = detail.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
+                                text = categoryBadgeLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Medium,
+                                ),
                                 color = KoriPalette.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             )
                         }
-                    } else {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = KoriPalette.MediaOverlaySurface,
-                            border = BorderStroke(1.dp, KoriPalette.MediaOverlayBorder),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    imageVector = categoryIcon,
-                                    contentDescription = null,
-                                    tint = preset.primaryAccent,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = categoryBadgeLabel,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontWeight = FontWeight.Medium,
-                                    ),
-                                    color = KoriPalette.TextPrimary,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Top-Right Favorites / Watchlist Button
-            Box {
-                Surface(
-                    modifier = Modifier.size(48.dp),
-                    shape = CircleShape,
-                    color = when {
-                        activeStatus != null -> preset.activePillBg
-                        isScrolled -> preset.glassSurfaceElevated.copy(alpha = 0.92f)
-                        else -> KoriPalette.MediaOverlaySurface
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (activeStatus != null) preset.primaryAccent else KoriPalette.MediaOverlayBorder,
-                    ),
-                ) {
-                    IconButton(
-                        onClick = { showStatusMenu = true },
-                        modifier = Modifier.testTag("detail_watchlist_menu"),
-                    ) {
-                        Icon(
-                            imageVector = if (activeStatus != null) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
-                            contentDescription = "Favoritos y Mi Lista",
-                            tint = if (activeStatus != null) preset.primaryAccent else KoriPalette.TextPrimary,
-                        )
-                    }
-                }
-
-                DropdownMenu(
-                    expanded = showStatusMenu,
-                    onDismissRequest = { showStatusMenu = false },
-                ) {
-                    WatchStatus.entries.forEach { status ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (activeStatus == status) "✓ ${status.label} (Quitar)" else status.label,
-                                )
-                            },
-                            onClick = {
-                                showStatusMenu = false
-                                onSelectWatchStatus(status)
-                            },
-                        )
                     }
                 }
             }
         }
-    }
-        if (scrimAlpha > 0.01f) {
-            HorizontalDivider(
-                color = preset.glassBorder.copy(alpha = 0.45f * scrimAlpha),
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(14.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to preset.bgTop.copy(alpha = 0.55f * scrimAlpha),
-                            1.0f to Color.Transparent,
-                        ),
-                    ),
-            )
+
+        // Top-Right Favorites / Watchlist Button
+        Box {
+            Surface(
+                modifier = Modifier.size(48.dp),
+                shape = CircleShape,
+                color = if (activeStatus != null) {
+                    preset.activePillBg
+                } else {
+                    KoriPalette.MediaOverlaySurface
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (activeStatus != null) preset.primaryAccent else KoriPalette.MediaOverlayBorder,
+                ),
+            ) {
+                IconButton(
+                    onClick = { showStatusMenu = true },
+                    modifier = Modifier.testTag("detail_watchlist_menu"),
+                ) {
+                    Icon(
+                        imageVector = if (activeStatus != null) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+                        contentDescription = "Favoritos y Mi Lista",
+                        tint = if (activeStatus != null) preset.primaryAccent else KoriPalette.TextPrimary,
+                    )
+                }
+            }
+
+            DropdownMenu(
+                expanded = showStatusMenu,
+                onDismissRequest = { showStatusMenu = false },
+            ) {
+                WatchStatus.entries.forEach { status ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (activeStatus == status) "✓ ${status.label} (Quitar)" else status.label,
+                            )
+                        },
+                        onClick = {
+                            showStatusMenu = false
+                            onSelectWatchStatus(status)
+                        },
+                    )
+                }
+            }
         }
     }
 }
@@ -744,17 +709,11 @@ private fun HeroBannerHeader(
 private fun FloatingBackButton(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-    elevatedSurface: Boolean = false,
 ) {
-    val preset = LocalArcticTheme.current
     Surface(
         modifier = modifier.size(48.dp),
         shape = CircleShape,
-        color = if (elevatedSurface) {
-            preset.glassSurfaceElevated.copy(alpha = 0.92f)
-        } else {
-            KoriPalette.MediaOverlaySurface
-        },
+        color = KoriPalette.MediaOverlaySurface,
         border = BorderStroke(1.dp, KoriPalette.MediaOverlayBorder),
     ) {
         IconButton(

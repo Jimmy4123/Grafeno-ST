@@ -215,8 +215,7 @@ object NuxtHtmlParser {
         val categoryName = categoryObj?.let { extractTopLevelStringProperty(it, "name") }
             ?: AnimeCategory.fromId(categoryId).label
 
-        val genres = extractStringArrayProperty(mediaScope, "genres")
-            .ifEmpty { extractGenresFromObjectArray(mediaScope) }
+        val genres = extractNormalizedGenres(mediaScope)
 
         val explicitPoster = extractPosterUrl(mediaScope, baseUrl)
             ?: extractOgImage(html, baseUrl)
@@ -374,8 +373,7 @@ object NuxtHtmlParser {
         val year = extractTopLevelIntProperty(topLevel, "year")
             ?: extractTopLevelIntProperty(topLevel, "releaseYear")
             ?: extractYearFromDateProperty(topLevel)
-        val genres = extractStringArrayProperty(obj, "genres")
-            .ifEmpty { extractGenresFromObjectArray(obj) }
+        val genres = extractNormalizedGenres(obj)
         val posterUrl = extractPosterUrl(obj, baseUrl) ?: buildDefaultPosterUrl(id, baseUrl)
 
         return AnimeSummary(
@@ -1040,8 +1038,17 @@ object NuxtHtmlParser {
         return quotedItemRegex.findAll(array).map { unescapeJsString(it.groupValues[1]) }.toList()
     }
 
+    private fun extractNormalizedGenres(obj: String): List<String> {
+        val raw = extractGenresFromObjectArray(obj)
+            .ifEmpty { extractStringArrayProperty(obj, "genres") }
+        return com.example.domain.model.GenreAffinityCalculator.normalizeGenres(raw)
+    }
+
     private fun extractGenresFromObjectArray(obj: String): List<String> {
-        val array = extractBalancedArrayAfterToken(obj, "genres:") ?: return emptyList()
+        val array = extractBalancedArrayAfterToken(obj, "genres:")
+            ?: extractBalancedArrayAfterToken(obj, "\"genres\":")
+            ?: return emptyList()
+        if (!array.contains('{')) return emptyList()
         return splitTopLevelObjects(array).mapNotNull {
             extractTopLevelStringProperty(stripNestedContainers(it), "name")
         }

@@ -13,10 +13,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -32,8 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,10 +46,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -65,13 +59,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import kotlin.math.sqrt
 import com.example.R
-import com.example.core.network.UrlSecurity
 import com.example.data.remote.firebase.CommunityLoadState
-import com.example.domain.model.PublicLibraryItem
+import com.example.domain.model.GenreAffinityCalculator
 import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.WatchStatus
 import com.example.ui.components.ProfileBannerAudioPlayer
@@ -80,6 +71,10 @@ import com.example.ui.components.ProfileHeroShowcaseCard
 import com.example.ui.components.ProfilePinnedShowcaseSection
 import com.example.ui.components.ProfileRecentActivityCard
 import com.example.ui.components.ProfileStatsSection
+import com.example.ui.components.PublicLibraryBrowserSheet
+import com.example.ui.components.PublicLibraryCarouselRow
+import com.example.ui.components.PublicLibraryViewAllButton
+import com.example.ui.components.toPublicLibraryEntry
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalArcticTheme
@@ -99,6 +94,7 @@ fun PublicProfileScreen(
     val profileState by profileFlow.collectAsStateWithLifecycle(initialValue = CommunityLoadState.Loading)
     val libraryState by libraryFlow.collectAsStateWithLifecycle(initialValue = CommunityLoadState.Loading)
     var selectedStatus by remember { mutableStateOf<WatchStatus?>(null) }
+    var showLibrarySheet by remember { mutableStateOf(false) }
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -154,11 +150,16 @@ fun PublicProfileScreen(
                     )
 
                     val rawItems = (libraryState as? CommunityLoadState.Success)?.data.orEmpty()
-                    val filteredItems = remember(rawItems, selectedStatus) {
-                        if (selectedStatus == null) rawItems
-                        else rawItems.filter { it.watchStatus == selectedStatus }
+                    val allEntries = remember(rawItems) {
+                        rawItems.map { it.toPublicLibraryEntry() }
                     }
-                    val libraryRows = remember(filteredItems) { filteredItems.chunked(2) }
+                    val filteredEntries = remember(allEntries, selectedStatus) {
+                        if (selectedStatus == null) allEntries
+                        else allEntries.filter { it.watchStatus == selectedStatus }
+                    }
+                    val sanitizedGenreStats = remember(user.genreStats) {
+                        GenreAffinityCalculator.sanitizeGenreStats(user.genreStats)
+                    }
 
                     LazyColumn(
                         modifier = Modifier
@@ -204,11 +205,11 @@ fun PublicProfileScreen(
                             )
                         }
 
-                        // 5. Genre Taste Chart
-                        if (user.genreStats.isNotEmpty()) {
+                        // 5. Genre Taste Chart (real genres only; hides legacy format-only data)
+                        if (sanitizedGenreStats.isNotEmpty()) {
                             item(key = "public_genre_chart") {
                                 ProfileGenreTasteSection(
-                                    genreStats = user.genreStats,
+                                    genreStats = sanitizedGenreStats,
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 )
                             }
@@ -220,11 +221,23 @@ fun PublicProfileScreen(
                                 modifier = Modifier.padding(horizontal = 16.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = stringResource(R.string.public_library_section),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = KoriPalette.TextPrimary,
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.public_library_section),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = KoriPalette.TextPrimary,
+                                    )
+                                    if (user.showPublicLibrary && allEntries.isNotEmpty()) {
+                                        PublicLibraryViewAllButton(
+                                            totalCount = allEntries.size,
+                                            onClick = { showLibrarySheet = true },
+                                        )
+                                    }
+                                }
                                 if (user.showPublicLibrary) {
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         item {
@@ -283,7 +296,7 @@ fun PublicProfileScreen(
                                     CircularProgressIndicator(color = presetTheme.primaryAccent)
                                 }
                             }
-                        } else if (filteredItems.isEmpty()) {
+                        } else if (filteredEntries.isEmpty()) {
                             item(key = "public_library_empty") {
                                 GlassCard(
                                     modifier = Modifier
@@ -299,29 +312,26 @@ fun PublicProfileScreen(
                                 }
                             }
                         } else {
-                            items(
-                                items = libraryRows,
-                                key = { row -> "public_row_${row.joinToString("_") { it.slug }}" },
-                            ) { rowItems ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    rowItems.forEach { item ->
-                                        PublicLibraryAnimeCard(
-                                            item = item,
-                                            onClick = { onOpenAnime(item.slug) },
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                    if (rowItems.size == 1) {
-                                        Spacer(modifier = Modifier.weight(1f))
-                                    }
-                                }
+                            item(key = "public_library_carousel") {
+                                PublicLibraryCarouselRow(
+                                    items = filteredEntries,
+                                    onOpenAnime = onOpenAnime,
+                                    onOpenAll = { showLibrarySheet = true },
+                                    cardTestTagPrefix = "public_anime",
+                                )
                             }
                         }
+                    }
+
+                    if (showLibrarySheet && user.showPublicLibrary) {
+                        PublicLibraryBrowserSheet(
+                            title = stringResource(R.string.public_library_section),
+                            entries = allEntries,
+                            visibleStatuses = user.visibleStatuses,
+                            initialStatus = selectedStatus,
+                            onOpenAnime = onOpenAnime,
+                            onDismiss = { showLibrarySheet = false },
+                        )
                     }
                 }
             }
@@ -459,131 +469,6 @@ private fun StatusFilterChip(
                 style = MaterialTheme.typography.labelLarge,
                 color = if (selected) presetTheme.onPrimaryAccent else KoriPalette.TextPrimary,
             )
-        }
-    }
-}
-
-@Composable
-private fun PublicLibraryAnimeCard(
-    item: PublicLibraryItem,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val presetTheme = LocalArcticTheme.current
-    val context = LocalContext.current
-    val safePoster = remember(item.posterUrl) { UrlSecurity.validatePublicHttpsUrl(item.posterUrl) }
-
-    GlassCard(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("public_anime_${item.slug}"),
-        shape = RoundedCornerShape(18.dp),
-        onClick = onClick,
-        contentPadding = PaddingValues(0.dp),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(0.72f)
-                    .background(presetTheme.glassSurfaceElevated),
-            ) {
-                if (safePoster != null) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(safePoster)
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Movie,
-                        contentDescription = null,
-                        tint = KoriPalette.TextMuted,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .size(32.dp),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
-                            ),
-                        ),
-                )
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    color = presetTheme.glassSurfaceElevated.copy(alpha = 0.9f),
-                ) {
-                    Text(
-                        text = item.watchStatus.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = presetTheme.primaryAccent,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-                item.score?.let { sc ->
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(8.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        color = KoriPalette.MediaOverlaySurface,
-                        border = BorderStroke(0.8.dp, KoriPalette.MediaOverlayBorder),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Star,
-                                contentDescription = null,
-                                tint = KoriPalette.BadgeAmber,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                text = String.format("%.1f", sc),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = KoriPalette.TextPrimary,
-                            )
-                        }
-                    }
-                }
-            }
-            Column(
-                modifier = Modifier.padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = KoriPalette.TextPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = buildString {
-                        append(item.categoryName)
-                        if (item.lastWatchedEpisode > 0) {
-                            append(" • Ep. ${item.lastWatchedEpisode}")
-                        }
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = KoriPalette.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
         }
     }
 }

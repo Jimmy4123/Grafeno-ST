@@ -453,22 +453,43 @@ class FirestoreSyncCoordinator(
                 return
             }
             val existingRemote = existingRemoteResult.getOrNull()
+            val genresMap = preferences.savedGenresMapFlow.first()
+            val historySnapshot = dao.observeHistory().first()
+            val computedGenreStats = com.example.domain.model.GenreAffinityCalculator.computeAffinity(
+                saved = saved,
+                history = historySnapshot,
+                genresMap = genresMap,
+                pinnedSlugs = existingRemote?.pinnedFavorites?.map { it.slug }?.toSet().orEmpty(),
+            )
             val savedProfile = if (existingRemote != null) {
                 val now = System.currentTimeMillis()
-                // Only update counters on sync; never overwrite avatar, banner, frame, audio, or adminIdentity
-                val countsUpdate = mapOf<String, Any>(
+                // Only update counters and derived genre affinity on sync; never overwrite avatar, banner, frame, audio, or adminIdentity
+                val countsUpdate = mutableMapOf<String, Any>(
                     "savedCount" to saved.size.toLong(),
                     "watchingCount" to watchingCount.toLong(),
                     "completedCount" to completedCount.toLong(),
                     "watchedEpisodesCount" to historyCount.toLong(),
                     "updatedAtMs" to now,
                 )
+                val genrePayload = computedGenreStats.ifEmpty {
+                    com.example.domain.model.GenreAffinityCalculator.sanitizeGenreStats(existingRemote.genreStats)
+                }
+                if (com.example.domain.model.GenreAffinityCalculator.hasMeaningfulDifference(existingRemote.genreStats, genrePayload)) {
+                    countsUpdate["genreStats"] = genrePayload.take(6).map { entry ->
+                        mapOf(
+                            "genre" to entry.genre.take(32),
+                            "count" to entry.count.coerceAtLeast(0),
+                            "percentage" to entry.percentage.coerceIn(0, 100),
+                        )
+                    }
+                }
                 val patchRes = repo.updatePublicProfileFields(uid, countsUpdate)
                 if (patchRes.isFailure) {
                     Log.w("FirestoreSync", "Counts-only update failed for $uid: ${patchRes.exceptionOrNull()?.message}")
                 }
                 val hydrated = existingRemote.copy(
                     userId = uid,
+                    genreStats = genrePayload,
                     savedCount = saved.size,
                     watchingCount = watchingCount,
                     completedCount = completedCount,
@@ -798,19 +819,36 @@ class FirestoreSyncCoordinator(
     private suspend fun syncPublicProfileCountsOnly(
         uid: String,
         repo: CommunityProfileRepository,
-        @Suppress("UNUSED_PARAMETER") profile: PublicUserProfile,
+        profile: PublicUserProfile,
     ) {
         val saved = dao.observeSavedAnime().first()
-        val historyCount = dao.observeHistory().first().size
+        val history = dao.observeHistory().first()
+        val genresMap = preferences.savedGenresMapFlow.first()
+        val computedGenres = com.example.domain.model.GenreAffinityCalculator.computeAffinity(
+            saved = saved,
+            history = history,
+            genresMap = genresMap,
+            pinnedSlugs = profile.pinnedFavorites.map { it.slug }.toSet(),
+        )
+        val fields = mutableMapOf<String, Any>(
+            "savedCount" to saved.size.toLong(),
+            "watchingCount" to saved.count { it.watchStatus == WatchStatus.WATCHING.name }.toLong(),
+            "completedCount" to saved.count { it.watchStatus == WatchStatus.COMPLETED.name }.toLong(),
+            "watchedEpisodesCount" to history.size.toLong(),
+            "updatedAtMs" to System.currentTimeMillis(),
+        )
+        if (computedGenres.isNotEmpty() || com.example.domain.model.GenreAffinityCalculator.hasMeaningfulDifference(profile.genreStats, emptyList())) {
+            fields["genreStats"] = computedGenres.take(6).map { entry ->
+                mapOf(
+                    "genre" to entry.genre.take(32),
+                    "count" to entry.count.coerceAtLeast(0),
+                    "percentage" to entry.percentage.coerceIn(0, 100),
+                )
+            }
+        }
         val res = repo.updatePublicProfileFields(
             userId = uid,
-            fields = mapOf(
-                "savedCount" to saved.size.toLong(),
-                "watchingCount" to saved.count { it.watchStatus == WatchStatus.WATCHING.name }.toLong(),
-                "completedCount" to saved.count { it.watchStatus == WatchStatus.COMPLETED.name }.toLong(),
-                "watchedEpisodesCount" to historyCount.toLong(),
-                "updatedAtMs" to System.currentTimeMillis(),
-            ),
+            fields = fields,
         )
         if (res.isFailure) {
             Log.w("FirestoreSync", "Counts patch failed for $uid: ${res.exceptionOrNull()?.message}")
