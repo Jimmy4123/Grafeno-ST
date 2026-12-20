@@ -320,13 +320,14 @@ class ServerPrewarmEngine(
                                 healthMap[serverKeyFor(source)]?.computeHealthScore(now)
                                     ?: ServerPriority.defaultPriorityScore(source)
                             }
-                            val resolved = withTimeoutOrNull(probeTimeoutMs) {
+                            val timedOut = withTimeoutOrNull(probeTimeoutMs) {
                                 remote.resolveAndProbeSource(
                                     baseUrl = baseUrl,
                                     source = source,
                                     priorHealthScore = priorScore,
                                 )
-                            } ?: PreparedServerEntry(
+                            }
+                            val resolved = timedOut ?: PreparedServerEntry(
                                 source = source,
                                 playback = ResolvedPlayback.WebEmbed(
                                     embedUrl = source.url,
@@ -334,13 +335,15 @@ class ServerPrewarmEngine(
                                     source = source,
                                 ),
                                 healthState = ServerHealthState.EMBED_READY,
-                                statusCode = 408,
-                                latencyMs = probeTimeoutMs,
-                                healthScore = priorScore * 0.5f,
-                                diagnosticNote = "Iframe directo (sondeo lento)",
+                                statusCode = null,
+                                latencyMs = null,
+                                healthScore = priorScore * 0.75f,
+                                diagnosticNote = "Iframe listo (sondeo omitido)",
                             )
 
-                            recordProbeOutcome(resolved)
+                            if (timedOut != null) {
+                                recordProbeOutcome(resolved)
+                            }
 
                             val sortedSnapshot = listMutex.withLock {
                                 workingList[idx] = resolved
@@ -381,9 +384,12 @@ class ServerPrewarmEngine(
         failedSource: VideoSource,
         statusCode: Int = 404,
         reason: String = "Error de reproducción",
+        invalidatePlaybackInCache: Boolean = (statusCode == 404 || statusCode == 410),
     ) {
         val serverKey = serverKeyFor(failedSource)
         val host = ServerPriority.extractHost(failedSource.url)
+        val isSoftTimeout = statusCode == 408 && !invalidatePlaybackInCache
+        val appliedCooldownMs = if (isSoftTimeout) 30_000L else cooldownDurationMs
         healthMutex.withLock {
             val existing = dao.getServerHealth(serverKey)
             val now = System.currentTimeMillis()
@@ -397,7 +403,7 @@ class ServerPrewarmEngine(
                     lastStatusCode = statusCode,
                     avgLatencyMs = existing?.avgLatencyMs ?: 0L,
                     lastCheckedAt = now,
-                    cooldownUntil = now + cooldownDurationMs,
+                    cooldownUntil = now + appliedCooldownMs,
                 ),
             )
         }
@@ -406,13 +412,22 @@ class ServerPrewarmEngine(
         preparedCache[key]?.let { cached ->
             val updated = cached.entries.map { entry ->
                 if (entry.source.url == failedSource.url) {
-                    entry.copy(
-                        playback = null,
-                        healthState = ServerHealthState.UNHEALTHY,
-                        statusCode = statusCode,
-                        healthScore = 0f,
-                        diagnosticNote = reason,
-                    )
+                    if (invalidatePlaybackInCache) {
+                        entry.copy(
+                            playback = null,
+                            healthState = ServerHealthState.UNHEALTHY,
+                            statusCode = statusCode,
+                            healthScore = 0f,
+                            diagnosticNote = reason,
+                        )
+                    } else {
+                        // Keep playback usable manually in case the soft timeout was transient
+                        entry.copy(
+                            statusCode = statusCode,
+                            healthScore = (entry.healthScore * 0.5f).coerceAtLeast(0.15f),
+                            diagnosticNote = "$reason (disponible manualmente)",
+                        )
+                    }
                 } else {
                     entry
                 }

@@ -86,6 +86,7 @@ class AppContainer(application: Application) {
 
     fun clearMemoryCaches(aggressive: Boolean) {
         prewarmEngine.clearMemoryCaches()
+        com.example.core.media.BannerMediaCache.cancelPendingPrefetches()
         if (aggressive) {
             videoPreloadManager.cancelPendingPreloads()
             com.example.ui.components.clearCosmeticCaches()
@@ -97,6 +98,20 @@ class AppContainer(application: Application) {
             adminControlRepository.observeEconomyConfig().collect { state ->
                 if (state is CommunityLoadState.Success) {
                     animeRepository.activeEconomyConfig = state.data
+                }
+            }
+        }
+        appScope.launch {
+            val uid = Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: "guest"
+            preferencesRepository.localProfileFlowFor(uid).collect { profile ->
+                if (profile.bannerType == com.example.domain.model.MediaSourceType.HTTPS_URL &&
+                    com.example.core.media.ProfileMediaFormatUtils.isVideoUrl(profile.bannerValue)
+                ) {
+                    com.example.core.media.BannerMediaCache.prefetchBannerAsync(
+                        context = application,
+                        rawUrl = profile.bannerValue,
+                        isHighPriority = true,
+                    )
                 }
             }
         }

@@ -214,6 +214,7 @@ class AnimeRepository(
         slug: String,
         episodeNumber: Int,
         preferredAudio: AudioTrackType? = null,
+        preloadMedia: Boolean = false,
     ) {
         val settings = currentSettings()
         val targetAudio = preferredAudio ?: settings.preferredAudio
@@ -245,9 +246,19 @@ class AnimeRepository(
                     bypassCache = false,
                     onProgressiveUpdate = {},
                 )
-                preloadPreparedDirectStreams(prepared, maxStreams = 2)
+                if (preloadMedia) {
+                    preloadPreparedDirectStreams(prepared, maxStreams = 1)
+                }
             }
         }
+    }
+
+    fun cancelPendingVideoPreloads() {
+        videoPreloadManager.cancelPendingPreloads()
+    }
+
+    fun setActivePlaybackUrl(streamUrl: String?) {
+        videoPreloadManager.setActivePlaybackUrl(streamUrl)
     }
 
     fun preloadPreparedDirectStreams(
@@ -294,7 +305,7 @@ class AnimeRepository(
             )
             val altEmbeds = epSources.embedsFor(altAudio)
             if (altEmbeds.isNotEmpty()) {
-                val preparedAlt = prewarmEngine.prepareServersParallel(
+                prewarmEngine.prepareServersParallel(
                     baseUrl = settings.baseUrl,
                     slug = slug,
                     episodeNumber = episodeNumber,
@@ -304,7 +315,6 @@ class AnimeRepository(
                     bypassCache = false,
                     onProgressiveUpdate = {},
                 )
-                preloadPreparedDirectStreams(preparedAlt, maxStreams = 1)
             }
         }
     }
@@ -318,6 +328,7 @@ class AnimeRepository(
             slug = slug,
             episodeNumber = nextEpisode,
             preferredAudio = preferredAudio,
+            preloadMedia = false,
         )
     }
 
@@ -328,6 +339,7 @@ class AnimeRepository(
         source: VideoSource,
         statusCode: Int = 404,
         reason: String = "Error de flujo",
+        invalidatePlaybackInCache: Boolean = (statusCode == 404 || statusCode == 410),
     ) {
         prewarmEngine.reportPlaybackFailure(
             slug = slug,
@@ -336,6 +348,7 @@ class AnimeRepository(
             failedSource = source,
             statusCode = statusCode,
             reason = reason,
+            invalidatePlaybackInCache = invalidatePlaybackInCache,
         )
     }
 

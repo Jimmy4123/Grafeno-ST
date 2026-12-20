@@ -28,6 +28,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Gestor acotado de caché y precarga multimedia para streams directos (HLS/MP4).
@@ -35,7 +36,7 @@ import java.util.concurrent.ConcurrentHashMap
  * - Usa una única instancia de [SimpleCache] en disco con política LRU (48 MB en dispositivos
  *   de poca RAM, 128 MB en estándar) compartida entre la precarga y ExoPlayer.
  * - Ajusta automáticamente el presupuesto de bytes según si la red es medida o no medida.
- * - Limita la concurrencia a 2 tareas simultáneas para no competir con la reproducción activa.
+ * - Evita competir con el stream en reproducción activa y limita la concurrencia a 1 tarea.
  */
 @OptIn(UnstableApi::class)
 class VideoPreloadManager(
@@ -44,9 +45,10 @@ class VideoPreloadManager(
 ) {
     private val appContext = context.applicationContext
     private val preloadScope = CoroutineScope(SupervisorJob() + AppDispatchers.io)
-    private val concurrencyGate = Semaphore(permits = 2)
+    private val concurrencyGate = Semaphore(permits = 1)
     private val inFlightJobs = ConcurrentHashMap<String, Job>()
     private val recentlyPreloadedAt = ConcurrentHashMap<String, Long>()
+    private val activePlaybackUrl = AtomicReference<String?>(null)
 
     private val isLowRamDevice: Boolean by lazy {
         val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -92,8 +94,20 @@ class VideoPreloadManager(
     }
 
     /**
-     * Precarga en segundo plano un stream directo (manifest + primeros segmentos HLS o cabecera MP4).
-     * Deduplica peticiones recientes dentro de una ventana de 10 minutos.
+     * Marca el stream actualmente en reproducción para evitar que la precarga en segundo plano
+     * escriba concurrentemente sobre el mismo [SimpleCache] y genere bloqueos o microcortes.
+     */
+    fun setActivePlaybackUrl(streamUrl: String?) {
+        val normalized = streamUrl?.let { UrlSecurity.validatePublicHttpsUrl(it) }
+        activePlaybackUrl.set(normalized)
+        if (normalized != null) {
+            inFlightJobs.remove(normalized)?.cancel()
+        }
+    }
+
+    /**
+     * Precarga en segundo plano un stream directo (manifest + primer segmento HLS o cabecera MP4).
+     * Deduplica peticiones recientes dentro de una ventana de 10 minutos y nunca compite con el stream activo.
      */
     fun preloadStreamAsync(
         streamUrl: String,
@@ -102,6 +116,7 @@ class VideoPreloadManager(
         priorityKey: String = streamUrl,
     ) {
         val safeUrl = UrlSecurity.validatePublicHttpsUrl(streamUrl) ?: return
+        if (activePlaybackUrl.get() == safeUrl) return
         val now = System.currentTimeMillis()
         val lastAt = recentlyPreloadedAt[safeUrl]
         if (lastAt != null && (now - lastAt) < PRELOAD_DEDUP_TTL_MS) return
@@ -110,6 +125,7 @@ class VideoPreloadManager(
         val job = preloadScope.launch {
             try {
                 concurrencyGate.withPermit {
+                    if (activePlaybackUrl.get() == safeUrl) return@withPermit
                     if (isHls) {
                         preloadHlsHead(safeUrl, headers)
                     } else {
@@ -167,35 +183,42 @@ class VideoPreloadManager(
     }
 
     private fun progressivePreloadBudgetBytes(): Long = when {
-        isLowRamDevice -> 512L * 1024L
+        isLowRamDevice -> 256L * 1024L
         isNetworkMetered() -> 256L * 1024L
-        else -> 1_536L * 1024L // 1.5 MB en Wi-Fi / red no medida
+        else -> 1_024L * 1024L // 1 MB en Wi-Fi / red no medida
     }
 
     private fun segmentPreloadCount(): Int = when {
-        isLowRamDevice || isNetworkMetered() -> 1
-        else -> 2
+        isLowRamDevice || isNetworkMetered() -> 0
+        else -> 1
     }
 
     private suspend fun preloadHlsHead(masterOrMediaUrl: String, headers: Map<String, String>) =
         withContext(AppDispatchers.io) {
-            val manifestBody = fetchPlaylistTextAndCache(masterOrMediaUrl, headers) ?: return@withContext
+            if (activePlaybackUrl.get() == masterOrMediaUrl) return@withContext
+            val manifestBody = fetchPlaylistTextOnce(masterOrMediaUrl, headers) ?: return@withContext
             val parsed = parseHlsPlaylist(masterOrMediaUrl, manifestBody)
             if (parsed.variantUrls.isNotEmpty()) {
                 val chosenVariant = parsed.variantUrls.first()
-                val mediaBody = fetchPlaylistTextAndCache(chosenVariant, headers) ?: return@withContext
+                if (activePlaybackUrl.get() == masterOrMediaUrl) return@withContext
+                val mediaBody = fetchPlaylistTextOnce(chosenVariant, headers) ?: return@withContext
                 val mediaParsed = parseHlsPlaylist(chosenVariant, mediaBody)
-                prefetchSegments(mediaParsed, headers)
+                prefetchSegments(mediaParsed, headers, rootUrl = masterOrMediaUrl)
             } else {
-                prefetchSegments(parsed, headers)
+                prefetchSegments(parsed, headers, rootUrl = masterOrMediaUrl)
             }
         }
 
-    private fun prefetchSegments(parsed: ParsedPlaylist, headers: Map<String, String>) {
+    private fun prefetchSegments(
+        parsed: ParsedPlaylist,
+        headers: Map<String, String>,
+        rootUrl: String,
+    ) {
         val maxSegmentBytes = progressivePreloadBudgetBytes()
         var spent = 0L
 
         parsed.initSegmentUrl?.let { initUrl ->
+            if (activePlaybackUrl.get() == rootUrl) return
             if (spent < maxSegmentBytes) {
                 val fetched = preloadBytesToCache(initUrl, headers, maxSegmentBytes - spent)
                 spent += fetched
@@ -203,18 +226,16 @@ class VideoPreloadManager(
         }
 
         val count = segmentPreloadCount()
+        if (count <= 0) return
         parsed.segmentUrls.take(count).forEach { segUrl ->
-            if (spent >= maxSegmentBytes) return
+            if (activePlaybackUrl.get() == rootUrl || spent >= maxSegmentBytes) return
             spent += preloadBytesToCache(segUrl, headers, maxSegmentBytes - spent)
         }
     }
 
-    private fun fetchPlaylistTextAndCache(url: String, headers: Map<String, String>): String? {
+    private fun fetchPlaylistTextOnce(url: String, headers: Map<String, String>): String? {
         val safeUrl = UrlSecurity.validatePublicHttpsUrl(url) ?: return null
         val sanitized = sanitizeHeaders(headers)
-        // Almacena el manifiesto también en SimpleCache para consumo inmediato de ExoPlayer
-        preloadBytesToCache(safeUrl, sanitized, MAX_MANIFEST_BYTES)
-
         val request = Request.Builder()
             .url(safeUrl)
             .apply {
@@ -227,8 +248,11 @@ class VideoPreloadManager(
             httpClient.okHttpClient.newCall(request).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body ?: return@use null
-                val text = body.string()
-                if (text.length <= MAX_MANIFEST_BYTES && text.contains("#EXTM3U")) text else null
+                val bytes = body.bytes()
+                if (bytes.size > MAX_MANIFEST_BYTES) return@use null
+                val text = String(bytes, Charsets.UTF_8)
+                if (!text.contains("#EXTM3U")) return@use null
+                text
             }
         }.getOrNull()
     }

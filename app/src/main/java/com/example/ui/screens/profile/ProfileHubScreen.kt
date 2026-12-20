@@ -111,6 +111,7 @@ import com.example.data.local.SavedAnimeEntity
 import com.example.data.remote.firebase.CommunityLoadState
 import com.example.domain.model.EventCtaType
 import com.example.domain.model.GlobalEventAnnouncement
+import com.example.domain.model.MediaSourceType
 import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.StoreCategory
 import com.example.domain.model.StoreCosmeticItem
@@ -259,6 +260,48 @@ fun ProfileHubScreen(
         },
         label = "profile_header_dock_progress",
     )
+
+    // Proactively warm own banner (head chunk only) and up to 2 top Store video banners
+    LaunchedEffect(ownProfile.bannerType, ownProfile.bannerValue) {
+        if (ownProfile.bannerType == MediaSourceType.HTTPS_URL &&
+            com.example.core.media.ProfileMediaFormatUtils.isVideoUrl(ownProfile.bannerValue)
+        ) {
+            com.example.core.media.BannerMediaCache.prefetchBannerAsync(
+                context = context,
+                rawUrl = ownProfile.bannerValue,
+                isHighPriority = true,
+            )
+        }
+    }
+    LaunchedEffect(storeCatalog) {
+        storeCatalog
+            .filter { it.active }
+            .sortedWith(
+                compareByDescending<StoreCosmeticItem> { it.featured }
+                    .thenBy { it.pricePoints },
+            )
+            .mapNotNull { item ->
+                when {
+                    item.category == StoreCategory.BANNER &&
+                        item.mediaType == MediaSourceType.HTTPS_URL &&
+                        com.example.core.media.ProfileMediaFormatUtils.isVideoUrl(item.mediaValue) -> item.mediaValue
+                    item.category == StoreCategory.BUNDLE &&
+                        item.bundleConfig.includeBanner &&
+                        item.bundleConfig.bannerType == MediaSourceType.HTTPS_URL &&
+                        com.example.core.media.ProfileMediaFormatUtils.isVideoUrl(item.bundleConfig.bannerValue) -> item.bundleConfig.bannerValue
+                    else -> null
+                }
+            }
+            .distinct()
+            .take(2)
+            .forEach { url ->
+                com.example.core.media.BannerMediaCache.prefetchBannerAsync(
+                    context = context,
+                    rawUrl = url,
+                    isHighPriority = false,
+                )
+            }
+    }
 
     ProfileBannerAudioPlayer(
         audioConfig = ownProfile.bannerAudio,
@@ -1351,6 +1394,7 @@ private fun CommunityUserCard(
                 playVideo = true,
                 videoMuted = true,
                 videoVolume = 0f,
+                preferWarmPlayer = true,
                 modifier = Modifier.fillMaxSize(),
             )
             // Soft bottom scrim only for legibility of avatar, @handle, verified mark & tags

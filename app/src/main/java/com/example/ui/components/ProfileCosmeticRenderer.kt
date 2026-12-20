@@ -795,6 +795,7 @@ fun ProfileBannerBackdrop(
     playVideo: Boolean = true,
     videoMuted: Boolean = true,
     videoVolume: Float = 0.8f,
+    preferWarmPlayer: Boolean = false,
 ) {
     val presetTheme = LocalArcticTheme.current
     val bannerPreset = remember(bannerValue) { ProfileArtworkCatalog.findBanner(bannerValue) }
@@ -873,6 +874,7 @@ fun ProfileBannerBackdrop(
                         alignX = bannerAlignX,
                         alignY = bannerAlignY,
                         zoom = safeZoom,
+                        preferWarmPlayer = preferWarmPlayer,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

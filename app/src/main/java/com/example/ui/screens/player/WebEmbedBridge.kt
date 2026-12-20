@@ -72,64 +72,70 @@ object WebEmbedBridge {
 
           var styleId = 'kori-hud-control-mask';
           var boundVideo = null;
+          var styleInjected = false;
           var desiredCover = false;
           var desiredRate = null;
           var pendingSeekSec = null;
           var lastEmitMs = 0;
+          var scanTimer = null;
           var isTop = false;
           try { isTop = (window === window.top); } catch (_) { isTop = false; }
 
           function ensureStyleInjected() {
-            if (document.getElementById(styleId)) return true;
+            if (styleInjected && document.getElementById(styleId)) return true;
             var root = document.head || document.documentElement;
             if (!root) return false;
-            var style = document.createElement('style');
-            style.id = styleId;
-            style.textContent =
-              'video::-webkit-media-controls,' +
-              'video::-webkit-media-controls-enclosure,' +
-              'video::-webkit-media-controls-panel,' +
-              'video::-webkit-media-controls-play-button,' +
-              'video::-webkit-media-controls-timeline,' +
-              'video::-webkit-media-controls-current-time-display,' +
-              'video::-webkit-media-controls-time-remaining-display,' +
-              'video::-webkit-media-controls-mute-button,' +
-              'video::-webkit-media-controls-fullscreen-button,' +
-              '.vjs-control-bar,' +
-              '.vjs-big-play-button,' +
-              '.jw-controls,' +
-              '.jw-display-icon-container,' +
-              '.plyr__controls,' +
-              '.plyr__control--overlaid,' +
-              '.art-bottom,' +
-              '.art-controls,' +
-              '.art-state,' +
-              '.dplayer-controller,' +
-              '.dplayer-controller-mask,' +
-              '.fp-controls,' +
-              '.fp-ui,' +
-              '.mejs__controls,' +
-              '.shaka-controls-container,' +
-              '.fluid_controls_container,' +
-              '.jw-controlbar,' +
-              '.jw-title,' +
-              '.vds-controls,' +
-              '.media-controls,' +
-              '.player-controls {' +
-              '  opacity: 0 !important;' +
-              '  visibility: hidden !important;' +
-              '  pointer-events: none !important;' +
-              '}' +
-              'video {' +
-              '  opacity: 1 !important;' +
-              '  visibility: visible !important;' +
-              '}';
-            root.appendChild(style);
+            var style = document.getElementById(styleId);
+            if (!style) {
+              style = document.createElement('style');
+              style.id = styleId;
+              style.textContent =
+                'video::-webkit-media-controls,' +
+                'video::-webkit-media-controls-enclosure,' +
+                'video::-webkit-media-controls-panel,' +
+                'video::-webkit-media-controls-play-button,' +
+                'video::-webkit-media-controls-timeline,' +
+                'video::-webkit-media-controls-current-time-display,' +
+                'video::-webkit-media-controls-time-remaining-display,' +
+                'video::-webkit-media-controls-mute-button,' +
+                'video::-webkit-media-controls-fullscreen-button,' +
+                '.vjs-control-bar,' +
+                '.vjs-big-play-button,' +
+                '.jw-controls,' +
+                '.jw-display-icon-container,' +
+                '.plyr__controls,' +
+                '.plyr__control--overlaid,' +
+                '.art-bottom,' +
+                '.art-controls,' +
+                '.art-state,' +
+                '.dplayer-controller,' +
+                '.dplayer-controller-mask,' +
+                '.fp-controls,' +
+                '.fp-ui,' +
+                '.mejs__controls,' +
+                '.shaka-controls-container,' +
+                '.fluid_controls_container,' +
+                '.jw-controlbar,' +
+                '.jw-title,' +
+                '.vds-controls,' +
+                '.media-controls,' +
+                '.player-controls {' +
+                '  opacity: 0 !important;' +
+                '  visibility: hidden !important;' +
+                '  pointer-events: none !important;' +
+                '}' +
+                'video {' +
+                '  opacity: 1 !important;' +
+                '  visibility: visible !important;' +
+                '}';
+              root.appendChild(style);
+            }
+            styleInjected = true;
             return true;
           }
 
           function collectVideos(root, out, depth) {
-            if (!root || depth > 4) return;
+            if (!root || depth > 3) return;
             try {
               var list = root.querySelectorAll('video');
               for (var i = 0; i < list.length; i++) {
@@ -142,25 +148,30 @@ object WebEmbedBridge {
                   if (doc) collectVideos(doc, out, depth + 1);
                 } catch (_) {}
               }
-              var all = root.querySelectorAll('*');
-              var maxScan = Math.min(all.length, 300);
-              for (var j = 0; j < maxScan; j++) {
-                var sr = all[j].shadowRoot;
-                if (sr) collectVideos(sr, out, depth + 1);
+              // Only inspect shadow roots when direct video query returned nothing
+              if (out.length === 0 && typeof root.querySelectorAll === 'function') {
+                var all = root.querySelectorAll('*');
+                var maxScan = Math.min(all.length, 150);
+                for (var j = 0; j < maxScan; j++) {
+                  var sr = all[j].shadowRoot;
+                  if (sr) collectVideos(sr, out, depth + 1);
+                }
               }
             } catch (_) {}
           }
 
-          function scoreVideo(v) {
+          function scoreVideo(v, measureLayout) {
             if (!v || !v.isConnected) return -1;
             var s = 0;
             if (!v.paused && !v.ended) s += 1000;
             if (isFinite(v.duration) && v.duration > 5) s += 200;
             s += (v.readyState || 0) * 20;
-            try {
-              var r = v.getBoundingClientRect();
-              if (r.width >= 40 && r.height >= 40) s += 50;
-            } catch (_) {}
+            if (measureLayout) {
+              try {
+                var r = v.getBoundingClientRect();
+                if (r.width >= 40 && r.height >= 40) s += 50;
+              } catch (_) {}
+            }
             if (v.currentSrc || v.src) s += 10;
             return s;
           }
@@ -169,10 +180,11 @@ object WebEmbedBridge {
             var videos = [];
             collectVideos(document, videos, 0);
             if (videos.length === 0) return null;
+            if (videos.length === 1) return videos[0];
             var best = null;
             var bestScore = -1;
             for (var i = 0; i < videos.length; i++) {
-              var sc = scoreVideo(videos[i]);
+              var sc = scoreVideo(videos[i], true);
               if (sc > bestScore) {
                 bestScore = sc;
                 best = videos[i];
@@ -199,23 +211,30 @@ object WebEmbedBridge {
 
           function applyVideoPreferences(v) {
             if (!v) return;
-            v.controls = false;
-            v.setAttribute('playsinline', '');
-            v.setAttribute('webkit-playsinline', '');
-            v.style.objectFit = desiredCover ? 'cover' : 'contain';
+            if (v.controls) v.controls = false;
+            if (!v.hasAttribute('playsinline')) v.setAttribute('playsinline', '');
+            if (!v.hasAttribute('webkit-playsinline')) v.setAttribute('webkit-playsinline', '');
+            var targetFit = desiredCover ? 'cover' : 'contain';
+            if (v.style.objectFit !== targetFit) v.style.objectFit = targetFit;
             if (desiredRate !== null && isFinite(desiredRate) && Math.abs((v.playbackRate || 1) - desiredRate) > 0.01) {
               try { v.playbackRate = desiredRate; } catch (_) {}
             }
             applyPendingSeek(v);
           }
 
-          function ensureValidVideo() {
+          function ensureValidVideo(forceScan) {
             if (boundVideo && !boundVideo.isConnected) {
               boundVideo = null;
             }
+            // Skip DOM scans while the bound video is actively playing unless forced
+            if (!forceScan && boundVideo && !boundVideo.paused && !boundVideo.ended) {
+              return boundVideo;
+            }
             var candidate = findPrimaryVideo();
             if (candidate && candidate !== boundVideo) {
-              if (!boundVideo || scoreVideo(candidate) > scoreVideo(boundVideo) + 15) {
+              var shouldSwitch = !boundVideo ||
+                scoreVideo(candidate, true) > scoreVideo(boundVideo, true) + 15;
+              if (shouldSwitch) {
                 bindVideo(candidate);
               }
             }
@@ -224,14 +243,12 @@ object WebEmbedBridge {
 
           function emitState(force) {
             var now = Date.now();
-            if (!force && (now - lastEmitMs) < 320) return;
+            if (!force && (now - lastEmitMs) < 400) return;
             lastEmitMs = now;
-            var v = ensureValidVideo();
+            var v = (boundVideo && boundVideo.isConnected) ? boundVideo : ensureValidVideo(false);
             var hasVideo = !!(v && v.isConnected);
-            var controlsHidden = false;
-            if (hasVideo) {
-              applyVideoPreferences(v);
-              controlsHidden = ensureStyleInjected();
+            if (hasVideo && pendingSeekSec !== null) {
+              applyPendingSeek(v);
             }
             var bufferedEnd = 0;
             if (hasVideo && v.buffered && v.buffered.length > 0) {
@@ -253,7 +270,7 @@ object WebEmbedBridge {
                 duration: dur,
                 bufferedEnd: bufferedEnd,
                 playbackRate: rate,
-                controlsHidden: controlsHidden
+                controlsHidden: styleInjected
               }));
             } catch (_) {}
           }
@@ -362,10 +379,43 @@ object WebEmbedBridge {
             handleCommand(event && event.data);
           };
 
+          function nodeMightContainVideo(node) {
+            if (!node || node.nodeType !== 1) return false;
+            var tag = node.tagName;
+            if (tag === 'VIDEO' || tag === 'IFRAME') return true;
+            if (node.shadowRoot) return true;
+            if (typeof node.querySelector === 'function') {
+              try {
+                if (node.querySelector('video, iframe')) return true;
+              } catch (_) {}
+            }
+            return false;
+          }
+
+          function scheduleVideoScan() {
+            if (scanTimer !== null) return;
+            scanTimer = setTimeout(function() {
+              scanTimer = null;
+              ensureValidVideo(false);
+            }, 220);
+          }
+
           function attachObserver() {
             if (!document.documentElement) return;
-            var obs = new MutationObserver(function() {
-              ensureValidVideo();
+            var obs = new MutationObserver(function(mutations) {
+              if (boundVideo && boundVideo.isConnected && !boundVideo.paused && !boundVideo.ended) {
+                return;
+              }
+              for (var i = 0; i < mutations.length; i++) {
+                var added = mutations[i].addedNodes;
+                if (!added) continue;
+                for (var j = 0; j < added.length; j++) {
+                  if (nodeMightContainVideo(added[j])) {
+                    scheduleVideoScan();
+                    return;
+                  }
+                }
+              }
             });
             try {
               obs.observe(document.documentElement, { childList: true, subtree: true });
@@ -374,23 +424,29 @@ object WebEmbedBridge {
 
           if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', function() {
-              ensureValidVideo();
+              ensureValidVideo(true);
               attachObserver();
             }, { once: true });
           } else {
-            ensureValidVideo();
+            ensureValidVideo(true);
             attachObserver();
           }
 
           // Pulso ligero de respaldo para re-sincronizar nodos reemplazados o HLS dinámicos
           setInterval(function() {
             if (document.hidden) return;
+            if (boundVideo && boundVideo.isConnected) {
+              if (!boundVideo.paused && !boundVideo.ended) {
+                emitState(false);
+              }
+              return;
+            }
             var prev = boundVideo;
-            var curr = ensureValidVideo();
+            var curr = ensureValidVideo(false);
             if (curr || prev !== curr) {
               emitState(false);
             }
-          }, 900);
+          }, 2500);
 
           // Handshake inicial para registrar el replyProxy del frame en Kotlin
           try {

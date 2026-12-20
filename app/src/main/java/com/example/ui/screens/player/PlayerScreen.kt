@@ -329,6 +329,7 @@ fun PlayerScreen(
                                     reason = reason,
                                     statusCode = 404,
                                     currentPositionMs = playbackPositionMsRef.get(),
+                                    expectedSourceUrl = playback.source.url,
                                 )
                             },
                         )
@@ -394,6 +395,7 @@ fun PlayerScreen(
                                         reason = reason,
                                         statusCode = 403,
                                         currentPositionMs = playbackPositionMsRef.get(),
+                                        expectedSourceUrl = nativeFromCapture.source.url,
                                     )
                                 },
                             )
@@ -457,6 +459,7 @@ fun PlayerScreen(
                                         reason = reason,
                                         statusCode = code,
                                         currentPositionMs = playbackPositionMsRef.get(),
+                                        expectedSourceUrl = playback.source.url,
                                     )
                                 },
                             )
@@ -807,9 +810,17 @@ private fun NativeExoPlayerSurface(
 
         val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
         val isLowRam = am?.isLowRamDevice == true
-        val maxBufferMs = if (isLowRam) 25_000 else 45_000
+        val minBufferMs = if (isLowRam) 15_000 else 20_000
+        val maxBufferMs = if (isLowRam) 30_000 else 50_000
+        val bufferForPlaybackMs = if (isLowRam) 2_000 else 2_500
+        val bufferForPlaybackAfterRebufferMs = if (isLowRam) 4_000 else 5_000
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, maxBufferMs, 1_000, 2_000)
+            .setBufferDurationsMs(
+                minBufferMs,
+                maxBufferMs,
+                bufferForPlaybackMs,
+                bufferForPlaybackAfterRebufferMs,
+            )
             .build()
 
         ExoPlayer.Builder(appContext)
@@ -857,10 +868,13 @@ private fun NativeExoPlayerSurface(
         }
     }
 
-    DisposableEffect(exoPlayer, episodeNumber) {
+    DisposableEffect(exoPlayer, episodeNumber, playback.streamUrl) {
         var reportedSuccess = false
+        var isDisposed = false
+        viewModel.repository.setActivePlaybackUrl(playback.streamUrl)
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
+                if (isDisposed) return
                 isPlaying = playing
                 if (playing && !reportedSuccess) {
                     reportedSuccess = true
@@ -871,6 +885,7 @@ private fun NativeExoPlayerSurface(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (isDisposed) return
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_ENDED && currentAutoPlayNext) {
                     viewModel.persistProgress(
@@ -884,12 +899,14 @@ private fun NativeExoPlayerSurface(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (isDisposed) return
                 viewModel.flushTelemetry(resetSegment = true)
                 currentOnStreamFailed("ExoPlayer: ${error.errorCodeName}")
             }
         }
         exoPlayer.addListener(listener)
         onDispose {
+            isDisposed = true
             viewModel.persistProgress(
                 positionMs = exoPlayer.currentPosition,
                 durationMs = exoPlayer.duration.coerceAtLeast(0L),

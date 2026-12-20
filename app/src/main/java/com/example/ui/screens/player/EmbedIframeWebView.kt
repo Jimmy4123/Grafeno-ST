@@ -41,33 +41,14 @@ import com.example.core.network.UrlSecurity
 import com.example.domain.model.WebVideoBridgeState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.ByteArrayInputStream
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
-
-private fun isSameOriginUrl(candidate: String, reference: String): Boolean {
-    val a = candidate.toHttpUrlOrNull() ?: return false
-    val b = reference.toHttpUrlOrNull() ?: return false
-    return a.scheme == b.scheme && a.host.equals(b.host, ignoreCase = true) && a.port == b.port
-}
-
-private fun isSameOriginOrExactUrl(candidate: String, allowedBase: String, exactUrl: String): Boolean {
-    return isSameOriginUrl(candidate, allowedBase) || candidate == exactUrl
-}
-
-private fun safeOriginPatternFor(url: String): String? {
-    val parsed = url.toHttpUrlOrNull() ?: return null
-    val defaultPort = (parsed.scheme == "https" && parsed.port == 443) || (parsed.scheme == "http" && parsed.port == 80)
-    return if (defaultPort) {
-        "${parsed.scheme}://${parsed.host}"
-    } else {
-        "${parsed.scheme}://${parsed.host}:${parsed.port}"
-    }
-}
 
 @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
 @Composable
@@ -145,6 +126,7 @@ fun EmbedIframeWebView(
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var didTriggerError by remember { mutableStateOf(false) }
     var hasLoaded by remember { mutableStateOf(false) }
+    var hasActiveMediaTraffic by remember { mutableStateOf(false) }
     var didAutoTap by remember { mutableStateOf(false) }
     var didInitialSeek by remember { mutableStateOf(false) }
     var lockedResumePositionMs by remember(embedUrl, episodeNumber) { mutableStateOf(initialPositionMs) }
@@ -154,32 +136,118 @@ fun EmbedIframeWebView(
 
     var bridgeState by remember { mutableStateOf(WebVideoBridgeState()) }
     val currentBridgeState by rememberUpdatedState(bridgeState)
+    val currentHasActiveMediaTraffic by rememberUpdatedState(hasActiveMediaTraffic)
     var showControls by remember { mutableStateOf(true) }
     var interactionNonce by remember { mutableIntStateOf(0) }
     val isDisposedRef = remember { AtomicBoolean(false) }
-    val lastReportedPosRef = remember { java.util.concurrent.atomic.AtomicLong(-1L) }
+    val lastReportedPosRef = remember { AtomicLong(-1L) }
+    val observedMediaHitsRef = remember { AtomicInteger(0) }
+    val lastMediaActivityMsRef = remember { AtomicLong(0L) }
+    val registeredOriginsRef = remember { AtomicReference<Set<String>>(emptySet()) }
+    val listenerAttachedRef = remember { AtomicBoolean(false) }
+    val reportedStartedForLoadRef = remember { AtomicBoolean(false) }
+    val activeEmbedUrlRef = remember { AtomicReference(embedUrl) }
 
     val replyProxies = remember { CopyOnWriteArrayList<JavaScriptReplyProxy>() }
     val retiredProxies = remember { Collections.synchronizedSet(Collections.newSetFromMap(IdentityHashMap<JavaScriptReplyProxy, Boolean>())) }
     val primaryVideoProxyRef = remember { AtomicReference<JavaScriptReplyProxy?>(null) }
     val scriptHandlerRef = remember { AtomicReference<ScriptHandler?>(null) }
 
-    LaunchedEffect(embedUrl, refererBase, episodeNumber) {
-        didTriggerError = false
-        hasLoaded = false
-        didAutoTap = false
-        didInitialSeek = false
-        lockedResumePositionMs = currentInitialPositionMs
-        bridgeState = WebVideoBridgeState()
-        primaryProxyVersion = 0
-        lastReportedPosRef.set(-1L)
+    val allowedOriginRules = remember(refererBase, embedUrl) {
+        EmbedNavigationPolicy.buildAllowedOriginRules(refererBase, embedUrl)
     }
 
-    val allowedOriginRules = remember(refererBase, embedUrl) {
-        buildSet {
-            safeOriginPatternFor(refererBase)?.let(::add)
-            safeOriginPatternFor(embedUrl)?.let(::add)
-        }.ifEmpty { setOf("*") }
+    fun registerBridgeForOrigins(targetWebView: WebView, origins: Set<String>) {
+        if (origins.isEmpty()) return
+        if (listenerAttachedRef.get() && registeredOriginsRef.get() == origins) return
+
+        val messageListener = WebViewCompat.WebMessageListener { _, message, sourceOrigin, _, replyProxy ->
+            if (retiredProxies.contains(replyProxy)) {
+                return@WebMessageListener
+            }
+            val parsed = WebEmbedBridge.parseIncomingMessage(
+                rawMessage = message.data,
+                sourceOrigin = sourceOrigin.toString(),
+            ) ?: return@WebMessageListener
+
+            val basePrefix = currentRefererBase.trimEnd('/')
+            val isOuterShell = when (parsed) {
+                is WebEmbedBridge.ParsedBridgeMessage.Hello ->
+                    parsed.isTopFrame && EmbedNavigationPolicy.isSameOriginUrl(parsed.frameHref, basePrefix)
+                is WebEmbedBridge.ParsedBridgeMessage.State ->
+                    parsed.isTopFrame && !parsed.state.hasVideo &&
+                        EmbedNavigationPolicy.isSameOriginUrl(parsed.frameHref, basePrefix)
+            }
+            if (isOuterShell) {
+                return@WebMessageListener
+            }
+
+            if (!replyProxies.contains(replyProxy)) {
+                replyProxies.add(replyProxy)
+            }
+            when (parsed) {
+                is WebEmbedBridge.ParsedBridgeMessage.Hello -> Unit
+                is WebEmbedBridge.ParsedBridgeMessage.State -> {
+                    val latestState = currentBridgeState
+                    val currentPrimary = primaryVideoProxyRef.get()
+                    if (parsed.state.hasVideo) {
+                        val shouldPromote = currentPrimary == null ||
+                            currentPrimary === replyProxy ||
+                            (!latestState.isPlaying && parsed.state.isPlaying) ||
+                            (parsed.state.durationSec > latestState.durationSec + 5f)
+                        if (shouldPromote) {
+                            val changed = currentPrimary !== replyProxy
+                            primaryVideoProxyRef.set(replyProxy)
+                            if (changed) primaryProxyVersion++
+                            bridgeState = parsed.state
+                            if (parsed.state.isPlaying && reportedStartedForLoadRef.compareAndSet(false, true)) {
+                                currentOnLoaded()
+                            }
+                            if (parsed.state.currentTimeSec > 0.5f || didInitialSeek || lockedResumePositionMs <= 3_000L) {
+                                val posMs = (parsed.state.currentTimeSec * 1000f).toLong().coerceAtLeast(0L)
+                                val durMs = (parsed.state.durationSec * 1000f).toLong().coerceAtLeast(0L)
+                                val prev = lastReportedPosRef.get()
+                                if (prev < 0L || kotlin.math.abs(posMs - prev) >= 500L) {
+                                    lastReportedPosRef.set(posMs)
+                                    currentOnPositionChanged(posMs, durMs)
+                                }
+                            }
+                        }
+                    } else if (currentPrimary == null || currentPrimary === replyProxy) {
+                        bridgeState = parsed.state
+                    }
+                }
+            }
+        }
+
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            runCatching {
+                WebViewCompat.removeWebMessageListener(targetWebView, WebEmbedBridge.CHANNEL_OBJECT_NAME)
+            }
+            runCatching {
+                WebViewCompat.addWebMessageListener(
+                    targetWebView,
+                    WebEmbedBridge.CHANNEL_OBJECT_NAME,
+                    origins,
+                    messageListener,
+                )
+            }
+        }
+
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            runCatching { scriptHandlerRef.getAndSet(null)?.remove() }
+            runCatching {
+                val handler = WebViewCompat.addDocumentStartJavaScript(
+                    targetWebView,
+                    WebEmbedBridge.buildDocumentStartScript(),
+                    origins,
+                )
+                scriptHandlerRef.set(handler)
+            }
+        }
+
+        registeredOriginsRef.set(origins)
+        listenerAttachedRef.set(true)
     }
 
     val webView = remember(renderRecoveryCount) {
@@ -208,80 +276,9 @@ fun EmbedIframeWebView(
                 userAgentString = defaultUserAgent
             }
 
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-                runCatching {
-                    WebViewCompat.addWebMessageListener(
-                        targetWebView,
-                        WebEmbedBridge.CHANNEL_OBJECT_NAME,
-                        allowedOriginRules,
-                    ) { _, message, sourceOrigin, _, replyProxy ->
-                        if (retiredProxies.contains(replyProxy)) {
-                            return@addWebMessageListener
-                        }
-                        val parsed = WebEmbedBridge.parseIncomingMessage(
-                            rawMessage = message.data,
-                            sourceOrigin = sourceOrigin.toString(),
-                        ) ?: return@addWebMessageListener
-
-                        val basePrefix = currentRefererBase.trimEnd('/')
-                        val isOuterShell = when (parsed) {
-                            is WebEmbedBridge.ParsedBridgeMessage.Hello ->
-                                parsed.isTopFrame && isSameOriginUrl(parsed.frameHref, basePrefix)
-                            is WebEmbedBridge.ParsedBridgeMessage.State ->
-                                parsed.isTopFrame && !parsed.state.hasVideo && isSameOriginUrl(parsed.frameHref, basePrefix)
-                        }
-                        if (isOuterShell) {
-                            return@addWebMessageListener
-                        }
-
-                        if (!replyProxies.contains(replyProxy)) {
-                            replyProxies.add(replyProxy)
-                        }
-                        when (parsed) {
-                            is WebEmbedBridge.ParsedBridgeMessage.Hello -> Unit
-                            is WebEmbedBridge.ParsedBridgeMessage.State -> {
-                                val currentPrimary = primaryVideoProxyRef.get()
-                                if (parsed.state.hasVideo) {
-                                    // Promueve este proxy si no hay uno activo, es el mismo, o tiene vídeo de mayor peso/duración
-                                    val shouldPromote = currentPrimary == null ||
-                                        currentPrimary === replyProxy ||
-                                        (!bridgeState.isPlaying && parsed.state.isPlaying) ||
-                                        (parsed.state.durationSec > bridgeState.durationSec + 5f)
-                                    if (shouldPromote) {
-                                        val changed = currentPrimary !== replyProxy
-                                        primaryVideoProxyRef.set(replyProxy)
-                                        if (changed) primaryProxyVersion++
-                                        bridgeState = parsed.state
-                                        if (parsed.state.currentTimeSec > 0.5f || didInitialSeek || lockedResumePositionMs <= 3_000L) {
-                                            val posMs = (parsed.state.currentTimeSec * 1000f).toLong().coerceAtLeast(0L)
-                                            val durMs = (parsed.state.durationSec * 1000f).toLong().coerceAtLeast(0L)
-                                            val prev = lastReportedPosRef.get()
-                                            if (prev < 0L || kotlin.math.abs(posMs - prev) >= 500L) {
-                                                lastReportedPosRef.set(posMs)
-                                                currentOnPositionChanged(posMs, durMs)
-                                            }
-                                        }
-                                    }
-                                } else if (currentPrimary == null || currentPrimary === replyProxy) {
-                                    // Solo un frame sin vídeo compite si aún no hay ningún vídeo enlazado o el mismo proxy perdió su vídeo
-                                    bridgeState = parsed.state
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                runCatching {
-                    val handler = WebViewCompat.addDocumentStartJavaScript(
-                        targetWebView,
-                        WebEmbedBridge.buildDocumentStartScript(),
-                        allowedOriginRules,
-                    )
-                    scriptHandlerRef.set(handler)
-                }
-            }
+            registeredOriginsRef.set(emptySet())
+            listenerAttachedRef.set(false)
+            registerBridgeForOrigins(targetWebView, allowedOriginRules)
 
             webChromeClient = object : WebChromeClient() {
                 override fun onCreateWindow(
@@ -317,7 +314,7 @@ fun EmbedIframeWebView(
                     // Bloquea secuestros del frame raíz hacia dominios publicitarios externos
                     if (request.isForMainFrame) {
                         val allowedBase = currentRefererBase.trimEnd('/')
-                        if (!isSameOriginOrExactUrl(target, allowedBase, currentEmbedUrl)) {
+                        if (!EmbedNavigationPolicy.isSameOriginOrExactUrl(target, allowedBase, currentEmbedUrl)) {
                             return true
                         }
                     }
@@ -329,11 +326,12 @@ fun EmbedIframeWebView(
                     request: WebResourceRequest?,
                 ): WebResourceResponse? {
                     val uri = request?.url ?: return null
+                    val rawUrl = uri.toString()
                     val scheme = uri.scheme?.lowercase().orEmpty()
                     if (scheme == "blob" || scheme == "data") {
                         return null
                     }
-                    if (!UrlSecurity.isPublicHttpsUrl(uri.toString())) {
+                    if (!UrlSecurity.isPublicHttpsUrl(rawUrl)) {
                         return WebResourceResponse(
                             "text/plain",
                             "utf-8",
@@ -342,6 +340,21 @@ fun EmbedIframeWebView(
                             emptyMap(),
                             ByteArrayInputStream(ByteArray(0)),
                         )
+                    }
+
+                    if (EmbedNavigationPolicy.isObservedMediaTrafficUrl(rawUrl)) {
+                        val hits = observedMediaHitsRef.incrementAndGet()
+                        lastMediaActivityMsRef.set(System.currentTimeMillis())
+                        if (!currentHasActiveMediaTraffic && hits >= 2) {
+                            view?.post {
+                                if (!isDisposedRef.get() && activeEmbedUrlRef.get() == currentEmbedUrl) {
+                                    hasActiveMediaTraffic = true
+                                    if (reportedStartedForLoadRef.compareAndSet(false, true)) {
+                                        currentOnLoaded()
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     WebEmbedStreamObserver.inspectRequest(
@@ -361,9 +374,18 @@ fun EmbedIframeWebView(
                 ) {
                     val code = errorResponse?.statusCode ?: return
                     val reqUrl = request?.url?.toString().orEmpty()
-                    val matchesTarget = request?.isForMainFrame == true ||
-                        isSameOriginOrExactUrl(reqUrl, currentEmbedUrl, currentEmbedUrl)
-                    if (!didTriggerError && matchesTarget && code >= 400) {
+                    val secFetchDest = request?.requestHeaders?.entries
+                        ?.firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }
+                        ?.value
+                    val shouldFail = EmbedNavigationPolicy.shouldTriggerFailover(
+                        isForMainFrame = request?.isForMainFrame == true,
+                        requestUrl = reqUrl,
+                        currentEmbedUrl = currentEmbedUrl,
+                        hasActiveVideo = currentBridgeState.hasVideo || currentHasActiveMediaTraffic,
+                        statusCode = code,
+                        secFetchDest = secFetchDest,
+                    )
+                    if (!didTriggerError && shouldFail) {
                         didTriggerError = true
                         currentOnEmbedFailed("Iframe HTTP $code", code)
                     }
@@ -376,10 +398,19 @@ fun EmbedIframeWebView(
                 ) {
                     val reqUrl = request?.url?.toString().orEmpty()
                     val desc = error?.description?.toString().orEmpty()
-                    if (desc.contains("ERR_ABORTED", ignoreCase = true)) return
-                    val matchesTarget = request?.isForMainFrame == true ||
-                        isSameOriginOrExactUrl(reqUrl, currentEmbedUrl, currentEmbedUrl)
-                    if (!didTriggerError && matchesTarget) {
+                    val secFetchDest = request?.requestHeaders?.entries
+                        ?.firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }
+                        ?.value
+                    val shouldFail = EmbedNavigationPolicy.shouldTriggerFailover(
+                        isForMainFrame = request?.isForMainFrame == true,
+                        requestUrl = reqUrl,
+                        currentEmbedUrl = currentEmbedUrl,
+                        hasActiveVideo = currentBridgeState.hasVideo || currentHasActiveMediaTraffic,
+                        statusCode = null,
+                        errorDescription = desc,
+                        secFetchDest = secFetchDest,
+                    )
+                    if (!didTriggerError && shouldFail) {
                         didTriggerError = true
                         currentOnEmbedFailed("Error de red en servidor (${desc.ifBlank { error?.errorCode }})", 408)
                     }
@@ -392,16 +423,19 @@ fun EmbedIframeWebView(
                 ) {
                     handler?.cancel()
                     val reqUrl = error?.url.orEmpty()
-                    if (!didTriggerError && (reqUrl.isBlank() || isSameOriginOrExactUrl(reqUrl, currentEmbedUrl, currentEmbedUrl))) {
+                    val isTargetEmbed = reqUrl.isBlank() ||
+                        EmbedNavigationPolicy.isExactDocumentUrl(reqUrl, currentEmbedUrl)
+                    if (!didTriggerError && isTargetEmbed) {
                         didTriggerError = true
                         currentOnEmbedFailed("Certificado SSL inválido", 495)
                     }
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
+                    // Only marks the wrapper document as parsed; server success is reported
+                    // once a real video/media stream is confirmed active.
                     if (!didTriggerError) {
                         hasLoaded = true
-                        currentOnLoaded()
                     }
                 }
 
@@ -412,6 +446,8 @@ fun EmbedIframeWebView(
                     retiredProxies.addAll(replyProxies)
                     replyProxies.clear()
                     primaryVideoProxyRef.set(null)
+                    registeredOriginsRef.set(emptySet())
+                    listenerAttachedRef.set(false)
                     if (renderRecoveryCount < 2) {
                         renderRecoveryCount++
                     } else if (!didTriggerError) {
@@ -492,37 +528,48 @@ fun EmbedIframeWebView(
     // Arranque automático respetando si el usuario venía reproduciendo o pausado
     LaunchedEffect(embedUrl, loadGeneration, hasLoaded, didTriggerError) {
         if (!hasLoaded || didTriggerError || didAutoTap) return@LaunchedEffect
-        delay(1_050L)
+        delay(1_150L)
+        val latest = currentBridgeState
         if (!currentShouldAutoPlay) {
             didAutoTap = true
-            if (bridgeState.hasVideo && bridgeState.isPlaying) {
+            if (latest.hasVideo && latest.isPlaying) {
                 sendBridgeCommand(WebEmbedBridge.Command.Pause)
             }
             return@LaunchedEffect
         }
-        if (!bridgeState.isPlaying && !didAutoTap && !directTouchPassthrough) {
+        if (!latest.isPlaying && !currentHasActiveMediaTraffic && !didAutoTap && !directTouchPassthrough) {
             didAutoTap = true
-            if (bridgeState.hasVideo) {
+            if (latest.hasVideo) {
                 sendBridgeCommand(WebEmbedBridge.Command.Play)
                 delay(650L)
             }
-            if (!bridgeState.isPlaying) {
+            if (!currentBridgeState.isPlaying && !currentHasActiveMediaTraffic) {
                 WebEmbedBridge.dispatchHumanTap(webView)
             }
         }
-        // Segundo intento discreto si el embed retrasa la inyección de <video> tras un primer overlay
+        // Segundo intento discreto solo si no hay ni vídeo detectado por bridge ni tráfico multimedia real
         delay(3_500L)
-        if (!didTriggerError && !bridgeState.hasVideo && !bridgeState.isPlaying && !directTouchPassthrough && currentShouldAutoPlay) {
+        val afterWait = currentBridgeState
+        if (!didTriggerError &&
+            !afterWait.hasVideo &&
+            !afterWait.isPlaying &&
+            !currentHasActiveMediaTraffic &&
+            !directTouchPassthrough &&
+            currentShouldAutoPlay
+        ) {
             WebEmbedBridge.dispatchHumanTap(webView)
             sendBridgeCommand(WebEmbedBridge.Command.Sync)
         }
     }
 
-    // Watchdog: si el servidor tarda demasiado sin entregar un <video> válido, conmuta automáticamente
+    // Watchdog: solo conmuta si no hay <video> vía bridge NI tráfico real de segmentos/streams
     LaunchedEffect(embedUrl, loadGeneration, didTriggerError) {
         if (didTriggerError) return@LaunchedEffect
         delay(18_000L)
-        if (!didTriggerError && (!hasLoaded || !bridgeState.hasVideo)) {
+        val latest = currentBridgeState
+        val recentMedia = (System.currentTimeMillis() - lastMediaActivityMsRef.get()) in 0L..16_000L &&
+            observedMediaHitsRef.get() >= 2
+        if (!didTriggerError && !latest.hasVideo && !currentHasActiveMediaTraffic && !recentMedia) {
             didTriggerError = true
             currentOnEmbedFailed("Tiempo de espera agotado sin vídeo activo", 408)
         }
@@ -535,14 +582,16 @@ fun EmbedIframeWebView(
         while (true) {
             delay(1_000L)
             val isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-            val activePlayback = bridgeState.hasVideo && bridgeState.isPlaying
+            val latest = currentBridgeState
+            val activePlayback = (latest.hasVideo && latest.isPlaying) ||
+                (!latest.hasVideo && currentHasActiveMediaTraffic && currentShouldAutoPlay)
             if (isResumed && activePlayback) {
                 currentOnActiveTick(1_000L, currentPlaybackSpeed)
                 ticks++
-                if (ticks % 5 == 0 && bridgeState.durationSec > 0f) {
+                if (ticks % 5 == 0 && latest.hasVideo && latest.durationSec > 0f) {
                     currentOnPersistProgress(
-                        (bridgeState.currentTimeSec * 1000f).toLong(),
-                        (bridgeState.durationSec * 1000f).toLong(),
+                        (latest.currentTimeSec * 1000f).toLong(),
+                        (latest.durationSec * 1000f).toLong(),
                     )
                 }
             }
@@ -580,13 +629,20 @@ fun EmbedIframeWebView(
         }
     }
 
-    LaunchedEffect(embedUrl, refererBase, renderRecoveryCount) {
+    LaunchedEffect(embedUrl, refererBase, episodeNumber, renderRecoveryCount) {
         webView.stopLoading()
+        activeEmbedUrlRef.set(embedUrl)
         loadGeneration++
         didTriggerError = false
         hasLoaded = false
+        hasActiveMediaTraffic = false
         didAutoTap = false
         didInitialSeek = false
+        primaryProxyVersion = 0
+        lastReportedPosRef.set(-1L)
+        observedMediaHitsRef.set(0)
+        lastMediaActivityMsRef.set(0L)
+        reportedStartedForLoadRef.set(false)
         lockedResumePositionMs = currentInitialPositionMs
         bridgeState = WebVideoBridgeState()
         retiredProxies.addAll(replyProxies)
@@ -599,13 +655,19 @@ fun EmbedIframeWebView(
             currentOnEmbedFailed("URL de embed no permitida", 400)
             return@LaunchedEffect
         }
+
+        // Re-register WebMessageListener + DocumentStartScript for the exact origin of the new embed
+        // before loading the iframe document (fixes cross-origin server & audio switching).
+        val newOrigins = EmbedNavigationPolicy.buildAllowedOriginRules(refererBase, safeEmbedUrl)
+        registerBridgeForOrigins(webView, newOrigins)
+
         val escapedSrc = safeEmbedUrl
             .replace("&", "&amp;")
             .replace("\"", "&quot;")
             .replace("'", "&#39;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")
-        val embedOrigin = safeOriginPatternFor(safeEmbedUrl)
+        val embedOrigin = EmbedNavigationPolicy.safeOriginPatternFor(safeEmbedUrl)
         val preconnectTags = if (embedOrigin != null) {
             """
               <link rel="dns-prefetch" href="$embedOrigin">
@@ -667,6 +729,8 @@ fun EmbedIframeWebView(
             retiredProxies.clear()
             replyProxies.clear()
             primaryVideoProxyRef.set(null)
+            registeredOriginsRef.set(emptySet())
+            listenerAttachedRef.set(false)
             runCatching {
                 webView.onPause()
                 webView.stopLoading()
@@ -717,8 +781,8 @@ fun EmbedIframeWebView(
         PlayerHudOverlay(
             animeTitle = animeTitle,
             episodeNumber = episodeNumber,
-            isPlaying = bridgeState.isPlaying,
-            isBuffering = !hasLoaded || !bridgeState.hasVideo,
+            isPlaying = bridgeState.isPlaying || (!bridgeState.hasVideo && hasActiveMediaTraffic),
+            isBuffering = !hasLoaded || (!bridgeState.hasVideo && !hasActiveMediaTraffic),
             currentPositionMs = displayPosMs,
             durationMs = durationMs,
             seekSeconds = seekSeconds,

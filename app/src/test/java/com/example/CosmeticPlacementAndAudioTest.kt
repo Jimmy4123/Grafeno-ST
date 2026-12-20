@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.core.media.BannerMediaCache
 import com.example.core.media.MediaLinkKind
 import com.example.core.media.MediaUrlNormalizer
 import com.example.core.media.ProfileMediaFormatUtils
@@ -26,6 +27,7 @@ import com.example.domain.model.StoreCosmeticItem
 import com.example.domain.model.StoreItemRarity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -315,5 +317,21 @@ class CosmeticPlacementAndAudioTest {
         assertFalse(RemoteMediaDurationProbe.shouldProbeUrl("https://cdn.example.com/frame.webp", expectAudio = false, allowDirectProbe = true))
         assertFalse(RemoteMediaDurationProbe.shouldProbeUrl("https://cdn.example.com/anim.gif", expectAudio = false, allowDirectProbe = true))
         assertFalse(RemoteMediaDurationProbe.shouldProbeUrl("http://cdn.example.com/clip.mp4", expectAudio = false, allowDirectProbe = true))
+    }
+
+    @Test
+    fun `banner media cache key is stable across fragments and whitespace`() {
+        val base = "https://drive.google.com/uc?export=download&id=1AbCdEfGhIjKlMnOpQrSt"
+        val hinted = "$base#video"
+        val spaced = "  $base#video  "
+
+        val k1 = BannerMediaCache.canonicalCacheKey(base)
+        val k2 = BannerMediaCache.canonicalCacheKey(hinted)
+        val k3 = BannerMediaCache.canonicalCacheKey(spaced)
+
+        assertEquals(32, k1.length)
+        assertEquals(k1, k2)
+        assertEquals(k1, k3)
+        assertNotEquals(k1, BannerMediaCache.canonicalCacheKey("https://drive.google.com/uc?export=download&id=OTHER_FILE_ID"))
     }
 }

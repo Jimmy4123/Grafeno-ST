@@ -91,11 +91,11 @@ class AnimeDetailViewModel(
                 }
                 val (recommendedEp, _) = computeRecommendedEpisode(normalized, episodeProgressMap.value)
                 launch {
-                    repository.prewarmEpisodeSilently(slug, recommendedEp)
-                    val hasNext = normalized.episodes.any { it.number == recommendedEp + 1 }
-                    if (hasNext) {
-                        repository.prewarmEpisodeSilently(slug, recommendedEp + 1)
-                    }
+                    repository.prewarmEpisodeSilently(
+                        slug = slug,
+                        episodeNumber = recommendedEp,
+                        preloadMedia = false,
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e

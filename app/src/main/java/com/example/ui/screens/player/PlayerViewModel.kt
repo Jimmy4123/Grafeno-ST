@@ -65,6 +65,7 @@ class PlayerViewModel(
     private var prewarmedNextEpisode: Int? = null
     private var prewarmedAlternateAudioForEpisode: Int? = null
     private var embedActiveAccumulatedMs: Long = 0L
+    private var activePlaybackAccumulatedMs: Long = 0L
     private var probeJob: Job? = null
     private var captureVerifyJob: Job? = null
 
@@ -96,11 +97,14 @@ class PlayerViewModel(
         flushTelemetry(resetSegment = true)
         probeJob?.cancel()
         captureVerifyJob?.cancel()
+        repository.cancelPendingVideoPreloads()
+        repository.setActivePlaybackUrl(null)
         failedUrlsThisSession.clear()
         probedCapturedUrlsThisSession.clear()
         prewarmedNextEpisode = null
         prewarmedAlternateAudioForEpisode = null
         embedActiveAccumulatedMs = 0L
+        activePlaybackAccumulatedMs = 0L
         synchronized(telemetryLock) {
             activeSessionEpisode = episodeNumber
         }
@@ -129,7 +133,9 @@ class PlayerViewModel(
                         pickBestPlayable(it, settings.preferredServer, allowLastResortNow = true)
                     }
                     if (cachedPrepared != null && instantPlayable != null) {
-                        repository.preloadPreparedDirectStreams(cachedPrepared, maxStreams = 2)
+                        repository.setActivePlaybackUrl(
+                            (instantPlayable.playback as? ResolvedPlayback.DirectStream)?.streamUrl,
+                        )
                         _uiState.update {
                             it.copy(
                                 episodeNumber = episodeNumber,
@@ -238,8 +244,12 @@ class PlayerViewModel(
         if (embeds.isEmpty()) return
         probeJob?.cancel()
         captureVerifyJob?.cancel()
+        repository.cancelPendingVideoPreloads()
+        repository.setActivePlaybackUrl(null)
         failedUrlsThisSession.clear()
         probedCapturedUrlsThisSession.clear()
+        embedActiveAccumulatedMs = 0L
+        activePlaybackAccumulatedMs = 0L
         val preservedPos = resolvePreservedPosition(state.episodeNumber, currentPositionMs)
 
         val cachedPrepared = repository.getCachedPreparedServers(
@@ -252,6 +262,9 @@ class PlayerViewModel(
             pickBestPlayable(it, preferredServerName, allowLastResortNow = true)
         }
         if (cachedPrepared != null && instantPlayable != null) {
+            repository.setActivePlaybackUrl(
+                (instantPlayable.playback as? ResolvedPlayback.DirectStream)?.streamUrl,
+            )
             _uiState.update {
                 it.copy(
                     selectedAudio = audio,
@@ -316,6 +329,9 @@ class PlayerViewModel(
 
             _uiState.update { st ->
                 if (st.resolvedPlayback == null && bestPlayable != null) {
+                    repository.setActivePlaybackUrl(
+                        (bestPlayable.playback as? ResolvedPlayback.DirectStream)?.streamUrl,
+                    )
                     st.copy(
                         preparedServers = progressive,
                         selectedSource = bestPlayable.source,
@@ -339,6 +355,9 @@ class PlayerViewModel(
                 preferredServer = preferredServerName,
             ).firstOrNull()
             if (best != null) {
+                repository.setActivePlaybackUrl(
+                    (best.playback as? ResolvedPlayback.DirectStream)?.streamUrl,
+                )
                 _uiState.update {
                     it.copy(
                         isProbingServers = false,
@@ -377,7 +396,6 @@ class PlayerViewModel(
                 }
             }
         } else {
-            repository.preloadPreparedDirectStreams(finalList, maxStreams = 2)
             _uiState.update {
                 it.copy(
                     isProbingServers = false,
@@ -402,6 +420,7 @@ class PlayerViewModel(
             val bestPrimary = ServerPriority.sortPreparedEntries(primaryCandidates, preferredServer).first()
             val waitingHigherPrimary = !allowLastResortNow &&
                 bestPrimary.healthState != ServerHealthState.READY &&
+                ServerPriority.serverRank(bestPrimary.source) > 2 &&
                 !bestPrimary.source.server.equals(preferredServer, ignoreCase = true) &&
                 entries.any { entry ->
                     entry.healthState == ServerHealthState.PROBING &&
@@ -430,6 +449,13 @@ class PlayerViewModel(
     fun selectPreparedServer(entry: PreparedServerEntry, currentPositionMs: Long = 0L) {
         val playback = entry.playback ?: return
         captureVerifyJob?.cancel()
+        repository.cancelPendingVideoPreloads()
+        failedUrlsThisSession.remove(entry.source.url)
+        embedActiveAccumulatedMs = 0L
+        activePlaybackAccumulatedMs = 0L
+        repository.setActivePlaybackUrl(
+            (playback as? ResolvedPlayback.DirectStream)?.streamUrl,
+        )
         val preservedPos = resolvePreservedPosition(_uiState.value.episodeNumber, currentPositionMs)
         _uiState.update {
             it.copy(
@@ -461,12 +487,7 @@ class PlayerViewModel(
             )
             if (probe.isReachable) {
                 val resolvedUrl = probe.finalUrl.ifBlank { observed.streamUrl }
-                // Precarga el stream nativo capturado para que el cambio a Nativo o failover sea instantáneo
-                repository.preloadDirectStream(
-                    streamUrl = resolvedUrl,
-                    isHls = observed.isHls,
-                    headers = observed.headers,
-                )
+                // No precargamos segmentos mientras el WebView reproduce activamente para evitar doble consumo
                 val latest = _uiState.value
                 if (latest.selectedSource?.url == activeSource.url &&
                     latest.resolvedPlayback is ResolvedPlayback.WebEmbed
@@ -485,7 +506,9 @@ class PlayerViewModel(
 
     fun switchToCapturedNative(currentPositionMs: Long) {
         val state = _uiState.value
-        if (state.capturedNativeCandidate == null) return
+        val candidate = state.capturedNativeCandidate ?: return
+        repository.cancelPendingVideoPreloads()
+        repository.setActivePlaybackUrl(candidate.streamUrl)
         val preservedPos = resolvePreservedPosition(state.episodeNumber, currentPositionMs)
         _uiState.update {
             it.copy(
@@ -499,6 +522,7 @@ class PlayerViewModel(
     fun returnToIframeMode(currentPositionMs: Long) {
         val state = _uiState.value
         if (state.resolvedPlayback !is ResolvedPlayback.WebEmbed) return
+        repository.setActivePlaybackUrl(null)
         val preservedPos = resolvePreservedPosition(state.episodeNumber, currentPositionMs)
         _uiState.update {
             it.copy(
@@ -516,8 +540,13 @@ class PlayerViewModel(
         reason: String,
         statusCode: Int = 404,
         currentPositionMs: Long = 0L,
+        expectedSourceUrl: String? = null,
     ) {
         val state = _uiState.value
+        // Evita que un error o timeout tardío de un servidor anterior derribe al servidor recién elegido
+        if (expectedSourceUrl != null && state.selectedSource?.url != expectedSourceUrl) {
+            return
+        }
         val preservedPos = resolvePreservedPosition(state.episodeNumber, currentPositionMs)
         val activeCandidate = state.capturedNativeCandidate
         if (state.presentationMode == PlayerPresentationMode.NATIVE_WITH_HUD &&
@@ -525,6 +554,7 @@ class PlayerViewModel(
             activeCandidate != null
         ) {
             failedUrlsThisSession.add(activeCandidate.streamUrl)
+            repository.setActivePlaybackUrl(null)
             _uiState.update {
                 it.copy(
                     presentationMode = PlayerPresentationMode.IFRAME_WITH_HUD,
@@ -543,6 +573,8 @@ class PlayerViewModel(
             activeCandidate != null &&
             activeCandidate.streamUrl !in failedUrlsThisSession
         ) {
+            repository.cancelPendingVideoPreloads()
+            repository.setActivePlaybackUrl(activeCandidate.streamUrl)
             _uiState.update {
                 it.copy(
                     presentationMode = PlayerPresentationMode.NATIVE_WITH_HUD,
@@ -558,15 +590,31 @@ class PlayerViewModel(
         val failed = state.selectedSource ?: return
         failedUrlsThisSession.add(failed.url)
 
+        val invalidateInCache = statusCode == 404 || statusCode == 410
+        val isSoftTimeout = statusCode == 408 && !invalidateInCache
         val updatedList = state.preparedServers.map { entry ->
             if (entry.source.url == failed.url) {
-                entry.copy(
-                    playback = null,
-                    healthState = ServerHealthState.UNHEALTHY,
-                    statusCode = statusCode,
-                    healthScore = 0f,
-                    diagnosticNote = reason,
-                )
+                if (isSoftTimeout) {
+                    val keptState = if (entry.playback is ResolvedPlayback.DirectStream) {
+                        ServerHealthState.READY
+                    } else {
+                        ServerHealthState.EMBED_READY
+                    }
+                    entry.copy(
+                        healthState = if (entry.playback != null) keptState else ServerHealthState.UNHEALTHY,
+                        statusCode = statusCode,
+                        healthScore = (entry.healthScore * 0.6f).coerceAtLeast(0.15f),
+                        diagnosticNote = "Lento / tiempo agotado ($reason)",
+                    )
+                } else {
+                    entry.copy(
+                        playback = null,
+                        healthState = ServerHealthState.UNHEALTHY,
+                        statusCode = statusCode,
+                        healthScore = 0f,
+                        diagnosticNote = reason,
+                    )
+                }
             } else {
                 entry
             }
@@ -578,6 +626,12 @@ class PlayerViewModel(
             allowLastResortNow = true,
         )
         if (nextHealthy != null) {
+            repository.cancelPendingVideoPreloads()
+            repository.setActivePlaybackUrl(
+                (nextHealthy.playback as? ResolvedPlayback.DirectStream)?.streamUrl,
+            )
+            embedActiveAccumulatedMs = 0L
+            activePlaybackAccumulatedMs = 0L
             _uiState.update {
                 it.copy(
                     preparedServers = updatedList,
@@ -592,6 +646,7 @@ class PlayerViewModel(
                 )
             }
         } else {
+            repository.setActivePlaybackUrl(null)
             _uiState.update {
                 it.copy(
                     preparedServers = updatedList,
@@ -612,6 +667,7 @@ class PlayerViewModel(
                 source = failed,
                 statusCode = statusCode,
                 reason = reason,
+                invalidatePlaybackInCache = invalidateInCache,
             )
         }
     }
@@ -624,19 +680,21 @@ class PlayerViewModel(
         }
 
     fun onPlaybackStarted(source: VideoSource) {
-        val state = _uiState.value
-        val currentEp = state.episodeNumber
-        val currentAudio = state.selectedAudio
         viewModelScope.launch {
             repository.reportServerSuccess(source)
         }
-        if (prewarmedAlternateAudioForEpisode != currentEp) {
-            val altAudio = if (currentAudio == AudioTrackType.SUB) AudioTrackType.DUB else AudioTrackType.SUB
-            if (state.sources?.embedsFor(altAudio)?.isNotEmpty() == true) {
-                prewarmedAlternateAudioForEpisode = currentEp
-                viewModelScope.launch {
-                    repository.prewarmAlternateAudioSilently(slug, currentEp, currentAudio)
-                }
+    }
+
+    private fun maybePrewarmAlternateAudio() {
+        val state = _uiState.value
+        val currentEp = state.episodeNumber
+        val currentAudio = state.selectedAudio
+        if (prewarmedAlternateAudioForEpisode == currentEp) return
+        val altAudio = if (currentAudio == AudioTrackType.SUB) AudioTrackType.DUB else AudioTrackType.SUB
+        if (state.sources?.embedsFor(altAudio)?.isNotEmpty() == true) {
+            prewarmedAlternateAudioForEpisode = currentEp
+            viewModelScope.launch {
+                repository.prewarmAlternateAudioSilently(slug, currentEp, currentAudio)
             }
         }
     }
@@ -649,7 +707,7 @@ class PlayerViewModel(
         if (durationMs <= 0L) return
         val nextEp = _uiState.value.episodeNumber + 1
         if (prewarmedNextEpisode == nextEp) return
-        if (positionMs >= (durationMs * 0.20f) || positionMs >= 6_000L) {
+        if (positionMs >= (durationMs * 0.35f) || positionMs >= 45_000L) {
             triggerPrewarmNextEpisode(nextEp)
         }
     }
@@ -658,7 +716,7 @@ class PlayerViewModel(
         onActivePlaybackTick(deltaMs, playbackSpeed)
         if (deltaMs in 1L..10_000L) {
             embedActiveAccumulatedMs += deltaMs
-            if (embedActiveAccumulatedMs >= 5_000L) {
+            if (embedActiveAccumulatedMs >= 45_000L) {
                 val nextEp = _uiState.value.episodeNumber + 1
                 if (prewarmedNextEpisode != nextEp) {
                     triggerPrewarmNextEpisode(nextEp)
@@ -677,6 +735,10 @@ class PlayerViewModel(
 
     fun onActivePlaybackTick(deltaMs: Long, playbackSpeed: Float) {
         if (deltaMs <= 0L || deltaMs > 10_000L) return
+        activePlaybackAccumulatedMs += deltaMs
+        if (activePlaybackAccumulatedMs >= 15_000L) {
+            maybePrewarmAlternateAudio()
+        }
         val currentEp = _uiState.value.episodeNumber
         val now = System.currentTimeMillis()
         var pendingFlushSnapshot: TelemetryFlushSnapshot? = null
@@ -834,13 +896,6 @@ class PlayerViewModel(
         }
         if (safePos > 0L) {
             inMemoryEpisodePositions[episodeNumber] = safePos
-            _uiState.update { st ->
-                if (st.episodeNumber == episodeNumber && kotlin.math.abs(st.savedPositionMs - safePos) >= 1_000L) {
-                    st.copy(savedPositionMs = safePos)
-                } else {
-                    st
-                }
-            }
         }
     }
 
@@ -901,6 +956,8 @@ class PlayerViewModel(
     }
 
     override fun onCleared() {
+        repository.setActivePlaybackUrl(null)
+        repository.cancelPendingVideoPreloads()
         val ep = _uiState.value.episodeNumber
         val lastPos = inMemoryEpisodePositions[ep] ?: _uiState.value.savedPositionMs
         val lastDur = inMemoryEpisodeDurations[ep] ?: 0L
