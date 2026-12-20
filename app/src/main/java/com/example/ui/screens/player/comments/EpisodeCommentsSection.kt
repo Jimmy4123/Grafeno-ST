@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -40,12 +41,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,12 +68,19 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.core.device.DevicePerformance
+import com.example.core.media.BannerMediaCache
 import com.example.domain.model.CommentSortMode
+import com.example.domain.model.MediaSourceType
 import com.example.ui.auth.onGoogleSignInClicked
+import com.example.ui.components.CommentBannerVideoPool
 import com.example.ui.theme.ArcticBackdrop
 import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.LocalArcticTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
 fun EpisodeCommentsSection(
@@ -94,6 +105,122 @@ fun EpisodeCommentsSection(
         state.showEmojiPanel -> 272.dp
         state.replyTarget != null || state.editingComment != null -> 134.dp
         else -> 80.dp
+    }
+
+    val commentsListState = rememberLazyListState()
+    val isScrolling by remember { derivedStateOf { commentsListState.isScrollInProgress } }
+    val isLowRam = remember(context) { DevicePerformance.isLowRamDevice(context) }
+    val isConstrainedRam = remember(context) { DevicePerformance.isConstrainedMemoryDevice(context) }
+    val reduceMotion = remember(context) {
+        runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        }.getOrDefault(false)
+    }
+    val maxVideoSlots = remember(isLowRam, isConstrainedRam, reduceMotion) {
+        CommentBannerPlaybackPolicy.maxConcurrentVideoSlots(
+            isLowRamDevice = isLowRam,
+            isConstrainedMemory = isConstrainedRam,
+            reduceMotion = reduceMotion,
+        )
+    }
+    var settledActiveVideoIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val animateCommentGifs = remember(isScrolling, reduceMotion, isLowRam) {
+        CommentBannerPlaybackPolicy.shouldAnimateGif(
+            isScrolling = isScrolling,
+            reduceMotion = reduceMotion,
+            isLowRamDevice = isLowRam,
+        )
+    }
+
+    // Release pooled comment decoders as soon as user leaves comments or switches episode.
+    DisposableEffect(slug, episodeNumber) {
+        onDispose {
+            settledActiveVideoIds = emptySet()
+            CommentBannerVideoPool.releaseAll()
+        }
+    }
+
+    // Viewport-gated selection: freeze while flinging, pick closest to center once settled.
+    LaunchedEffect(commentsListState, state.visibleThreads, state.profilesByUserId, state.expandedReplyParentIds, maxVideoSlots) {
+        snapshotFlow {
+            val layoutInfo = commentsListState.layoutInfo
+            val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2
+            val isMoving = commentsListState.isScrollInProgress
+            val visibleItems = layoutInfo.visibleItemsInfo
+            Triple(isMoving, viewportCenter, visibleItems)
+        }
+            .distinctUntilChanged { a, b ->
+                a.first == b.first &&
+                    a.second == b.second &&
+                    a.third.map { it.key to it.offset } == b.third.map { it.key to it.offset }
+            }
+            .collectLatest { (isMoving, viewportCenter, visibleItems) ->
+                if (isMoving || maxVideoSlots <= 0) {
+                    settledActiveVideoIds = emptySet()
+                    return@collectLatest
+                }
+                delay(CommentBannerPlaybackPolicy.DEFAULT_SCROLL_SETTLE_DELAY_MS)
+                val threadsByRootId = state.visibleThreads.associateBy { it.root.commentId }
+                val candidates = buildList {
+                    visibleItems.forEach { info ->
+                        val rootId = info.key as? String ?: return@forEach
+                        val thread = threadsByRootId[rootId] ?: return@forEach
+                        val itemCenter = info.offset + (info.size / 2)
+                        val distance = itemCenter - viewportCenter
+                        val rootProfile = state.profilesByUserId[thread.root.authorId]
+                        if (rootProfile != null && rootProfile.isVideoCommentBanner) {
+                            add(
+                                CommentVideoCandidate(
+                                    commentId = thread.root.commentId,
+                                    mediaKey = BannerMediaCache.canonicalCacheKey(rootProfile.commentBannerValue),
+                                    distanceFromCenterPx = distance,
+                                ),
+                            )
+                        }
+                        if (rootId in state.expandedReplyParentIds) {
+                            thread.replies.forEach { reply ->
+                                val replyProfile = state.profilesByUserId[reply.authorId]
+                                if (replyProfile != null && replyProfile.isVideoCommentBanner) {
+                                    add(
+                                        CommentVideoCandidate(
+                                            commentId = reply.commentId,
+                                            mediaKey = BannerMediaCache.canonicalCacheKey(replyProfile.commentBannerValue),
+                                            distanceFromCenterPx = distance + 48,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                val selected = CommentBannerPlaybackPolicy.selectActiveCommentVideoSlots(
+                    candidates = candidates,
+                    maxSlots = maxVideoSlots,
+                    isScrolling = false,
+                    reduceMotion = reduceMotion,
+                )
+                settledActiveVideoIds = selected
+                // Prefetch only the single primary active HTTPS video banner (never all 100 comments).
+                val primaryId = selected.firstOrNull()
+                if (primaryId != null) {
+                    val primaryAuthorId = state.allComments.firstOrNull { it.commentId == primaryId }?.authorId
+                    val primaryProfile = primaryAuthorId?.let { state.profilesByUserId[it] }
+                    if (primaryProfile != null &&
+                        primaryProfile.commentBannerType == MediaSourceType.HTTPS_URL &&
+                        primaryProfile.isVideoCommentBanner
+                    ) {
+                        BannerMediaCache.prefetchBannerAsync(
+                            context = context,
+                            rawUrl = primaryProfile.commentBannerValue,
+                            isHighPriority = false,
+                        )
+                    }
+                }
+            }
     }
 
     // Key live listener off current (slug, episodeNumber) from player state
@@ -214,6 +341,7 @@ fun EpisodeCommentsSection(
                         }
                         else -> {
                             LazyColumn(
+                                state = commentsListState,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .testTag("comments_lazy_list"),
@@ -238,6 +366,8 @@ fun EpisodeCommentsSection(
                                         currentUserId = state.currentUserId,
                                         canModerate = state.canModerate,
                                         isCurrentUserAdmin = state.isCurrentUserAdmin,
+                                        activeVideoCommentIds = settledActiveVideoIds,
+                                        animateCommentGifs = animateCommentGifs,
                                         onAuthorClick = onOpenPublicProfile,
                                         onToggleLike = viewModel::toggleLike,
                                         onReply = viewModel::startReply,

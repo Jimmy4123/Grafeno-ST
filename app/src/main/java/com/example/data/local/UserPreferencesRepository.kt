@@ -15,11 +15,20 @@ import com.example.domain.model.AppSettings
 import com.example.domain.model.AudioTrackType
 import com.example.domain.model.UserAgentProfile
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "kori_settings")
+private val Context.profileDataStore: DataStore<Preferences> by preferencesDataStore(name = "kori_profile_store")
+
+private val profileStoreMigrationMutex = Mutex()
+@Volatile
+private var profileStoreMigrated = false
 
 class UserPreferencesRepository(private val context: Context) {
     private object Keys {
@@ -46,6 +55,45 @@ class UserPreferencesRepository(private val context: Context) {
         fun presetsKey(scopeKey: String) = stringPreferencesKey("local_presets_json_$scopeKey")
         fun walletKey(scopeKey: String) = stringPreferencesKey("local_wallet_json_$scopeKey")
         fun pointClaimsKey(scopeKey: String) = stringPreferencesKey("point_claims_json_$scopeKey")
+        fun giftBannerAckKey(scopeKey: String) = stringPreferencesKey("gift_banner_ack_json_$scopeKey")
+    }
+
+    private fun isHeavyProfileKeyName(name: String): Boolean =
+        name.startsWith("local_profile_json") ||
+            name.startsWith("local_presets_json") ||
+            name.startsWith("local_wallet_json") ||
+            name.startsWith("point_claims_json")
+
+    /**
+     * One-time idempotent migration moving heavy profile/media/wallet JSON entries out of
+     * `kori_settings` into `kori_profile_store` so lightweight preference toggles do not
+     * rewrite hundreds of kilobytes of Base64 data on every edit.
+     */
+    private suspend fun ensureProfileStoreMigrated() {
+        if (profileStoreMigrated) return
+        profileStoreMigrationMutex.withLock {
+            if (profileStoreMigrated) return
+            val legacyPrefs = context.settingsDataStore.data.first()
+            val toMove = legacyPrefs.asMap().entries.filter { (key, _) ->
+                isHeavyProfileKeyName(key.name)
+            }
+            if (toMove.isNotEmpty()) {
+                context.profileDataStore.edit { target ->
+                    toMove.forEach { (key, value) ->
+                        if (value is String && !target.contains(key)) {
+                            @Suppress("UNCHECKED_CAST")
+                            target[key as Preferences.Key<String>] = value
+                        }
+                    }
+                }
+                context.settingsDataStore.edit { source ->
+                    toMove.forEach { (key, _) ->
+                        source.remove(key)
+                    }
+                }
+            }
+            profileStoreMigrated = true
+        }
     }
 
     fun scopeKeyFor(userIdOrGuest: String?): String {
@@ -76,6 +124,25 @@ class UserPreferencesRepository(private val context: Context) {
         return updated
     }
 
+    fun giftBannerAckFlowFor(userIdOrGuest: String?): Flow<com.example.domain.model.GiftBannerAck?> {
+        val scope = scopeKeyFor(userIdOrGuest)
+        return context.settingsDataStore.data.map { prefs ->
+            val raw = prefs[Keys.giftBannerAckKey(scope)]
+            if (raw.isNullOrBlank()) null else decodeGiftBannerAckJson(raw)
+        }.flowOn(AppDispatchers.compute)
+    }
+
+    suspend fun saveGiftBannerAckFor(
+        userIdOrGuest: String?,
+        ack: com.example.domain.model.GiftBannerAck,
+    ) {
+        val scope = scopeKeyFor(userIdOrGuest)
+        val encoded = encodeGiftBannerAckJson(ack)
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.giftBannerAckKey(scope)] = encoded
+        }
+    }
+
     suspend fun getLastActiveScope(): String? =
         context.settingsDataStore.data.first()[Keys.LAST_ACTIVE_SCOPE]?.takeIf { it.isNotBlank() }
 
@@ -91,47 +158,67 @@ class UserPreferencesRepository(private val context: Context) {
 
     fun localProfileFlowFor(userIdOrGuest: String?): Flow<com.example.domain.model.PublicUserProfile> {
         val scope = scopeKeyFor(userIdOrGuest)
-        return context.settingsDataStore.data.map { prefs ->
-            val raw = prefs[Keys.profileKey(scope)]
-            if (raw.isNullOrBlank()) {
-                com.example.domain.model.PublicUserProfile(
-                    userId = if (scope == "guest") "guest" else userIdOrGuest.orEmpty(),
-                )
-            } else {
-                decodePublicProfileJson(raw)
-            }
+        return flow {
+            ensureProfileStoreMigrated()
+            emitAll(
+                context.profileDataStore.data.map { prefs ->
+                    val raw = prefs[Keys.profileKey(scope)]
+                    if (raw.isNullOrBlank()) {
+                        com.example.domain.model.PublicUserProfile(
+                            userId = if (scope == "guest") "guest" else userIdOrGuest.orEmpty(),
+                        )
+                    } else {
+                        decodePublicProfileJson(raw)
+                    }
+                },
+            )
         }.flowOn(AppDispatchers.compute)
     }
 
     fun localStoreWalletFlowFor(userIdOrGuest: String?): Flow<com.example.domain.model.StoreWalletState> {
         val scope = scopeKeyFor(userIdOrGuest)
-        return context.settingsDataStore.data.map { prefs ->
-            val raw = prefs[Keys.walletKey(scope)]
-            if (raw.isNullOrBlank()) {
-                com.example.domain.model.StoreWalletState()
-            } else {
-                decodeStoreWalletJson(raw)
-            }
+        return flow {
+            ensureProfileStoreMigrated()
+            emitAll(
+                context.profileDataStore.data.map { prefs ->
+                    val raw = prefs[Keys.walletKey(scope)]
+                    if (raw.isNullOrBlank()) {
+                        com.example.domain.model.StoreWalletState()
+                    } else {
+                        decodeStoreWalletJson(raw)
+                    }
+                },
+            )
         }.flowOn(AppDispatchers.compute)
     }
 
     fun pointClaimsFlowFor(userIdOrGuest: String?): Flow<com.example.domain.model.PointClaimsState> {
         val scope = scopeKeyFor(userIdOrGuest)
-        return context.settingsDataStore.data.map { prefs ->
-            val raw = prefs[Keys.pointClaimsKey(scope)]
-            if (raw.isNullOrBlank()) {
-                com.example.domain.model.PointClaimsState()
-            } else {
-                decodePointClaimsJson(raw)
-            }
+        return flow {
+            ensureProfileStoreMigrated()
+            emitAll(
+                context.profileDataStore.data.map { prefs ->
+                    val raw = prefs[Keys.pointClaimsKey(scope)]
+                    if (raw.isNullOrBlank()) {
+                        com.example.domain.model.PointClaimsState()
+                    } else {
+                        decodePointClaimsJson(raw)
+                    }
+                },
+            )
         }.flowOn(AppDispatchers.compute)
     }
 
     fun localCustomPresetsFlowFor(userIdOrGuest: String?): Flow<List<com.example.domain.model.CommunityCosmeticPreset>> {
         val scope = scopeKeyFor(userIdOrGuest)
-        return context.settingsDataStore.data.map { prefs ->
-            val raw = prefs[Keys.presetsKey(scope)]
-            if (raw.isNullOrBlank()) emptyList() else decodeLocalPresetsJson(raw)
+        return flow {
+            ensureProfileStoreMigrated()
+            emitAll(
+                context.profileDataStore.data.map { prefs ->
+                    val raw = prefs[Keys.presetsKey(scope)]
+                    if (raw.isNullOrBlank()) emptyList() else decodeLocalPresetsJson(raw)
+                },
+            )
         }.flowOn(AppDispatchers.compute)
     }
 
@@ -145,9 +232,10 @@ class UserPreferencesRepository(private val context: Context) {
         userIdOrGuest: String?,
         profile: com.example.domain.model.PublicUserProfile,
     ) {
+        ensureProfileStoreMigrated()
         val scope = scopeKeyFor(userIdOrGuest)
         val encoded = encodePublicProfileJson(profile)
-        context.settingsDataStore.edit { prefs ->
+        context.profileDataStore.edit { prefs ->
             prefs.remove(Keys.LEGACY_LOCAL_PROFILE_JSON)
             prefs[Keys.profileKey(scope)] = encoded
         }
@@ -157,9 +245,10 @@ class UserPreferencesRepository(private val context: Context) {
         userIdOrGuest: String?,
         wallet: com.example.domain.model.StoreWalletState,
     ) {
+        ensureProfileStoreMigrated()
         val scope = scopeKeyFor(userIdOrGuest)
         val encoded = encodeStoreWalletJson(wallet)
-        context.settingsDataStore.edit { prefs ->
+        context.profileDataStore.edit { prefs ->
             prefs.remove(Keys.LEGACY_LOCAL_WALLET_JSON)
             prefs[Keys.walletKey(scope)] = encoded
         }
@@ -169,9 +258,10 @@ class UserPreferencesRepository(private val context: Context) {
         userIdOrGuest: String?,
         claims: com.example.domain.model.PointClaimsState,
     ) {
+        ensureProfileStoreMigrated()
         val scope = scopeKeyFor(userIdOrGuest)
         val encoded = encodePointClaimsJson(claims)
-        context.settingsDataStore.edit { prefs ->
+        context.profileDataStore.edit { prefs ->
             prefs[Keys.pointClaimsKey(scope)] = encoded
         }
     }
@@ -180,9 +270,10 @@ class UserPreferencesRepository(private val context: Context) {
         userIdOrGuest: String?,
         transform: (com.example.domain.model.PointClaimsState) -> com.example.domain.model.PointClaimsState,
     ): com.example.domain.model.PointClaimsState {
+        ensureProfileStoreMigrated()
         val scope = scopeKeyFor(userIdOrGuest)
         var result = com.example.domain.model.PointClaimsState()
-        context.settingsDataStore.edit { prefs ->
+        context.profileDataStore.edit { prefs ->
             val current = prefs[Keys.pointClaimsKey(scope)]
                 ?.takeIf { it.isNotBlank() }
                 ?.let(::decodePointClaimsJson)
@@ -195,8 +286,9 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun clearUserScope(userIdOrGuest: String?) {
+        ensureProfileStoreMigrated()
         val scope = scopeKeyFor(userIdOrGuest)
-        context.settingsDataStore.edit { prefs ->
+        context.profileDataStore.edit { prefs ->
             prefs.remove(Keys.profileKey(scope))
             prefs.remove(Keys.presetsKey(scope))
             prefs.remove(Keys.walletKey(scope))
@@ -205,11 +297,15 @@ class UserPreferencesRepository(private val context: Context) {
             prefs.remove(Keys.LEGACY_LOCAL_PRESETS_JSON)
             prefs.remove(Keys.LEGACY_LOCAL_WALLET_JSON)
         }
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(Keys.giftBannerAckKey(scope))
+        }
     }
 
     suspend fun wipeAllAccountLocalData(userIdOrGuest: String?) {
+        ensureProfileStoreMigrated()
         val scope = scopeKeyFor(userIdOrGuest)
-        context.settingsDataStore.edit { prefs ->
+        context.profileDataStore.edit { prefs ->
             prefs.remove(Keys.profileKey(scope))
             prefs.remove(Keys.presetsKey(scope))
             prefs.remove(Keys.walletKey(scope))
@@ -221,17 +317,22 @@ class UserPreferencesRepository(private val context: Context) {
             prefs.remove(Keys.LEGACY_LOCAL_PROFILE_JSON)
             prefs.remove(Keys.LEGACY_LOCAL_PRESETS_JSON)
             prefs.remove(Keys.LEGACY_LOCAL_WALLET_JSON)
+        }
+        context.settingsDataStore.edit { prefs ->
             prefs.remove(Keys.SAVED_GENRES_MAP_JSON)
             prefs.remove(Keys.LAST_SYNCED_UID)
             prefs.remove(Keys.LAST_ACTIVE_SCOPE)
             prefs.remove(Keys.SETTINGS_UPDATED_AT_MS)
             prefs.remove(Keys.AUTH_SKIPPED)
             prefs.remove(Keys.PROFILE_BANNER_AUDIO_MUTED)
+            prefs.remove(Keys.giftBannerAckKey(scope))
+            prefs.remove(Keys.giftBannerAckKey("guest"))
         }
     }
 
     suspend fun getGuestDraftProfileIfPresent(): com.example.domain.model.PublicUserProfile? {
-        val raw = context.settingsDataStore.data.first()[Keys.profileKey("guest")] ?: return null
+        ensureProfileStoreMigrated()
+        val raw = context.profileDataStore.data.first()[Keys.profileKey("guest")] ?: return null
         return decodePublicProfileJson(raw)
     }
 
@@ -240,10 +341,11 @@ class UserPreferencesRepository(private val context: Context) {
         com.example.domain.model.StoreWalletState?,
         com.example.domain.model.PointClaimsState?,
         > {
+        ensureProfileStoreMigrated()
         var profile: com.example.domain.model.PublicUserProfile? = null
         var wallet: com.example.domain.model.StoreWalletState? = null
         var claims: com.example.domain.model.PointClaimsState? = null
-        context.settingsDataStore.edit { prefs ->
+        context.profileDataStore.edit { prefs ->
             profile = prefs[Keys.profileKey("guest")]?.takeIf { it.isNotBlank() }?.let(::decodePublicProfileJson)
             wallet = prefs[Keys.walletKey("guest")]?.takeIf { it.isNotBlank() }?.let(::decodeStoreWalletJson)
             claims = prefs[Keys.pointClaimsKey("guest")]?.takeIf { it.isNotBlank() }?.let(::decodePointClaimsJson)
@@ -259,7 +361,8 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun clearLegacyUnscopedUserKeys() {
-        context.settingsDataStore.edit { prefs ->
+        ensureProfileStoreMigrated()
+        context.profileDataStore.edit { prefs ->
             prefs.remove(Keys.LEGACY_LOCAL_PROFILE_JSON)
             prefs.remove(Keys.LEGACY_LOCAL_PRESETS_JSON)
             prefs.remove(Keys.LEGACY_LOCAL_WALLET_JSON)
@@ -287,9 +390,10 @@ class UserPreferencesRepository(private val context: Context) {
         userIdOrGuest: String?,
         preset: com.example.domain.model.CommunityCosmeticPreset,
     ) {
+        ensureProfileStoreMigrated()
         val scope = scopeKeyFor(userIdOrGuest)
         val key = Keys.presetsKey(scope)
-        context.settingsDataStore.edit { prefs ->
+        context.profileDataStore.edit { prefs ->
             val encoded = prefs[key]
             val existing = if (encoded.isNullOrBlank()) emptyList() else decodeLocalPresetsJson(encoded)
             val merged = (listOf(preset) + existing.filterNot { it.cosmeticId == preset.cosmeticId }).take(24)
@@ -316,6 +420,8 @@ class UserPreferencesRepository(private val context: Context) {
             put("avatarValue", p.avatarValue)
             put("bannerType", p.bannerType.name)
             put("bannerValue", p.bannerValue)
+            put("commentBannerType", p.commentBannerType.name)
+            put("commentBannerValue", p.commentBannerValue)
             put("bannerAlignX", p.bannerAlignX.toDouble().coerceIn(-1.0, 1.0))
             put("bannerAlignY", p.bannerAlignY.toDouble().coerceIn(-1.0, 1.0))
             put(
@@ -342,6 +448,7 @@ class UserPreferencesRepository(private val context: Context) {
             put("bannerAudio", encodeBannerAudioJson(p.bannerAudio))
             put("equippedAvatarId", p.equippedAvatarId)
             put("equippedBannerId", p.equippedBannerId)
+            put("equippedCommentBannerId", p.equippedCommentBannerId)
             put("equippedFrameId", p.equippedFrameId)
             put("equippedEffectId", p.equippedEffectId)
             put("adminIdentity", encodeAdminIdentityJson(p.adminIdentity))
@@ -405,6 +512,8 @@ class UserPreferencesRepository(private val context: Context) {
                 bannerType = com.example.domain.model.MediaSourceType.fromName(obj.optString("bannerType")),
                 bannerValue = obj.optString("bannerValue", com.example.domain.model.ProfileArtworkCatalog.DEFAULT_BANNER_ID)
                     .ifBlank { com.example.domain.model.ProfileArtworkCatalog.DEFAULT_BANNER_ID },
+                commentBannerType = com.example.domain.model.MediaSourceType.fromName(obj.optString("commentBannerType")),
+                commentBannerValue = obj.optString("commentBannerValue", "").trim(),
                 bannerAlignX = legacyAlignX,
                 bannerAlignY = legacyAlignY,
                 frameScale = legacyScale,
@@ -425,6 +534,7 @@ class UserPreferencesRepository(private val context: Context) {
                 bannerAudio = decodeBannerAudioJson(obj.optJSONObject("bannerAudio")),
                 equippedAvatarId = obj.optString("equippedAvatarId", ""),
                 equippedBannerId = obj.optString("equippedBannerId", ""),
+                equippedCommentBannerId = obj.optString("equippedCommentBannerId", ""),
                 equippedFrameId = obj.optString("equippedFrameId", ""),
                 equippedEffectId = obj.optString("equippedEffectId", ""),
                 adminIdentity = decodeAdminIdentityJson(obj.optJSONObject("adminIdentity")),
@@ -582,6 +692,38 @@ class UserPreferencesRepository(private val context: Context) {
                 updatedAtMs = obj.optLong("updatedAtMs", 0L),
             )
         }.getOrElse { com.example.domain.model.PointClaimsState() }
+
+    private fun encodeGiftBannerAckJson(ack: com.example.domain.model.GiftBannerAck): String {
+        val cleanItems = ack.giftedItemIds
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(300)
+            .toList()
+        return org.json.JSONObject().apply {
+            put("bonusPoints", ack.bonusPoints.coerceAtLeast(0))
+            put("giftedItemIds", org.json.JSONArray(cleanItems))
+        }.toString()
+    }
+
+    private fun decodeGiftBannerAckJson(raw: String): com.example.domain.model.GiftBannerAck? =
+        runCatching {
+            val obj = org.json.JSONObject(raw)
+            val arr = obj.optJSONArray("giftedItemIds")
+            val items = buildSet {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val v = arr.optString(i).trim()
+                        if (v.isNotEmpty()) add(v)
+                    }
+                }
+            }
+            com.example.domain.model.GiftBannerAck(
+                bonusPoints = obj.optInt("bonusPoints", 0).coerceAtLeast(0),
+                giftedItemIds = items,
+            )
+        }.getOrNull()
 
     private fun encodeSavedGenresMapJson(map: Map<String, List<String>>): String {
         val root = org.json.JSONObject()

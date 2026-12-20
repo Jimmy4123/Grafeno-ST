@@ -796,15 +796,20 @@ private fun LaneSkeletonRow() {
 }
 
 @Composable
-private fun rememberSkeletonAlpha() = rememberInfiniteTransition(label = "skeleton_pulse").animateFloat(
-    initialValue = 0.35f,
-    targetValue = 0.72f,
-    animationSpec = infiniteRepeatable(
-        animation = tween(durationMillis = 850),
-        repeatMode = RepeatMode.Reverse,
-    ),
-    label = "skeleton_alpha",
-)
+private fun rememberSkeletonAlpha(): androidx.compose.runtime.State<Float> {
+    if (com.example.core.device.rememberPrefersReducedMotion()) {
+        return remember { androidx.compose.runtime.mutableFloatStateOf(0.52f) }
+    }
+    return rememberInfiniteTransition(label = "skeleton_pulse").animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.72f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "skeleton_alpha",
+    )
+}
 
 @Composable
 fun MinimalPosterCard(

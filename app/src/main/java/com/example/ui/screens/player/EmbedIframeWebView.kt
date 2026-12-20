@@ -736,7 +736,9 @@ fun EmbedIframeWebView(
                 webView.stopLoading()
                 webView.webChromeClient = null
                 webView.webViewClient = WebViewClient()
-                webView.loadUrl("about:blank")
+                if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) {
+                    webView.loadUrl("about:blank")
+                }
                 webView.clearHistory()
                 (webView.parent as? ViewGroup)?.removeView(webView)
                 webView.removeAllViews()

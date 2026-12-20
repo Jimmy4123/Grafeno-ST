@@ -63,6 +63,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import coil.request.repeatCount
+import coil.size.Precision
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -796,6 +798,7 @@ fun ProfileBannerBackdrop(
     videoMuted: Boolean = true,
     videoVolume: Float = 0.8f,
     preferWarmPlayer: Boolean = false,
+    commentMode: Boolean = false,
 ) {
     val presetTheme = LocalArcticTheme.current
     val bannerPreset = remember(bannerValue) { ProfileArtworkCatalog.findBanner(bannerValue) }
@@ -866,17 +869,28 @@ fun ProfileBannerBackdrop(
                     )
                 }
                 if (playVideo) {
-                    ProfileBannerVideoSurface(
-                        mediaValue = bannerValue,
-                        enabled = true,
-                        muted = videoMuted,
-                        volume = videoVolume,
-                        alignX = bannerAlignX,
-                        alignY = bannerAlignY,
-                        zoom = safeZoom,
-                        preferWarmPlayer = preferWarmPlayer,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    if (commentMode) {
+                        CommentBannerVideoSurface(
+                            mediaValue = bannerValue,
+                            enabled = true,
+                            alignX = bannerAlignX,
+                            alignY = bannerAlignY,
+                            zoom = safeZoom,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        ProfileBannerVideoSurface(
+                            mediaValue = bannerValue,
+                            enabled = true,
+                            muted = videoMuted,
+                            volume = videoVolume,
+                            alignX = bannerAlignX,
+                            alignY = bannerAlignY,
+                            zoom = safeZoom,
+                            preferWarmPlayer = preferWarmPlayer,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             }
 
@@ -884,10 +898,16 @@ fun ProfileBannerBackdrop(
                 val resId = bannerPreset.drawableRes
                 if (resId != null) {
                     val context = LocalContext.current
-                    val request = remember(resId, context) {
+                    val request = remember(resId, context, commentMode) {
                         ImageRequest.Builder(context)
                             .data(resId)
                             .crossfade(false)
+                            .apply {
+                                if (commentMode) {
+                                    size(480, 144)
+                                    precision(Precision.INEXACT)
+                                }
+                            }
                             .build()
                     }
                     AsyncImage(
@@ -905,10 +925,17 @@ fun ProfileBannerBackdrop(
                     val bytes = rememberDecodedDataUriBytes(bannerValue)
                     if (bytes != null) {
                         val context = LocalContext.current
-                        val request = remember(bytes, context) {
+                        val request = remember(bytes, context, commentMode, animate) {
                             ImageRequest.Builder(context)
                                 .data(bytes)
                                 .crossfade(false)
+                                .apply {
+                                    if (commentMode) {
+                                        size(480, 144)
+                                        precision(Precision.INEXACT)
+                                        repeatCount(if (animate) -1 else 0)
+                                    }
+                                }
                                 .build()
                         }
                         AsyncImage(
@@ -920,7 +947,10 @@ fun ProfileBannerBackdrop(
                         )
                     }
                 } else {
-                    val bitmap = rememberDecodedDataUriBitmap(bannerValue)
+                    val bitmap = rememberDecodedDataUriBitmap(
+                        dataUri = bannerValue,
+                        maxDimensionPx = if (commentMode) 480 else 512,
+                    )
                     if (bitmap != null) {
                         Image(
                             bitmap = bitmap,
@@ -937,10 +967,17 @@ fun ProfileBannerBackdrop(
                 val safeUrl = remember(bannerValue) { UrlSecurity.validatePublicHttpsUrl(bannerValue) }
                 if (safeUrl != null) {
                     val context = LocalContext.current
-                    val request = remember(safeUrl, context) {
+                    val request = remember(safeUrl, context, commentMode, animate) {
                         ImageRequest.Builder(context)
                             .data(safeUrl)
-                            .crossfade(true)
+                            .crossfade(!commentMode)
+                            .apply {
+                                if (commentMode) {
+                                    size(480, 144)
+                                    precision(Precision.INEXACT)
+                                    repeatCount(if (animate) -1 else 0)
+                                }
+                            }
                             .build()
                     }
                     AsyncImage(
@@ -1083,6 +1120,8 @@ fun GlobalCommentIdentityHeader(
     subtitle: String = "Hace un momento",
     modifier: Modifier = Modifier,
     animate: Boolean = true,
+    playCommentVideo: Boolean = false,
+    animateCommentGif: Boolean = animate,
     shape: Shape = RoundedCornerShape(14.dp),
     showBorder: Boolean = true,
     compactCommentMode: Boolean = false,
@@ -1136,31 +1175,48 @@ fun GlobalCommentIdentityHeader(
                 },
             ),
     ) {
-        ProfileBannerBackdrop(
-            bannerType = profile.bannerType,
-            bannerValue = profile.bannerValue,
-            effectConfig = profile.activeEffect,
-            bannerAlignX = placement.commentBannerAlignX,
-            bannerAlignY = placement.commentBannerAlignY,
-            bannerZoom = placement.commentBannerZoom,
-            animate = animate,
-            playVideo = false,
-            videoMuted = true,
-            modifier = Modifier.matchParentSize(),
-        )
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(
-                    Brush.horizontalGradient(
-                        colorStops = arrayOf(
-                            0.0f to presetTheme.bgBottom.copy(alpha = 0.88f),
-                            0.55f to presetTheme.bgMid.copy(alpha = 0.74f),
-                            1.0f to presetTheme.bgTop.copy(alpha = 0.58f),
+        if (profile.hasCommentBanner) {
+            ProfileBannerBackdrop(
+                bannerType = profile.commentBannerType,
+                bannerValue = profile.commentBannerValue,
+                effectConfig = profile.activeEffect,
+                bannerAlignX = placement.commentBannerAlignX,
+                bannerAlignY = placement.commentBannerAlignY,
+                bannerZoom = placement.commentBannerZoom,
+                animate = animateCommentGif,
+                playVideo = playCommentVideo,
+                videoMuted = true,
+                videoVolume = 0f,
+                commentMode = true,
+                modifier = Modifier.matchParentSize(),
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            colorStops = arrayOf(
+                                0.0f to presetTheme.bgBottom.copy(alpha = 0.84f),
+                                0.55f to presetTheme.bgMid.copy(alpha = 0.62f),
+                                1.0f to presetTheme.bgTop.copy(alpha = 0.42f),
+                            ),
                         ),
                     ),
-                ),
-        )
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            colorStops = arrayOf(
+                                0.0f to presetTheme.glassSurfaceElevated.copy(alpha = 0.36f),
+                                1.0f to presetTheme.bgBottom.copy(alpha = 0.14f),
+                            ),
+                        ),
+                    ),
+            )
+        }
         if (veilTint != Color.Transparent) {
             Box(
                 modifier = Modifier

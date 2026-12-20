@@ -152,8 +152,12 @@ object UrlSecurity {
         }
     }
 
-    private fun isPublicIpv6Literal(bareHost: String): Boolean {
-        val address = runCatching { InetAddress.getByName(bareHost) }.getOrNull() ?: return false
+    /**
+     * Checks whether a DNS-resolved [InetAddress] points to a public routable destination,
+     * rejecting loopback, RFC 1918 private ranges, link-local/metadata, CGNAT (100.64.0.0/10),
+     * multicast, and IPv6 ULA (fc00::/7).
+     */
+    fun isPublicResolvedAddress(address: InetAddress): Boolean {
         if (address.isAnyLocalAddress ||
             address.isLoopbackAddress ||
             address.isLinkLocalAddress ||
@@ -162,18 +166,22 @@ object UrlSecurity {
         ) {
             return false
         }
-        if (address is Inet4Address) {
-            val bytes = address.address
-            return isPublicIpv4(
+        val bytes = address.address
+        return if (address is Inet4Address) {
+            isPublicIpv4(
                 bytes[0].toInt() and 0xFF,
                 bytes[1].toInt() and 0xFF,
                 bytes[2].toInt() and 0xFF,
             )
+        } else {
+            // Block fc00::/7 Unique Local Addresses (ULA)
+            (bytes[0].toInt() and 0xFE) != 0xFC
         }
-        val bytes = address.address
-        // Block fc00::/7 Unique Local Addresses (ULA)
-        if ((bytes[0].toInt() and 0xFE) == 0xFC) return false
-        return true
+    }
+
+    private fun isPublicIpv6Literal(bareHost: String): Boolean {
+        val address = runCatching { InetAddress.getByName(bareHost) }.getOrNull() ?: return false
+        return isPublicResolvedAddress(address)
     }
 
     fun openExternalHttpsUrl(context: Context, rawUrl: String?): Boolean {

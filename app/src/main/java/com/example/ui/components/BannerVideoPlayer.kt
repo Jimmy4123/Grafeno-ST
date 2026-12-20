@@ -48,16 +48,26 @@ import com.example.core.media.BannerMediaCache
 import com.example.core.media.ProfileMediaFormatUtils
 import com.example.core.media.ProfileMediaLimits
 import com.example.core.network.UrlSecurity
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 private val posterExtractSemaphore = Semaphore(permits = 2)
+private val posterThreadCounter = AtomicInteger(1)
+private val posterExtractDispatcher = Executors.newFixedThreadPool(2) { runnable ->
+    Thread(runnable, "kori-poster-extract-${posterThreadCounter.getAndIncrement()}").apply {
+        isDaemon = true
+        priority = Thread.NORM_PRIORITY - 1
+    }
+}.asCoroutineDispatcher()
 private const val POSTER_EXTRACT_TIMEOUT_MS = 4_500L
 private const val BANNER_VIDEO_MAX_WIDTH = 1280
 private const val BANNER_VIDEO_MAX_HEIGHT = 720
@@ -202,9 +212,16 @@ private object WarmBannerPlayerHolder {
     )
 }
 
+internal fun getVideoPosterFromMemory(key: String): ImageBitmap? = VideoPosterCache.get(key)
+
+internal fun putVideoPosterInMemory(key: String, value: ImageBitmap) {
+    VideoPosterCache.put(key, value)
+}
+
 internal fun clearVideoPosterCache() {
     VideoPosterCache.clear()
     WarmBannerPlayerHolder.releaseAll()
+    CommentBannerVideoPool.releaseAll()
     BannerMediaCache.clearRedirectAndPrefetchState()
 }
 
@@ -266,7 +283,7 @@ fun rememberVideoBannerPoster(
         }
 
         // 2. Fallback to MediaMetadataRetriever only when no poster exists yet
-        val extracted = withContext(AppDispatchers.io) {
+        val extracted = withContext(posterExtractDispatcher) {
             posterExtractSemaphore.withPermit {
                 withTimeoutOrNull(POSTER_EXTRACT_TIMEOUT_MS) {
                     runCatching {
@@ -292,11 +309,7 @@ fun rememberVideoBannerPoster(
                         if (uri.scheme != "file") {
                             val host = uri.host ?: return@runCatching null
                             val addresses = java.net.InetAddress.getAllByName(host)
-                            if (addresses.isEmpty() || addresses.any {
-                                    it.isAnyLocalAddress || it.isLoopbackAddress || it.isLinkLocalAddress ||
-                                        it.isSiteLocalAddress || it.isMulticastAddress
-                                }
-                            ) {
+                            if (addresses.isEmpty() || addresses.any { !UrlSecurity.isPublicResolvedAddress(it) }) {
                                 return@runCatching null
                             }
                         }
@@ -617,7 +630,7 @@ fun ProfileBannerVideoSurface(
     )
 }
 
-private fun applyCenterCropMatrix(
+internal fun applyCenterCropMatrix(
     textureView: TextureView,
     videoWidth: Int,
     videoHeight: Int,
@@ -659,7 +672,7 @@ private fun applyCenterCropMatrix(
 
 private val videoCacheLock = Any()
 
-private fun materializeVideoDataUriToCache(
+internal fun materializeVideoDataUriToCache(
     context: Context,
     dataUri: String,
 ): Uri? = runCatching {

@@ -411,6 +411,19 @@
           "type": "string",
           "description": "Equipped store banner cosmetic ID."
         },
+        "commentBannerType": {
+          "type": "string",
+          "enum": ["PRESET", "DATA_URI", "HTTPS_URL"],
+          "description": "Source type for independent comment banner media."
+        },
+        "commentBannerValue": {
+          "type": "string",
+          "description": "Independent comment banner preset key, data URI, or HTTPS URL. Empty means no comment banner."
+        },
+        "equippedCommentBannerId": {
+          "type": "string",
+          "description": "Equipped store comment banner cosmetic ID."
+        },
         "equippedFrameId": {
           "type": "string",
           "description": "Equipped store frame cosmetic ID."
@@ -683,7 +696,7 @@
       "type": "object",
       "properties": {
         "itemId": { "type": "string" },
-        "category": { "type": "string", "enum": ["AVATAR", "BANNER", "FRAME", "EFFECT"] },
+        "category": { "type": "string", "enum": ["AVATAR", "BANNER", "COMMENT_BANNER", "FRAME", "BUNDLE", "EFFECT"] },
         "title": { "type": "string" },
         "description": { "type": "string" },
         "rarity": { "type": "string", "enum": ["ESSENTIAL", "FEATURED", "LIMITED"] },

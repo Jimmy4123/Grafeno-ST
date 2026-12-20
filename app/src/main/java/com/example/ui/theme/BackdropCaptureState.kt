@@ -43,9 +43,11 @@ fun rememberSupportsRealtimeBlur(enabled: Boolean = LocalAppDesign.current.eleva
     if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
     val context = LocalContext.current
     val isLowRam = remember(context) {
-        (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
+        com.example.core.device.DevicePerformance.isLowRamDevice(context)
     }
-    return !isLowRam
+    if (isLowRam) return false
+    val reducedMotion = com.example.core.device.rememberPrefersReducedMotion()
+    return !reducedMotion
 }
 
 @Composable

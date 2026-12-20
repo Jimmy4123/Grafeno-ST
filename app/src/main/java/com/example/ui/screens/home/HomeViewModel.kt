@@ -27,6 +27,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
 
 data class HomeUiState(
@@ -73,6 +75,7 @@ class HomeViewModel(
 
     private var gridJob: Job? = null
     private val laneJobs = ConcurrentHashMap<HomeLaneId, Job>()
+    private val laneFetchGate = Semaphore(permits = 2)
 
     val continueWatching: StateFlow<List<ContinueWatchingItem>> = combine(
         repository.watchHistoryFlow,
@@ -332,17 +335,19 @@ class HomeViewModel(
             }
 
             try {
-                val page = repository.fetchCatalog(
-                    filter = CatalogFilterQuery(
-                        category = laneId.category,
-                        genre = laneId.genre,
-                        year = laneId.year,
-                        status = laneId.statusFilter,
-                        sortOrder = laneId.sortOrder,
-                        page = 1,
-                    ),
-                    bypassCache = bypassCache,
-                )
+                val page = laneFetchGate.withPermit {
+                    repository.fetchCatalog(
+                        filter = CatalogFilterQuery(
+                            category = laneId.category,
+                            genre = laneId.genre,
+                            year = laneId.year,
+                            status = laneId.statusFilter,
+                            sortOrder = laneId.sortOrder,
+                            page = 1,
+                        ),
+                        bypassCache = bypassCache,
+                    )
+                }
                 updateLaneState(laneId) {
                     it.copy(
                         status = LaneLoadStatus.READY,

@@ -354,12 +354,13 @@ service cloud.firestore {
     function hasOnlyPublicProfileKeys(data) {
       return data.keys().hasOnly([
         'userId', 'username', 'handle', 'handleLower', 'usernameLower', 'bio', 'currentStatus',
-        'avatarType', 'avatarValue', 'bannerType', 'bannerValue', 'bannerAlignX', 'bannerAlignY',
+        'avatarType', 'avatarValue', 'bannerType', 'bannerValue',
+        'commentBannerType', 'commentBannerValue', 'bannerAlignX', 'bannerAlignY',
         'frameScale', 'showPublicLibrary', 'visibleStatuses', 'badges', 'pinnedFavorites',
         'genreStats', 'recentActivityTitle', 'recentActivityDetail', 'totalWatchMinutes',
         'activeFrame', 'activeEffect', 'bannerGradient',
         'frameMediaType', 'frameMediaValue', 'placementConfig', 'bannerAudio',
-        'equippedAvatarId', 'equippedBannerId', 'equippedFrameId', 'equippedEffectId',
+        'equippedAvatarId', 'equippedBannerId', 'equippedCommentBannerId', 'equippedFrameId', 'equippedEffectId',
         'savedCount', 'watchingCount', 'completedCount', 'watchedEpisodesCount',
         'adminIdentity', 'updatedAtMs', 'createdAt', 'updatedAt'
       ]);
@@ -404,6 +405,9 @@ service cloud.firestore {
              data.avatarValue.size() <= 200000 &&
              data.bannerType in mediaTypes &&
              data.bannerValue.size() <= 380000 &&
+             data.get('commentBannerType', 'PRESET') in mediaTypes &&
+             data.get('commentBannerValue', '').size() <= 380000 &&
+             data.get('equippedCommentBannerId', '').size() <= 120 &&
              data.get('frameScale', 1.0) >= 0.60 && data.get('frameScale', 1.0) <= 1.85 &&
              data.get('frameMediaValue', '').size() <= 220000 &&
              data.showPublicLibrary is bool &&
@@ -504,7 +508,7 @@ service cloud.firestore {
     function isValidStoreCosmetic(data, itemId) {
       let isBundle = data.category == 'BUNDLE';
       return data.itemId is string && data.itemId == itemId &&
-             data.category in ['AVATAR', 'BANNER', 'FRAME', 'BUNDLE', 'EFFECT'] &&
+             data.category in ['AVATAR', 'BANNER', 'COMMENT_BANNER', 'FRAME', 'BUNDLE', 'EFFECT'] &&
              data.title is string && data.title.size() >= 2 && data.title.size() <= 50 &&
              data.description is string && data.description.size() <= 180 &&
              data.rarity in ['ESSENTIAL', 'FEATURED', 'LIMITED'] &&

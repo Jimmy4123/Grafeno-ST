@@ -239,7 +239,7 @@ fun LazyListScope.inventoryHubItems(
     isItemEquipped: (StoreCosmeticItem) -> Boolean,
 ) {
     item(key = "store_inventory_customizer") {
-        val ownedItems = catalog.filter { it.active && it.category != StoreCategory.EFFECT && isItemOwned(it) }
+        val ownedItems = catalog.filter { it.category != StoreCategory.EFFECT && isItemOwned(it) }
         InventoryLiveCustomizerSection(
             ownProfile = ownProfile,
             ownedItems = ownedItems,
@@ -293,17 +293,18 @@ private fun StoreCatalogGridCard(
                 val isBundle = item.category == StoreCategory.BUNDLE
                 val bundle = item.bundleConfig
                 val itemPlacement = (if (isBundle) bundle.placementConfig else item.placementConfig).clamped()
+                val isCommentBanner = item.category == StoreCategory.COMMENT_BANNER
                 val previewBannerType = when {
                     isBundle && bundle.includeBanner -> bundle.bannerType
-                    item.category == StoreCategory.BANNER -> item.mediaType
+                    item.category == StoreCategory.BANNER || isCommentBanner -> item.mediaType
                     else -> ownProfile.bannerType
                 }
                 val previewBannerVal = when {
                     isBundle && bundle.includeBanner -> bundle.bannerValue
-                    item.category == StoreCategory.BANNER -> item.mediaValue
+                    item.category == StoreCategory.BANNER || isCommentBanner -> item.mediaValue
                     else -> ownProfile.bannerValue
                 }
-                val isVideoBannerItem = (item.category == StoreCategory.BANNER &&
+                val isVideoBannerItem = ((item.category == StoreCategory.BANNER || isCommentBanner) &&
                     ProfileMediaFormatUtils.isVideoMediaValue(item.mediaValue)) ||
                     (isBundle && bundle.isVideoBanner)
                 if (isVideoBannerItem && activeVideoSlots != null) {
@@ -321,18 +322,85 @@ private fun StoreCatalogGridCard(
                 val shouldPlayBannerVideo = isVideoBannerItem &&
                     (activeVideoSlots == null || item.itemId in activeVideoSlots)
 
-                ProfileBannerBackdrop(
-                    bannerType = previewBannerType,
-                    bannerValue = previewBannerVal,
-                    bannerAlignX = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerAlignX else ownPlacement.bannerAlignX,
-                    bannerAlignY = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerAlignY else ownPlacement.bannerAlignY,
-                    bannerZoom = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerZoom else ownPlacement.bannerZoom,
-                    animate = true,
-                    playVideo = shouldPlayBannerVideo,
-                    videoMuted = true,
-                    videoVolume = 0f,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                if (isCommentBanner) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(presetTheme.bgBottom.copy(alpha = 0.72f))
+                            .padding(horizontal = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .border(0.75.dp, rarityColor.copy(alpha = 0.45f), RoundedCornerShape(11.dp)),
+                        ) {
+                            ProfileBannerBackdrop(
+                                bannerType = previewBannerType,
+                                bannerValue = previewBannerVal,
+                                bannerAlignX = itemPlacement.commentBannerAlignX,
+                                bannerAlignY = itemPlacement.commentBannerAlignY,
+                                bannerZoom = itemPlacement.commentBannerZoom,
+                                animate = true,
+                                playVideo = shouldPlayBannerVideo,
+                                videoMuted = true,
+                                videoVolume = 0f,
+                                commentMode = true,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            colorStops = arrayOf(
+                                                0.0f to presetTheme.bgBottom.copy(alpha = 0.80f),
+                                                0.6f to presetTheme.bgMid.copy(alpha = 0.52f),
+                                                1.0f to Color.Transparent,
+                                            ),
+                                        ),
+                                    ),
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .padding(horizontal = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    modifier = Modifier.size(22.dp),
+                                    shape = CircleShape,
+                                    color = presetTheme.glassSurfaceElevated.copy(alpha = 0.85f),
+                                    border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.65f)),
+                                ) {}
+                                Text(
+                                    text = ownProfile.displayIdentity,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = KoriPalette.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    ProfileBannerBackdrop(
+                        bannerType = previewBannerType,
+                        bannerValue = previewBannerVal,
+                        bannerAlignX = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerAlignX else ownPlacement.bannerAlignX,
+                        bannerAlignY = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerAlignY else ownPlacement.bannerAlignY,
+                        bannerZoom = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerZoom else ownPlacement.bannerZoom,
+                        animate = true,
+                        playVideo = shouldPlayBannerVideo,
+                        videoMuted = true,
+                        videoVolume = 0f,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
                 if (isBundle || item.category == StoreCategory.AVATAR || item.category == StoreCategory.FRAME) {
                     ModularFramedAvatar(
                         avatarType = when {
@@ -905,10 +973,13 @@ private fun InventoryLiveCustomizerSection(
                             GlobalCommentIdentityHeader(
                                 profile = liveDraftProfile,
                                 subtitle = "",
+                                animate = true,
+                                playCommentVideo = liveDraftProfile.isVideoCommentBanner,
+                                animateCommentGif = true,
                                 compactCommentMode = true,
                             )
                             Text(
-                                text = "Así lucirán tu banner, marco e insignia en comentarios (sin audio).",
+                                text = "Así lucirán tu banner de comentarios, marco e insignia (sin audio).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = KoriPalette.TextSecondary,
                             )
@@ -942,7 +1013,14 @@ private fun InventoryLiveCustomizerSection(
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { selectedInventoryCat = cat },
+                                .clickable {
+                                    selectedInventoryCat = cat
+                                    if (cat == StoreCategory.COMMENT_BANNER) {
+                                        previewMode = InventoryPreviewMode.COMMENT
+                                    } else if (cat == StoreCategory.BANNER) {
+                                        previewMode = InventoryPreviewMode.PROFILE
+                                    }
+                                },
                             shape = RoundedCornerShape(12.dp),
                             color = if (active) presetTheme.activePillBg else presetTheme.glassSurfaceElevated,
                             border = BorderStroke(
@@ -980,6 +1058,22 @@ private fun InventoryLiveCustomizerSection(
                         removeButtonTestTag = "inv_unequip_frame_btn",
                         busy = busy,
                         onRemove = { onUnequipCategory(StoreCategory.FRAME) },
+                    )
+                } else if (selectedInventoryCat == StoreCategory.COMMENT_BANNER) {
+                    val hasCommentBanner = ownProfile.hasCommentBanner
+                    InventoryRemovableStatusRow(
+                        hasActiveItem = hasCommentBanner,
+                        activeTitle = "Banner de comentarios activo",
+                        inactiveTitle = "Sin banner de comentarios",
+                        subtitle = if (hasCommentBanner) {
+                            "Independiente de tu banner de perfil (sin audio)."
+                        } else {
+                            "Tus comentarios muestran el fondo limpio por defecto."
+                        },
+                        inactiveContentDescription = "Sin banner de comentarios activo",
+                        removeButtonTestTag = "inv_unequip_comment_banner_btn",
+                        busy = busy,
+                        onRemove = { onUnequipCategory(StoreCategory.COMMENT_BANNER) },
                     )
                 }
                 if (filteredOwned.isEmpty()) {
@@ -1020,30 +1114,63 @@ private fun InventoryLiveCustomizerSection(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
+                                    val isCommentBannerItem = item.category == StoreCategory.COMMENT_BANNER
                                     Box(
                                         modifier = Modifier
-                                            .size(60.dp)
+                                            .then(
+                                                if (isCommentBannerItem) {
+                                                    Modifier
+                                                        .fillMaxWidth()
+                                                        .height(60.dp)
+                                                } else {
+                                                    Modifier.size(60.dp)
+                                                },
+                                            )
                                             .clip(RoundedCornerShape(12.dp)),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        ProfileBannerBackdrop(
-                                            bannerType = when {
-                                                isBundle && bundle.includeBanner -> bundle.bannerType
-                                                item.category == StoreCategory.BANNER -> item.mediaType
-                                                else -> ownProfile.bannerType
+                                        Box(
+                                            modifier = if (isCommentBannerItem) {
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .height(34.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                            } else {
+                                                Modifier.fillMaxSize()
                                             },
-                                            bannerValue = when {
-                                                isBundle && bundle.includeBanner -> bundle.bannerValue
-                                                item.category == StoreCategory.BANNER -> item.mediaValue
-                                                else -> ownProfile.bannerValue
-                                            },
-                                            bannerAlignX = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerAlignX else 0f,
-                                            bannerAlignY = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerAlignY else 0f,
-                                            bannerZoom = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerZoom else 1f,
-                                            animate = false,
-                                            playVideo = false,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
+                                        ) {
+                                            ProfileBannerBackdrop(
+                                                bannerType = when {
+                                                    isBundle && bundle.includeBanner -> bundle.bannerType
+                                                    item.category == StoreCategory.BANNER || isCommentBannerItem -> item.mediaType
+                                                    else -> ownProfile.bannerType
+                                                },
+                                                bannerValue = when {
+                                                    isBundle && bundle.includeBanner -> bundle.bannerValue
+                                                    item.category == StoreCategory.BANNER || isCommentBannerItem -> item.mediaValue
+                                                    else -> ownProfile.bannerValue
+                                                },
+                                                bannerAlignX = when {
+                                                    isCommentBannerItem -> itemPlacement.commentBannerAlignX
+                                                    item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner) -> itemPlacement.bannerAlignX
+                                                    else -> 0f
+                                                },
+                                                bannerAlignY = when {
+                                                    isCommentBannerItem -> itemPlacement.commentBannerAlignY
+                                                    item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner) -> itemPlacement.bannerAlignY
+                                                    else -> 0f
+                                                },
+                                                bannerZoom = when {
+                                                    isCommentBannerItem -> itemPlacement.commentBannerZoom
+                                                    item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner) -> itemPlacement.bannerZoom
+                                                    else -> 1f
+                                                },
+                                                animate = false,
+                                                playVideo = false,
+                                                commentMode = isCommentBannerItem,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        }
                                         if (isBundle || item.category == StoreCategory.AVATAR || item.category == StoreCategory.FRAME) {
                                             ModularFramedAvatar(
                                                 avatarType = when {

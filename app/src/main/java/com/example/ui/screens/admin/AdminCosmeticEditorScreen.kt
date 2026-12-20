@@ -204,6 +204,22 @@ fun AdminCosmeticEditorScreen(
             },
         )
     }
+    var commentBannerDraft by remember(initialItem) {
+        mutableStateOf(
+            when (initialItem?.category) {
+                StoreCategory.COMMENT_BANNER -> CosmeticSlotDraft(
+                    mediaType = initialItem.mediaType,
+                    mediaValue = initialItem.mediaValue,
+                    httpsUrlInput = if (initialItem.mediaType == MediaSourceType.HTTPS_URL) initialItem.mediaValue else "",
+                    placementConfig = initialItem.placementConfig.clamped(),
+                )
+                else -> CosmeticSlotDraft(
+                    mediaType = MediaSourceType.PRESET,
+                    mediaValue = ProfileArtworkCatalog.DEFAULT_BANNER_ID,
+                )
+            },
+        )
+    }
     var frameDraft by remember(initialItem) {
         val bundle = initialItem?.bundleConfig
         mutableStateOf(
@@ -271,7 +287,15 @@ fun AdminCosmeticEditorScreen(
         )
     }
 
-    var previewTarget by remember(initialItem) { mutableStateOf(AdminCosmeticPreviewTarget.PROFILE) }
+    var previewTarget by remember(initialItem) {
+        mutableStateOf(
+            if (initialItem?.category == StoreCategory.COMMENT_BANNER) {
+                AdminCosmeticPreviewTarget.COMMENTS
+            } else {
+                AdminCosmeticPreviewTarget.PROFILE
+            },
+        )
+    }
     var isAudioPreviewPlaying by remember(initialItem) { mutableStateOf(false) }
     var isProcessingMedia by remember { mutableStateOf(false) }
     var formError by remember(initialItem) { mutableStateOf<String?>(null) }
@@ -302,6 +326,7 @@ fun AdminCosmeticEditorScreen(
     fun draftFor(slot: StoreCategory): CosmeticSlotDraft = when (slot) {
         StoreCategory.AVATAR -> avatarDraft
         StoreCategory.BANNER -> bannerDraft
+        StoreCategory.COMMENT_BANNER -> commentBannerDraft
         else -> frameDraft
     }
 
@@ -309,12 +334,16 @@ fun AdminCosmeticEditorScreen(
         when (slot) {
             StoreCategory.AVATAR -> avatarDraft = transform(avatarDraft)
             StoreCategory.BANNER -> bannerDraft = transform(bannerDraft)
+            StoreCategory.COMMENT_BANNER -> commentBannerDraft = transform(commentBannerDraft)
             else -> frameDraft = transform(frameDraft)
         }
     }
 
     val activeDraft = draftFor(editingSlotCategory)
     val effectiveBannerValue = remember(bannerDraft) { bannerDraft.effectiveMediaValue(allowVideoHint = true) }
+    val effectiveCommentBannerValue = remember(commentBannerDraft) {
+        commentBannerDraft.effectiveMediaValue(allowVideoHint = true)
+    }
     val effectiveAvatarValue = remember(avatarDraft) { avatarDraft.effectiveMediaValue() }
     val effectiveFrameValue = remember(frameDraft) { frameDraft.effectiveMediaValue() }
 
@@ -361,7 +390,7 @@ fun AdminCosmeticEditorScreen(
         if (uri == null || isProcessingMedia) return
         val targetSlot = editingSlotCategory
         val kind = when (targetSlot) {
-            StoreCategory.BANNER -> ProfileImageKind.BANNER
+            StoreCategory.BANNER, StoreCategory.COMMENT_BANNER -> ProfileImageKind.BANNER
             StoreCategory.FRAME -> ProfileImageKind.FRAME
             else -> ProfileImageKind.AVATAR
         }
@@ -455,17 +484,21 @@ fun AdminCosmeticEditorScreen(
 
     val applyAvatar = category == StoreCategory.AVATAR || (isBundleMode && bundleIncludeAvatar)
     val applyBanner = category == StoreCategory.BANNER || (isBundleMode && bundleIncludeBanner)
+    val applyCommentBanner = category == StoreCategory.COMMENT_BANNER
     val applyFrame = category == StoreCategory.FRAME || (isBundleMode && bundleIncludeFrame)
 
     val previewProfile = remember(
         ownProfile,
         applyAvatar,
         applyBanner,
+        applyCommentBanner,
         applyFrame,
         avatarDraft.mediaType,
         effectiveAvatarValue,
         bannerDraft.mediaType,
         effectiveBannerValue,
+        commentBannerDraft.mediaType,
+        effectiveCommentBannerValue,
         frameDraft.mediaType,
         effectiveFrameValue,
         frameDraft.frameConfig,
@@ -477,6 +510,12 @@ fun AdminCosmeticEditorScreen(
             avatarValue = if (applyAvatar) effectiveAvatarValue.ifBlank { ProfileArtworkCatalog.DEFAULT_AVATAR_ID } else ownProfile.avatarValue,
             bannerType = if (applyBanner) bannerDraft.mediaType else ownProfile.bannerType,
             bannerValue = if (applyBanner) effectiveBannerValue.ifBlank { ProfileArtworkCatalog.DEFAULT_BANNER_ID } else ownProfile.bannerValue,
+            commentBannerType = if (applyCommentBanner) commentBannerDraft.mediaType else ownProfile.commentBannerType,
+            commentBannerValue = if (applyCommentBanner) {
+                effectiveCommentBannerValue.ifBlank { ProfileArtworkCatalog.DEFAULT_BANNER_ID }
+            } else {
+                ownProfile.commentBannerValue
+            },
             activeFrame = if (applyFrame && frameDraft.mediaType == MediaSourceType.PRESET) frameDraft.frameConfig.clamped() else ownProfile.activeFrame,
             frameMediaType = if (applyFrame) frameDraft.mediaType else ownProfile.frameMediaType,
             frameMediaValue = if (applyFrame && frameDraft.mediaType != MediaSourceType.PRESET) effectiveFrameValue else if (applyFrame) "" else ownProfile.frameMediaValue,
@@ -519,12 +558,16 @@ fun AdminCosmeticEditorScreen(
                     prev.copy(
                         mediaType = MediaSourceType.DATA_URI,
                         mediaValue = dataUri,
-                        bannerAudio = if (committedKind == ProfileImageKind.BANNER && ProfileMediaFormatUtils.isVideoDataUri(dataUri)) {
+                        bannerAudio = if (targetSlot == StoreCategory.COMMENT_BANNER ||
+                            (committedKind == ProfileImageKind.BANNER && ProfileMediaFormatUtils.isVideoDataUri(dataUri))
+                        ) {
                             BannerAudioConfig()
                         } else {
                             prev.bannerAudio
                         },
-                        audioUrlInput = if (committedKind == ProfileImageKind.BANNER && ProfileMediaFormatUtils.isVideoDataUri(dataUri)) {
+                        audioUrlInput = if (targetSlot == StoreCategory.COMMENT_BANNER ||
+                            (committedKind == ProfileImageKind.BANNER && ProfileMediaFormatUtils.isVideoDataUri(dataUri))
+                        ) {
                             ""
                         } else {
                             prev.audioUrlInput
@@ -812,10 +855,18 @@ fun AdminCosmeticEditorScreen(
                                     profile = previewProfile,
                                     subtitle = "",
                                     compactCommentMode = true,
+                                    playCommentVideo = previewProfile.isVideoCommentBanner,
+                                    animateCommentGif = true,
                                 )
-                                if (activeBannerIncluded && previewProfile.hasBannerAudioOrVideo) {
+                                if (applyCommentBanner) {
                                     Text(
-                                        text = "El audio del banner y video se silencia automáticamente en comentarios y solo suena en perfiles.",
+                                        text = "Los banners de comentarios son siempre silenciosos (sin audio) y se optimizan automáticamente en listas largas.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = KoriPalette.TextSecondary,
+                                    )
+                                } else if (activeBannerIncluded && previewProfile.hasBannerAudioOrVideo) {
+                                    Text(
+                                        text = "El banner de perfil no se muestra en comentarios; usa la categoría Comentarios para definir uno independiente.",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = KoriPalette.BadgeAmber,
                                     )
@@ -855,6 +906,11 @@ fun AdminCosmeticEditorScreen(
                                         .clickable {
                                             // Keep all per-category drafts untouched!
                                             category = cat
+                                            if (cat == StoreCategory.COMMENT_BANNER) {
+                                                previewTarget = AdminCosmeticPreviewTarget.COMMENTS
+                                            } else if (cat == StoreCategory.BANNER) {
+                                                previewTarget = AdminCosmeticPreviewTarget.PROFILE
+                                            }
                                             formError = null
                                         }
                                         .testTag("admin_editor_cat_${cat.name.lowercase()}"),
@@ -1069,6 +1125,7 @@ fun AdminCosmeticEditorScreen(
                                 text = when (editingSlotCategory) {
                                     StoreCategory.AVATAR -> "Imagen del Avatar"
                                     StoreCategory.BANNER -> "Arte del Banner"
+                                    StoreCategory.COMMENT_BANNER -> "Arte del Banner de Comentarios"
                                     else -> "Diseño o Archivo del Marco"
                                 },
                                 style = MaterialTheme.typography.titleMedium,
@@ -1098,14 +1155,14 @@ fun AdminCosmeticEditorScreen(
                                                         MediaSourceType.PRESET -> if (prev.mediaValue.startsWith("data:") || prev.mediaValue.startsWith("http")) {
                                                             when (editingSlotCategory) {
                                                                 StoreCategory.AVATAR -> ProfileArtworkCatalog.DEFAULT_AVATAR_ID
-                                                                StoreCategory.BANNER -> ProfileArtworkCatalog.DEFAULT_BANNER_ID
+                                                                StoreCategory.BANNER, StoreCategory.COMMENT_BANNER -> ProfileArtworkCatalog.DEFAULT_BANNER_ID
                                                                 else -> ""
                                                             }
                                                         } else {
                                                             prev.mediaValue.ifBlank {
                                                                 when (editingSlotCategory) {
                                                                     StoreCategory.AVATAR -> ProfileArtworkCatalog.DEFAULT_AVATAR_ID
-                                                                    StoreCategory.BANNER -> ProfileArtworkCatalog.DEFAULT_BANNER_ID
+                                                                    StoreCategory.BANNER, StoreCategory.COMMENT_BANNER -> ProfileArtworkCatalog.DEFAULT_BANNER_ID
                                                                     else -> ""
                                                                 }
                                                             }
@@ -1218,12 +1275,16 @@ fun AdminCosmeticEditorScreen(
                                 }
 
                                 MediaSourceType.DATA_URI -> {
+                                    val isAnyBannerSlot = editingSlotCategory == StoreCategory.BANNER ||
+                                        editingSlotCategory == StoreCategory.COMMENT_BANNER
                                     Text(
                                         text = when (editingSlotCategory) {
                                             StoreCategory.FRAME ->
                                                 "Sube PNG/WebP transparente o formato animado (GIF, WebP, HEIF, APNG o clip ≤${ProfileMediaLimits.MAX_ANIMATED_IMAGE_DURATION_MS / 1000L}s). Se comprime para Firestore."
                                             StoreCategory.BANNER ->
                                                 "Sube imagen, GIF/WebP o video (máx. ${ProfileMediaLimits.MAX_BANNER_VIDEO_DURATION_MS / 1000L}s). El video se convierte y comprime a WebM con audio opcional."
+                                            StoreCategory.COMMENT_BANNER ->
+                                                "Sube imagen, GIF/WebP o video horizontal (máx. ${ProfileMediaLimits.MAX_BANNER_VIDEO_DURATION_MS / 1000L}s). Siempre silencioso (sin audio)."
                                             else ->
                                                 "Sube foto o imagen en movimiento (GIF, WebP, HEIF, APNG o clip ≤${ProfileMediaLimits.MAX_ANIMATED_IMAGE_DURATION_MS / 1000L}s). Se comprime para Firestore."
                                         },
@@ -1255,21 +1316,21 @@ fun AdminCosmeticEditorScreen(
                                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                             } else {
                                                 Icon(
-                                                    imageVector = if (editingSlotCategory == StoreCategory.BANNER) Icons.Rounded.Videocam else Icons.Rounded.PhotoLibrary,
+                                                    imageVector = if (isAnyBannerSlot) Icons.Rounded.Videocam else Icons.Rounded.PhotoLibrary,
                                                     contentDescription = null,
                                                     modifier = Modifier.size(16.dp),
                                                 )
                                             }
                                             Spacer(Modifier.width(6.dp))
                                             Text(
-                                                text = if (editingSlotCategory == StoreCategory.BANNER) "Imagen / Video" else "Galería",
+                                                text = if (isAnyBannerSlot) "Imagen / Video" else "Galería",
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                         OutlinedButton(
                                             onClick = {
-                                                val mimes = if (editingSlotCategory == StoreCategory.BANNER) {
+                                                val mimes = if (isAnyBannerSlot) {
                                                     ProfileMediaFormatUtils.bannerPickerMimes
                                                 } else {
                                                     ProfileMediaFormatUtils.avatarAndFramePickerMimes
@@ -1291,7 +1352,7 @@ fun AdminCosmeticEditorScreen(
                                     }
                                     if (ProfileMediaFormatUtils.isValidVisualMediaDataUri(
                                             activeDraft.mediaValue,
-                                            allowVideo = editingSlotCategory == StoreCategory.BANNER,
+                                            allowVideo = isAnyBannerSlot,
                                         )
                                     ) {
                                         val formatBadge = ProfileMediaFormatUtils.badgeLabelForMedia(activeDraft.mediaValue) ?: "IMG"
@@ -1320,15 +1381,18 @@ fun AdminCosmeticEditorScreen(
                                 }
 
                                 MediaSourceType.HTTPS_URL -> {
+                                    val isAnyBannerSlot = editingSlotCategory == StoreCategory.BANNER ||
+                                        editingSlotCategory == StoreCategory.COMMENT_BANNER
                                     AdminMediaUrlInputField(
                                         value = activeDraft.httpsUrlInput,
                                         label = when (editingSlotCategory) {
                                             StoreCategory.FRAME -> "URL https:// del Marco (PNG/WebP/GIF, máx. 1:00)"
                                             StoreCategory.BANNER -> "URL https:// del Banner (imagen, GIF o video, máx. 1:00)"
+                                            StoreCategory.COMMENT_BANNER -> "URL https:// de Comentarios (imagen, GIF o video sin audio)"
                                             else -> "URL https:// del Avatar (PNG/JPG/WebP/GIF, máx. 1:00)"
                                         },
                                         expectAudio = false,
-                                        allowVideoToggle = editingSlotCategory == StoreCategory.BANNER,
+                                        allowVideoToggle = isAnyBannerSlot,
                                         testTag = "admin_url_input_${editingSlotCategory.name.lowercase()}",
                                         onDurationProbeChange = { result ->
                                             val key = editingSlotCategory.name
@@ -1350,8 +1414,16 @@ fun AdminCosmeticEditorScreen(
                                                 }
                                                 prev.copy(
                                                     httpsUrlInput = raw,
-                                                    bannerAudio = if (clearsAudio) BannerAudioConfig() else prev.bannerAudio,
-                                                    audioUrlInput = if (clearsAudio) "" else prev.audioUrlInput,
+                                                    bannerAudio = if (clearsAudio || editingSlotCategory == StoreCategory.COMMENT_BANNER) {
+                                                        BannerAudioConfig()
+                                                    } else {
+                                                        prev.bannerAudio
+                                                    },
+                                                    audioUrlInput = if (clearsAudio || editingSlotCategory == StoreCategory.COMMENT_BANNER) {
+                                                        ""
+                                                    } else {
+                                                        prev.audioUrlInput
+                                                    },
                                                 )
                                             }
                                         },
@@ -1649,7 +1721,7 @@ fun AdminCosmeticEditorScreen(
                                     }
 
                                     fun validateSlotMedia(slot: StoreCategory, draft: CosmeticSlotDraft): String? {
-                                        val allowVideo = slot == StoreCategory.BANNER
+                                        val allowVideo = slot == StoreCategory.BANNER || slot == StoreCategory.COMMENT_BANNER
                                         return when (draft.mediaType) {
                                             MediaSourceType.DATA_URI -> {
                                                 if (!ProfileMediaFormatUtils.isValidVisualMediaDataUri(draft.mediaValue, allowVideo)) {

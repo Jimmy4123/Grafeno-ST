@@ -80,6 +80,7 @@ enum class StoreCategory(val label: String, val singularLabel: String) {
     ALL("Todo", "Artículo"),
     AVATAR("Avatares", "Avatar"),
     BANNER("Banners", "Banner"),
+    COMMENT_BANNER("Comentarios", "Banner de comentarios"),
     FRAME("Marcos", "Marco"),
     BUNDLE("Paquetes", "Paquete"),
     EFFECT("Efectos", "Efecto"); // Legacy parse-only value; hidden everywhere in UI
@@ -88,8 +89,8 @@ enum class StoreCategory(val label: String, val singularLabel: String) {
         fun fromName(raw: String?): StoreCategory =
             entries.firstOrNull { it.name == raw && it != ALL } ?: FRAME
 
-        val visibleCategories: List<StoreCategory> = listOf(ALL, AVATAR, BANNER, FRAME, BUNDLE)
-        val purchasableCategories: List<StoreCategory> = listOf(AVATAR, BANNER, FRAME, BUNDLE)
+        val visibleCategories: List<StoreCategory> = listOf(ALL, AVATAR, BANNER, COMMENT_BANNER, FRAME, BUNDLE)
+        val purchasableCategories: List<StoreCategory> = listOf(AVATAR, BANNER, COMMENT_BANNER, FRAME, BUNDLE)
     }
 }
 
@@ -397,6 +398,8 @@ data class PublicUserProfile(
     val avatarValue: String = ProfileArtworkCatalog.DEFAULT_AVATAR_ID,
     val bannerType: MediaSourceType = MediaSourceType.PRESET,
     val bannerValue: String = ProfileArtworkCatalog.DEFAULT_BANNER_ID,
+    val commentBannerType: MediaSourceType = MediaSourceType.PRESET,
+    val commentBannerValue: String = "",
     val bannerAlignX: Float = 0f,
     val bannerAlignY: Float = 0f,
     val frameScale: Float = 1.0f,
@@ -412,6 +415,7 @@ data class PublicUserProfile(
     val bannerAudio: BannerAudioConfig = BannerAudioConfig(),
     val equippedAvatarId: String = "",
     val equippedBannerId: String = "",
+    val equippedCommentBannerId: String = "",
     val equippedFrameId: String = "",
     val equippedEffectId: String = "",
     val pinnedFavorites: List<PinnedFavoriteAnime> = emptyList(),
@@ -451,6 +455,12 @@ data class PublicUserProfile(
 
     val isVideoBanner: Boolean
         get() = com.example.core.media.ProfileMediaFormatUtils.isVideoMediaValue(bannerValue)
+
+    val hasCommentBanner: Boolean
+        get() = commentBannerValue.isNotBlank()
+
+    val isVideoCommentBanner: Boolean
+        get() = hasCommentBanner && com.example.core.media.ProfileMediaFormatUtils.isVideoMediaValue(commentBannerValue)
 
     val hasBannerAudioOrVideo: Boolean
         get() = bannerAudio.hasAudio || isVideoBanner

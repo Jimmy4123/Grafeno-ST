@@ -10,6 +10,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -21,6 +22,13 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+
+data class RemoteCollectionDelta<T>(
+    val isInitialSnapshot: Boolean,
+    val upserts: List<T>,
+    val removedKeys: List<String>,
+    val totalSize: Int,
+)
 
 class FirestoreSyncRepository(
     private val db: FirebaseFirestore,
@@ -90,6 +98,109 @@ class FirestoreSyncRepository(
             colRef.snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(PlaybackSessionDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, colRef.path, userId)
+                },
+        )
+    }
+
+    fun observeSavedAnimeChanges(userId: String): Flow<RemoteCollectionDelta<SavedAnimeDoc>> = flow {
+        require(userId.isNotBlank()) { "userId must not be blank" }
+        val colRef = db.collection("users").document(userId).collection("saved_anime")
+        var isInitial = true
+        emitAll(
+            colRef.snapshots()
+                .map { snapshot ->
+                    val upserts = mutableListOf<SavedAnimeDoc>()
+                    val removed = mutableListOf<String>()
+                    snapshot.documentChanges.forEach { change ->
+                        val doc = change.document.toObject(
+                            SavedAnimeDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                        )
+                        if (change.type == DocumentChange.Type.REMOVED) {
+                            if (doc.slug.isNotBlank()) removed.add(doc.slug)
+                        } else {
+                            upserts.add(doc)
+                        }
+                    }
+                    val delta = RemoteCollectionDelta(
+                        isInitialSnapshot = isInitial,
+                        upserts = upserts,
+                        removedKeys = removed,
+                        totalSize = snapshot.size(),
+                    )
+                    isInitial = false
+                    delta
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, colRef.path, userId)
+                },
+        )
+    }
+
+    fun observeWatchHistoryChanges(userId: String): Flow<RemoteCollectionDelta<WatchHistoryDoc>> = flow {
+        require(userId.isNotBlank()) { "userId must not be blank" }
+        val colRef = db.collection("users").document(userId).collection("watch_history")
+        var isInitial = true
+        emitAll(
+            colRef.snapshots()
+                .map { snapshot ->
+                    val upserts = mutableListOf<WatchHistoryDoc>()
+                    val removed = mutableListOf<String>()
+                    snapshot.documentChanges.forEach { change ->
+                        val doc = change.document.toObject(
+                            WatchHistoryDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                        )
+                        if (change.type == DocumentChange.Type.REMOVED) {
+                            if (doc.entryKey.isNotBlank()) removed.add(doc.entryKey)
+                        } else {
+                            upserts.add(doc)
+                        }
+                    }
+                    val delta = RemoteCollectionDelta(
+                        isInitialSnapshot = isInitial,
+                        upserts = upserts,
+                        removedKeys = removed,
+                        totalSize = snapshot.size(),
+                    )
+                    isInitial = false
+                    delta
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, colRef.path, userId)
+                },
+        )
+    }
+
+    fun observePlaybackSessionChanges(userId: String): Flow<RemoteCollectionDelta<PlaybackSessionDoc>> = flow {
+        require(userId.isNotBlank()) { "userId must not be blank" }
+        val colRef = db.collection("users").document(userId).collection("playback_sessions")
+        var isInitial = true
+        emitAll(
+            colRef.snapshots()
+                .map { snapshot ->
+                    val upserts = mutableListOf<PlaybackSessionDoc>()
+                    snapshot.documentChanges.forEach { change ->
+                        if (change.type != DocumentChange.Type.REMOVED) {
+                            upserts.add(
+                                change.document.toObject(
+                                    PlaybackSessionDoc::class.java,
+                                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                                ),
+                            )
+                        }
+                    }
+                    val delta = RemoteCollectionDelta(
+                        isInitialSnapshot = isInitial,
+                        upserts = upserts,
+                        removedKeys = emptyList(),
+                        totalSize = snapshot.size(),
+                    )
+                    isInitial = false
+                    delta
                 }
                 .catch { error ->
                     handleFlowError(error, OperationType.LIST, colRef.path, userId)

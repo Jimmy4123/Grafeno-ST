@@ -140,6 +140,11 @@ enum class SanctionLevel(
     }
 }
 
+data class GiftBannerAck(
+    val bonusPoints: Int = 0,
+    val giftedItemIds: Set<String> = emptySet(),
+)
+
 data class UserAdminGrant(
     val userId: String = "",
     val bonusPoints: Int = 0,
@@ -148,7 +153,39 @@ data class UserAdminGrant(
     val lastGiftNote: String = "",
     val updatedBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
     val updatedAtMs: Long = 0L,
-)
+) {
+    val hasGiftReward: Boolean
+        get() = bonusPoints > 0 || giftedItemIds.any { it.isNotBlank() }
+
+    /** Excludes sanction penalty notes that AdminControlRepository writes into the same field. */
+    val displayGiftNote: String?
+        get() = lastGiftNote.trim().takeIf {
+            it.isNotEmpty() && !it.startsWith("Penalización", ignoreCase = true)
+        }
+
+    fun toGiftBannerAck(): GiftBannerAck = GiftBannerAck(
+        bonusPoints = bonusPoints.coerceAtLeast(0),
+        giftedItemIds = giftedItemIds.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet(),
+    )
+
+    /**
+     * Returns true when this grant contains bonus points or gifted cosmetics not yet acknowledged.
+     * Revocations (lower points / fewer items) and sanction updates do not re-trigger the banner.
+     */
+    fun shouldShowGiftBanner(ack: GiftBannerAck?): Boolean {
+        if (!hasGiftReward) return false
+        if (ack == null) return true
+        val hasNewPoints = bonusPoints > ack.bonusPoints
+        val hasNewItems = giftedItemIds.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .any { it !in ack.giftedItemIds }
+        return hasNewPoints || hasNewItems
+    }
+}
 
 data class UserBanRecord(
     val userId: String = "",
@@ -415,6 +452,25 @@ object AdminBatchCatalogFactory {
             description = "Atmósfera profunda en tonos magenta y borgoña.",
             rarity = StoreItemRarity.LIMITED,
             pricePoints = 190,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "banner_crimson_moon",
+        ),
+        StoreCosmeticItem(
+            category = StoreCategory.COMMENT_BANNER,
+            title = "Franja Nocturna",
+            description = "Cabecera horizontal silenciosa optimizada para comentarios.",
+            rarity = StoreItemRarity.FEATURED,
+            pricePoints = 110,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "banner_tokyo_rain",
+            featured = true,
+        ),
+        StoreCosmeticItem(
+            category = StoreCategory.COMMENT_BANNER,
+            title = "Pulso Carmesí",
+            description = "Fondo compacto de comentarios en tonos magenta y borgoña.",
+            rarity = StoreItemRarity.LIMITED,
+            pricePoints = 140,
             mediaType = MediaSourceType.PRESET,
             mediaValue = "banner_crimson_moon",
         ),

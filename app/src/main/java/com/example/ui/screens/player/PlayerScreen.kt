@@ -808,12 +808,17 @@ private fun NativeExoPlayerSurface(
             ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
         }
 
-        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
-        val isLowRam = am?.isLowRamDevice == true
-        val minBufferMs = if (isLowRam) 15_000 else 20_000
-        val maxBufferMs = if (isLowRam) 30_000 else 50_000
-        val bufferForPlaybackMs = if (isLowRam) 2_000 else 2_500
-        val bufferForPlaybackAfterRebufferMs = if (isLowRam) 4_000 else 5_000
+        val isLowRam = com.example.core.device.DevicePerformance.isLowRamDevice(appContext)
+        val isConstrainedRam = com.example.core.device.DevicePerformance.isConstrainedMemoryDevice(appContext)
+        val minBufferMs = if (isConstrainedRam) 15_000 else 20_000
+        val maxBufferMs = if (isConstrainedRam) 30_000 else 50_000
+        val bufferForPlaybackMs = if (isConstrainedRam) 2_000 else 2_500
+        val bufferForPlaybackAfterRebufferMs = if (isConstrainedRam) 4_000 else 5_000
+        val targetBufferBytes = when {
+            isLowRam -> 20 * 1024 * 1024
+            isConstrainedRam -> 28 * 1024 * 1024
+            else -> 48 * 1024 * 1024
+        }
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 minBufferMs,
@@ -821,6 +826,8 @@ private fun NativeExoPlayerSurface(
                 bufferForPlaybackMs,
                 bufferForPlaybackAfterRebufferMs,
             )
+            .setTargetBufferBytes(targetBufferBytes)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
         ExoPlayer.Builder(appContext)
@@ -928,11 +935,11 @@ private fun NativeExoPlayerSurface(
     }
 
     LaunchedEffect(exoPlayer, episodeNumber) {
-        var ticks = 0
+        var elapsedSincePersistMs = 0L
         var lastWallMs = System.currentTimeMillis()
         while (true) {
             val nowWallMs = System.currentTimeMillis()
-            val wallDelta = (nowWallMs - lastWallMs).coerceIn(0L, 2_000L)
+            val wallDelta = (nowWallMs - lastWallMs).coerceIn(0L, 2_500L)
             lastWallMs = nowWallMs
 
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -942,15 +949,16 @@ private fun NativeExoPlayerSurface(
                 if (currentPosition != pos) currentPosition = pos
                 if (duration != dur) duration = dur
             }
-            ticks++
             if (exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY) {
                 viewModel.onActivePlaybackTick(wallDelta, playbackSpeed)
+                elapsedSincePersistMs += wallDelta
+                if (elapsedSincePersistMs >= 5_000L) {
+                    elapsedSincePersistMs = 0L
+                    viewModel.persistProgress(pos, dur, episodeNumber = episodeNumber)
+                    viewModel.checkPrewarmNextEpisode(pos, dur)
+                }
             }
-            if (ticks % 10 == 0 && exoPlayer.isPlaying) {
-                viewModel.persistProgress(pos, dur, episodeNumber = episodeNumber)
-                viewModel.checkPrewarmNextEpisode(pos, dur)
-            }
-            delay(500L)
+            delay(if (currentShowControls) 500L else 1_000L)
         }
     }
 

@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
@@ -204,17 +205,10 @@ private fun KoriAnimeRoot(
         else -> null
     }
 
+    val rootViewModelStoreOwner = checkNotNull(LocalViewModelStoreOwner.current)
     val homeViewModel: HomeViewModel = viewModel(
         key = "home_$currentUserId",
         factory = HomeViewModel.factory(repository),
-    )
-    val searchViewModel: SearchViewModel = viewModel(
-        key = "search_$currentUserId",
-        factory = SearchViewModel.factory(repository),
-    )
-    val collectionViewModel: CollectionViewModel = viewModel(
-        key = "collection_$currentUserId",
-        factory = CollectionViewModel.factory(repository),
     )
     val profileViewModel: ProfileViewModel = viewModel(
         key = "profile_$currentUserId",
@@ -346,6 +340,11 @@ private fun KoriAnimeRoot(
                 }
 
                 composable<SearchRoute> {
+                    val searchViewModel: SearchViewModel = viewModel(
+                        viewModelStoreOwner = rootViewModelStoreOwner,
+                        key = "search_$currentUserId",
+                        factory = SearchViewModel.factory(repository),
+                    )
                     SearchScreen(
                         viewModel = searchViewModel,
                         onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
@@ -354,6 +353,11 @@ private fun KoriAnimeRoot(
                 }
 
                 composable<CollectionRoute> {
+                    val collectionViewModel: CollectionViewModel = viewModel(
+                        viewModelStoreOwner = rootViewModelStoreOwner,
+                        key = "collection_$currentUserId",
+                        factory = CollectionViewModel.factory(repository),
+                    )
                     CollectionScreen(
                         viewModel = collectionViewModel,
                         onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },

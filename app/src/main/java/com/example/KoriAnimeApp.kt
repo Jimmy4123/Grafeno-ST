@@ -22,13 +22,19 @@ import com.example.data.remote.firebase.FirestoreSyncRepository
 import com.example.data.remote.firebase.ModerationReportsRepository
 import com.example.data.repository.AnimeRepository
 import com.example.data.scraper.AnimeAv1RemoteDataSource
+import com.example.core.device.DevicePerformance
+import com.example.ui.auth.authStateFlow
 import com.example.ui.components.AppNotificationHub
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class AppContainer(application: Application) {
@@ -93,7 +99,8 @@ class AppContainer(application: Application) {
         }
     }
 
-    init {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun startBackgroundObservers(application: Application) {
         appScope.launch {
             adminControlRepository.observeEconomyConfig().collect { state ->
                 if (state is CommunityLoadState.Success) {
@@ -102,19 +109,26 @@ class AppContainer(application: Application) {
             }
         }
         appScope.launch {
-            val uid = Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: "guest"
-            preferencesRepository.localProfileFlowFor(uid).collect { profile ->
-                if (profile.bannerType == com.example.domain.model.MediaSourceType.HTTPS_URL &&
-                    com.example.core.media.ProfileMediaFormatUtils.isVideoUrl(profile.bannerValue)
-                ) {
-                    com.example.core.media.BannerMediaCache.prefetchBannerAsync(
-                        context = application,
-                        rawUrl = profile.bannerValue,
-                        isHighPriority = true,
-                    )
+            Firebase.auth.authStateFlow()
+                .map { user -> user?.uid?.takeIf { it.isNotBlank() } ?: "guest" }
+                .distinctUntilChanged()
+                .flatMapLatest { uid -> preferencesRepository.localProfileFlowFor(uid) }
+                .collect { profile ->
+                    if (profile.bannerType == com.example.domain.model.MediaSourceType.HTTPS_URL &&
+                        com.example.core.media.ProfileMediaFormatUtils.isVideoUrl(profile.bannerValue)
+                    ) {
+                        com.example.core.media.BannerMediaCache.prefetchBannerAsync(
+                            context = application,
+                            rawUrl = profile.bannerValue,
+                            isHighPriority = true,
+                        )
+                    }
                 }
-            }
         }
+    }
+
+    init {
+        startBackgroundObservers(application)
     }
 }
 
@@ -165,10 +179,9 @@ class KoriAnimeApp : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader {
-        val am = getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
-        val isLowRam = am?.isLowRamDevice == true
-        val memCachePercent = if (isLowRam) 0.08 else 0.14
-        val diskCacheBytes = if (isLowRam) 16L * 1024L * 1024L else 32L * 1024L * 1024L
+        val isConstrainedRam = DevicePerformance.isConstrainedMemoryDevice(this)
+        val memCachePercent = if (isConstrainedRam) 0.09 else 0.14
+        val diskCacheBytes = if (isConstrainedRam) 20L * 1024L * 1024L else 32L * 1024L * 1024L
         return ImageLoader.Builder(this)
             .okHttpClient {
                 container.httpClient.okHttpClient.newBuilder()

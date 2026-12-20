@@ -682,48 +682,66 @@ class FirestoreSyncCoordinator(
         }
 
         val savedJob = scope.launch {
-            firestoreRepo.observeSavedAnime(uid)
+            firestoreRepo.observeSavedAnimeChanges(uid)
                 .catch { error ->
                     unwrapFirestoreStreamError(error, "saved_anime")
                 }
-                .collect { remoteList ->
-                    val currentSlugs = remoteList.map { it.slug }.toSet()
-                    val deletedSlugs = knownRemoteSavedSlugs - currentSlugs
-                    deletedSlugs.forEach { slug ->
-                        dao.deleteSavedAnime(slug)
+                .collect { delta ->
+                    if (delta.isInitialSnapshot) {
+                        val currentSlugs = delta.upserts.map { it.slug }.toSet()
+                        val deletedSlugs = knownRemoteSavedSlugs - currentSlugs
+                        deletedSlugs.forEach { slug ->
+                            dao.deleteSavedAnime(slug)
+                        }
+                        knownRemoteSavedSlugs = currentSlugs
+                    } else if (delta.removedKeys.isNotEmpty()) {
+                        delta.removedKeys.forEach { slug ->
+                            dao.deleteSavedAnime(slug)
+                        }
+                        knownRemoteSavedSlugs = knownRemoteSavedSlugs - delta.removedKeys.toSet()
                     }
-                    knownRemoteSavedSlugs = currentSlugs
+                    if (!delta.isInitialSnapshot && delta.upserts.isNotEmpty()) {
+                        knownRemoteSavedSlugs = knownRemoteSavedSlugs + delta.upserts.map { it.slug }
+                    }
 
-                    val localBySlug = dao.observeSavedAnime().first().associateBy { it.slug }
-                    remoteList.forEach { remote ->
-                        val local = localBySlug[remote.slug]
+                    delta.upserts.forEach { remote ->
+                        val local = dao.getSavedEntry(remote.slug)
                         if (local == null || remote.updatedAtMs > local.updatedAt) {
                             dao.upsertSavedAnime(remote.toRoomEntity())
                         }
                     }
                     _syncState.value = CloudSyncState.Synced(
                         lastSyncedAtMs = System.currentTimeMillis(),
-                        syncedItemsCount = remoteList.size,
+                        syncedItemsCount = delta.totalSize,
                     )
                 }
         }
 
         val historyJob = scope.launch {
-            firestoreRepo.observeWatchHistory(uid)
+            firestoreRepo.observeWatchHistoryChanges(uid)
                 .catch { error ->
                     unwrapFirestoreStreamError(error, "watch_history")
                 }
-                .collect { remoteList ->
-                    val currentKeys = remoteList.map { it.entryKey }.toSet()
-                    val deletedKeys = knownRemoteHistoryKeys - currentKeys
-                    deletedKeys.forEach { key ->
-                        dao.deleteHistoryEntry(key)
+                .collect { delta ->
+                    if (delta.isInitialSnapshot) {
+                        val currentKeys = delta.upserts.map { it.entryKey }.toSet()
+                        val deletedKeys = knownRemoteHistoryKeys - currentKeys
+                        deletedKeys.forEach { key ->
+                            dao.deleteHistoryEntry(key)
+                        }
+                        knownRemoteHistoryKeys = currentKeys
+                    } else if (delta.removedKeys.isNotEmpty()) {
+                        delta.removedKeys.forEach { key ->
+                            dao.deleteHistoryEntry(key)
+                        }
+                        knownRemoteHistoryKeys = knownRemoteHistoryKeys - delta.removedKeys.toSet()
                     }
-                    knownRemoteHistoryKeys = currentKeys
+                    if (!delta.isInitialSnapshot && delta.upserts.isNotEmpty()) {
+                        knownRemoteHistoryKeys = knownRemoteHistoryKeys + delta.upserts.map { it.entryKey }
+                    }
 
-                    val localByKey = dao.observeHistory().first().associateBy { it.key }
-                    remoteList.forEach { remote ->
-                        val local = localByKey[remote.entryKey]
+                    delta.upserts.forEach { remote ->
+                        val local = dao.getHistoryEntry(remote.entryKey)
                         if (local == null || remote.watchedAtMs > local.watchedAt) {
                             dao.upsertWatchHistory(remote.toRoomEntity())
                         }
@@ -732,15 +750,16 @@ class FirestoreSyncCoordinator(
         }
 
         val sessionsJob = scope.launch {
-            firestoreRepo.observePlaybackSessions(uid)
+            firestoreRepo.observePlaybackSessionChanges(uid)
                 .catch { error ->
                     unwrapFirestoreStreamError(error, "playback_sessions")
                 }
-                .collect { remoteList ->
+                .collect { delta ->
+                    if (delta.upserts.isEmpty()) return@collect
                     val localByKey = dao.observePlaybackSessions().first().associateBy {
                         PlaybackSessionDoc.deterministicSessionKey(it.slug, it.episodeNumber, it.startedAtMs)
                     }
-                    remoteList.forEach { remote ->
+                    delta.upserts.forEach { remote ->
                         val key = PlaybackSessionDoc.deterministicSessionKey(
                             remote.slug,
                             remote.episodeNumber.toInt(),

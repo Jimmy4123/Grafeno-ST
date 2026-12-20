@@ -49,6 +49,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material.icons.rounded.Search
@@ -164,12 +165,13 @@ fun ProfileHubScreen(
     val ownSavedAnime by viewModel.ownSavedAnime.collectAsStateWithLifecycle()
     val communityUsersState by viewModel.communityUsersState.collectAsStateWithLifecycle()
     val storeCatalog by viewModel.storeCatalog.collectAsStateWithLifecycle()
+    val allCatalogItems by viewModel.allCatalogItems.collectAsStateWithLifecycle()
     val walletState by viewModel.walletState.collectAsStateWithLifecycle()
     val economySummary by viewModel.economySummary.collectAsStateWithLifecycle()
     val economyConfig by viewModel.economyConfig.collectAsStateWithLifecycle()
     val adminAccess by viewModel.adminAccess.collectAsStateWithLifecycle()
     val activeGlobalEvents by viewModel.activeGlobalEvents.collectAsStateWithLifecycle()
-    val ownAdminGrant by viewModel.ownAdminGrant.collectAsStateWithLifecycle()
+    val pendingGiftBannerGrant by viewModel.pendingGiftBannerGrant.collectAsStateWithLifecycle()
     val ownBanRecord by viewModel.ownBanRecord.collectAsStateWithLifecycle()
     val profileSyncStatus by viewModel.profileSyncStatus.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -682,38 +684,70 @@ fun ProfileHubScreen(
                             )
                         }
                     }
-                    val grant = ownAdminGrant
-                    if (grant != null && (grant.bonusPoints > 0 || grant.giftedItemIds.isNotEmpty())) {
+                    val grant = pendingGiftBannerGrant
+                    if (grant != null) {
                         item(key = "store_admin_gift_banner") {
                             GlassCard(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .animateItem(
+                                        fadeInSpec = tween(durationMillis = 220),
+                                        fadeOutSpec = tween(durationMillis = 180),
+                                        placementSpec = tween(durationMillis = 220),
+                                    )
                                     .testTag("store_admin_gift_banner"),
                                 shape = RoundedCornerShape(18.dp),
                                 borderColor = KoriPalette.BadgeAmber.copy(alpha = 0.5f),
-                                contentPadding = PaddingValues(12.dp),
+                                contentPadding = PaddingValues(
+                                    start = 14.dp,
+                                    top = 8.dp,
+                                    bottom = 12.dp,
+                                    end = 4.dp,
+                                ),
                             ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text(
-                                        text = "Regalo recibido en tu cuenta",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = KoriPalette.BadgeAmber,
-                                    )
-                                    Text(
-                                        text = buildString {
-                                            if (grant.bonusPoints > 0) append("+${grant.bonusPoints} pts bonus")
-                                            if (grant.bonusPoints > 0 && grant.giftedItemIds.isNotEmpty()) append(" • ")
-                                            if (grant.giftedItemIds.isNotEmpty()) append("${grant.giftedItemIds.size} cosméticos desbloqueados")
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = KoriPalette.TextPrimary,
-                                    )
-                                    if (grant.lastGiftNote.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(top = 4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
                                         Text(
-                                            text = grant.lastGiftNote,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = KoriPalette.TextSecondary,
+                                            text = "Regalo recibido en tu cuenta",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = KoriPalette.BadgeAmber,
+                                        )
+                                        Text(
+                                            text = buildString {
+                                                if (grant.bonusPoints > 0) append("+${grant.bonusPoints} pts bonus")
+                                                if (grant.bonusPoints > 0 && grant.giftedItemIds.isNotEmpty()) append(" • ")
+                                                if (grant.giftedItemIds.isNotEmpty()) append("${grant.giftedItemIds.size} cosméticos desbloqueados")
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = KoriPalette.TextPrimary,
+                                        )
+                                        grant.displayGiftNote?.let { giftNote ->
+                                            Text(
+                                                text = giftNote,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = KoriPalette.TextSecondary,
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.dismissGiftBanner(grant) },
+                                        modifier = Modifier.testTag("store_admin_gift_banner_dismiss"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = stringResource(R.string.store_gift_banner_dismiss),
+                                            tint = KoriPalette.TextSecondary,
+                                            modifier = Modifier.size(18.dp),
                                         )
                                     }
                                 }
@@ -775,7 +809,7 @@ fun ProfileHubScreen(
                 ProfileHubTab.INVENTORY -> {
                     inventoryHubItems(
                         ownProfile = ownProfile,
-                        catalog = storeCatalog,
+                        catalog = allCatalogItems,
                         isStoreBusy = isStoreBusy,
                         onEquipOwned = viewModel::equipStoreItem,
                         onUnequipCategory = viewModel::unequipStoreCategory,

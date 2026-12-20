@@ -23,6 +23,7 @@ import com.example.domain.model.CosmeticPlacementConfig
 import com.example.domain.model.EconomyConfig
 import com.example.domain.model.GenreAffinityCalculator
 import com.example.domain.model.GenreStatEntry
+import com.example.domain.model.GiftBannerAck
 import com.example.domain.model.GlobalEventAnnouncement
 import com.example.domain.model.HandleValidator
 import com.example.domain.model.MediaSourceType
@@ -169,6 +170,51 @@ class ProfileViewModel(
             adminRepo.observeOwnAdminGrant(currentUserId)
                 .map { (it as? CommunityLoadState.Success)?.data }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private val _optimisticGiftBannerAck = MutableStateFlow<GiftBannerAck?>(null)
+
+    val pendingGiftBannerGrant: StateFlow<UserAdminGrant?> =
+        if (isGuest) {
+            MutableStateFlow<UserAdminGrant?>(null).asStateFlow()
+        } else {
+            combine(
+                ownAdminGrant,
+                preferences.giftBannerAckFlowFor(currentUserId),
+                _optimisticGiftBannerAck,
+            ) { grant, persistedAck, optimisticAck ->
+                if (grant == null || !grant.hasGiftReward) {
+                    null
+                } else {
+                    val effectiveAck = when {
+                        persistedAck == null -> optimisticAck
+                        optimisticAck == null -> persistedAck
+                        else -> GiftBannerAck(
+                            bonusPoints = maxOf(persistedAck.bonusPoints, optimisticAck.bonusPoints),
+                            giftedItemIds = persistedAck.giftedItemIds + optimisticAck.giftedItemIds,
+                        )
+                    }
+                    grant.takeIf { it.shouldShowGiftBanner(effectiveAck) }
+                }
+            }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        }
+
+    fun dismissGiftBanner(grant: UserAdminGrant) {
+        if (isGuest) return
+        val ack = grant.toGiftBannerAck()
+        val prev = _optimisticGiftBannerAck.value
+        val merged = if (prev == null) {
+            ack
+        } else {
+            GiftBannerAck(
+                bonusPoints = maxOf(prev.bonusPoints, ack.bonusPoints),
+                giftedItemIds = prev.giftedItemIds + ack.giftedItemIds,
+            )
+        }
+        _optimisticGiftBannerAck.value = merged
+        viewModelScope.launch {
+            preferences.saveGiftBannerAckFor(currentUserId, merged)
+        }
+    }
 
     val ownBanRecord: StateFlow<UserBanRecord?> =
         if (isGuest) {
@@ -451,7 +497,7 @@ class ProfileViewModel(
         .flowOn(AppDispatchers.compute)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PointsEconomySummary())
 
-    val storeCatalog: StateFlow<List<StoreCosmeticItem>> = combine(
+    val allCatalogItems: StateFlow<List<StoreCosmeticItem>> = combine(
         communityRepo.observeStoreCosmetics(limitCount = 150L),
         catalogConfigFlow,
     ) { remoteState, cfg ->
@@ -461,13 +507,22 @@ class ProfileViewModel(
         val remoteIds = remoteItems.map { it.itemId }.toSet()
         val starters = StarterCosmeticsCatalog.storeStarterItems
             .filterNot { it.itemId in remoteIds || it.itemId in deletedIds }
-        (remoteItems + starters).filter { it.active && it.category != StoreCategory.EFFECT }
+        (remoteItems + starters).filter { it.category != StoreCategory.EFFECT }
     }
         .flowOn(AppDispatchers.compute)
         .stateIn(
             viewModelScope,
             SharingStarted.WhileSubscribed(5_000),
-            StarterCosmeticsCatalog.storeStarterItems,
+            StarterCosmeticsCatalog.storeStarterItems.filter { it.category != StoreCategory.EFFECT },
+        )
+
+    val storeCatalog: StateFlow<List<StoreCosmeticItem>> = allCatalogItems
+        .map { items -> items.filter { it.active } }
+        .flowOn(AppDispatchers.compute)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            StarterCosmeticsCatalog.storeStarterItems.filter { it.active && it.category != StoreCategory.EFFECT },
         )
 
     val communityUsersState: StateFlow<CommunityLoadState<List<PublicUserProfile>>> =
@@ -704,6 +759,11 @@ class ProfileViewModel(
             } else {
                 profile.bannerType == item.mediaType && profile.bannerValue == item.mediaValue
             }
+            StoreCategory.COMMENT_BANNER -> when {
+                profile.commentBannerValue.isBlank() -> false
+                profile.equippedCommentBannerId.isNotBlank() -> profile.equippedCommentBannerId == item.itemId
+                else -> profile.commentBannerType == item.mediaType && profile.commentBannerValue == item.mediaValue
+            }
             StoreCategory.FRAME -> when {
                 ModularFrameConfig.isNoFrame(profile.frameMediaType, profile.frameMediaValue) -> false
                 profile.equippedFrameId.isNotBlank() -> profile.equippedFrameId == item.itemId
@@ -744,6 +804,14 @@ class ProfileViewModel(
         val currentWallet = walletState.value
         if (isItemOwned(item, currentWallet)) {
             equipStoreItem(item)
+            return
+        }
+        if (!item.active) {
+            postNotice(
+                "\"${item.title}\" no está disponible en la tienda en este momento.",
+                NotificationSeverity.WARNING,
+                dedupKey = "store_item_inactive_${item.itemId}",
+            )
             return
         }
         val available = economySummary.value.availablePoints
@@ -895,6 +963,11 @@ class ProfileViewModel(
                         bannerAudio = BannerAudioConfig(),
                         equippedBannerId = "",
                     )
+                    StoreCategory.COMMENT_BANNER -> current.copy(
+                        commentBannerType = MediaSourceType.PRESET,
+                        commentBannerValue = "",
+                        equippedCommentBannerId = "",
+                    )
                     StoreCategory.FRAME -> current.copy(
                         activeFrame = ModularFrameConfig(),
                         frameMediaType = MediaSourceType.PRESET,
@@ -926,6 +999,7 @@ class ProfileViewModel(
                 preferences.saveLocalProfileFor(currentUserId, updated)
                 val actionMessage = when (category) {
                     StoreCategory.FRAME -> "Marco quitado."
+                    StoreCategory.COMMENT_BANNER -> "Banner de comentarios quitado."
                     StoreCategory.BUNDLE -> "Paquete quitado."
                     else -> "${category.singularLabel} restablecido."
                 }
@@ -972,18 +1046,25 @@ class ProfileViewModel(
                     bannerValue = nextBannerValue,
                     bannerAudio = nextAudio,
                     bannerAlignX = itemPlacement.bannerAlignX,
-                bannerAlignY = itemPlacement.bannerAlignY,
-                placementConfig = current.placementConfig.copy(
-                    bannerAlignX = itemPlacement.bannerAlignX,
                     bannerAlignY = itemPlacement.bannerAlignY,
-                    bannerZoom = itemPlacement.bannerZoom,
+                    placementConfig = current.placementConfig.copy(
+                        bannerAlignX = itemPlacement.bannerAlignX,
+                        bannerAlignY = itemPlacement.bannerAlignY,
+                        bannerZoom = itemPlacement.bannerZoom,
+                    ).clamped(),
+                    equippedBannerId = item.itemId,
+                )
+            }
+            StoreCategory.COMMENT_BANNER -> current.copy(
+                commentBannerType = item.mediaType,
+                commentBannerValue = item.mediaValue.trim(),
+                placementConfig = current.placementConfig.copy(
                     commentBannerAlignX = itemPlacement.commentBannerAlignX,
                     commentBannerAlignY = itemPlacement.commentBannerAlignY,
                     commentBannerZoom = itemPlacement.commentBannerZoom,
                 ).clamped(),
-                equippedBannerId = item.itemId,
-                )
-            }
+                equippedCommentBannerId = item.itemId,
+            )
             StoreCategory.FRAME -> current.copy(
                 activeFrame = item.frameConfig.clamped(),
                 frameMediaType = item.mediaType,

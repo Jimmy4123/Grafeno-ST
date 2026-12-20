@@ -37,6 +37,7 @@
     <string name="common_close">Cerrar</string>
     <string name="profile_tab_me">Mi Perfil</string>
     <string name="profile_tab_store">Tienda</string>
+    <string name="store_gift_banner_dismiss">Cerrar aviso de regalo</string>
     <string name="profile_tab_inventory">Inventario</string>
     <string name="profile_tab_community">Comunidad</string>
     <string name="profile_edit_title">Editar perfil</string>

@@ -51,12 +51,19 @@ class VideoPreloadManager(
     private val activePlaybackUrl = AtomicReference<String?>(null)
 
     private val isLowRamDevice: Boolean by lazy {
-        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        am?.isLowRamDevice == true
+        com.example.core.device.DevicePerformance.isLowRamDevice(appContext)
+    }
+
+    private val isConstrainedRamDevice: Boolean by lazy {
+        com.example.core.device.DevicePerformance.isConstrainedMemoryDevice(appContext)
     }
 
     private val cacheMaxBytes: Long by lazy {
-        if (isLowRamDevice) 48L * 1024L * 1024L else 128L * 1024L * 1024L
+        when {
+            isLowRamDevice -> 48L * 1024L * 1024L
+            isConstrainedRamDevice -> 72L * 1024L * 1024L
+            else -> 128L * 1024L * 1024L
+        }
     }
 
     private val cacheDir: File by lazy {
@@ -185,6 +192,7 @@ class VideoPreloadManager(
     private fun progressivePreloadBudgetBytes(): Long = when {
         isLowRamDevice -> 256L * 1024L
         isNetworkMetered() -> 256L * 1024L
+        isConstrainedRamDevice -> 512L * 1024L
         else -> 1_024L * 1024L // 1 MB en Wi-Fi / red no medida
     }
 

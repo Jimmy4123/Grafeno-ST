@@ -407,28 +407,50 @@ private fun AdminStoreCatalogRow(
                 contentAlignment = Alignment.Center,
             ) {
                 val isBundle = item.category == StoreCategory.BUNDLE
+                val isCommentBanner = item.category == StoreCategory.COMMENT_BANNER
                 val bundle = item.bundleConfig
                 val previewBannerType = when {
                     isBundle && bundle.includeBanner -> bundle.bannerType
-                    item.category == StoreCategory.BANNER -> item.mediaType
+                    item.category == StoreCategory.BANNER || isCommentBanner -> item.mediaType
                     else -> ownProfile.bannerType
                 }
                 val previewBannerVal = when {
                     isBundle && bundle.includeBanner -> bundle.bannerValue
-                    item.category == StoreCategory.BANNER -> item.mediaValue
+                    item.category == StoreCategory.BANNER || isCommentBanner -> item.mediaValue
                     else -> ownProfile.bannerValue
                 }
                 val showAvatar = isBundle || item.category == StoreCategory.AVATAR || item.category == StoreCategory.FRAME
-                ProfileBannerBackdrop(
-                    bannerType = previewBannerType,
-                    bannerValue = previewBannerVal,
-                    bannerAlignX = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerAlignX else 0f,
-                    bannerAlignY = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerAlignY else 0f,
-                    bannerZoom = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerZoom else 1f,
-                    animate = false,
-                    playVideo = false,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                if (isCommentBanner) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 24.dp, max = 28.dp)
+                            .clip(RoundedCornerShape(6.dp)),
+                    ) {
+                        ProfileBannerBackdrop(
+                            bannerType = previewBannerType,
+                            bannerValue = previewBannerVal,
+                            bannerAlignX = itemPlacement.commentBannerAlignX,
+                            bannerAlignY = itemPlacement.commentBannerAlignY,
+                            bannerZoom = itemPlacement.commentBannerZoom,
+                            animate = false,
+                            playVideo = false,
+                            commentMode = true,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                } else {
+                    ProfileBannerBackdrop(
+                        bannerType = previewBannerType,
+                        bannerValue = previewBannerVal,
+                        bannerAlignX = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerAlignX else 0f,
+                        bannerAlignY = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerAlignY else 0f,
+                        bannerZoom = if (item.category == StoreCategory.BANNER || (isBundle && bundle.includeBanner)) itemPlacement.bannerZoom else 1f,
+                        animate = false,
+                        playVideo = false,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
                 if (showAvatar) {
                     ModularFramedAvatar(
                         avatarType = when {

@@ -42,11 +42,13 @@ object WebEmbedStreamObserver {
         fallbackReferer: String,
         defaultUserAgent: String,
     ): ObservedMediaRequest? {
-        val url = request?.url?.toString() ?: return null
+        val rawUrl = request?.url?.toString() ?: return null
+        val candidate = classifyCandidateUrl(rawUrl) ?: return null
         val headers = request.requestHeaders ?: emptyMap()
-        val cookieHeader = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
-        return inspectUrlAndHeaders(
-            rawUrl = url,
+        val cookieHeader = runCatching { CookieManager.getInstance().getCookie(candidate.safeUrl) }.getOrNull()
+        return buildObservedRequest(
+            safeUrl = candidate.safeUrl,
+            isHls = candidate.isHls,
             requestHeaders = headers,
             cookieHeader = cookieHeader,
             fallbackReferer = fallbackReferer,
@@ -61,6 +63,23 @@ object WebEmbedStreamObserver {
         fallbackReferer: String,
         defaultUserAgent: String,
     ): ObservedMediaRequest? {
+        val candidate = classifyCandidateUrl(rawUrl) ?: return null
+        return buildObservedRequest(
+            safeUrl = candidate.safeUrl,
+            isHls = candidate.isHls,
+            requestHeaders = requestHeaders,
+            cookieHeader = cookieHeader,
+            fallbackReferer = fallbackReferer,
+            defaultUserAgent = defaultUserAgent,
+        )
+    }
+
+    private data class CandidateStream(
+        val safeUrl: String,
+        val isHls: Boolean,
+    )
+
+    private fun classifyCandidateUrl(rawUrl: String?): CandidateStream? {
         val safeUrl = UrlSecurity.validatePublicHttpsUrl(rawUrl) ?: return null
         val pathLower = safeUrl.substringBefore('?').substringBefore('#').lowercase()
         val fullLower = safeUrl.lowercase()
@@ -85,6 +104,18 @@ object WebEmbedStreamObserver {
         if (fullLower.contains("thumb") || fullLower.contains("preview") || fullLower.contains("sprite")) {
             return null
         }
+
+        return CandidateStream(safeUrl = safeUrl, isHls = isHls)
+    }
+
+    private fun buildObservedRequest(
+        safeUrl: String,
+        isHls: Boolean,
+        requestHeaders: Map<String, String>,
+        cookieHeader: String?,
+        fallbackReferer: String,
+        defaultUserAgent: String,
+    ): ObservedMediaRequest {
 
         val sanitizedHeaders = buildMap {
             val ua = requestHeaders.entries

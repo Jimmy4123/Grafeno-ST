@@ -369,9 +369,10 @@ internal fun AdminPlacementCalibrationCard(
     onChange: (CosmeticPlacementConfig) -> Unit,
 ) {
     val presetTheme = LocalArcticTheme.current
-    val isProfileMode = previewTarget == AdminCosmeticPreviewTarget.PROFILE
+    val isCommentBannerOnly = !isBundleMode && activeSlotCategory == StoreCategory.COMMENT_BANNER
+    val isProfileMode = !isCommentBannerOnly && previewTarget == AdminCosmeticPreviewTarget.PROFILE
     val showFrameControls = isBundleMode || activeSlotCategory == StoreCategory.FRAME || activeSlotCategory == StoreCategory.AVATAR
-    val showBannerControls = isBundleMode || activeSlotCategory == StoreCategory.BANNER
+    val showBannerControls = isBundleMode || activeSlotCategory == StoreCategory.BANNER || isCommentBannerOnly
 
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
@@ -386,22 +387,22 @@ internal fun AdminPlacementCalibrationCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Calibrar Tamaño y Posición",
+                        text = if (isCommentBannerOnly) "Encuadre en Comentarios" else "Calibrar Tamaño y Posición",
                         style = MaterialTheme.typography.titleMedium,
                         color = KoriPalette.TextPrimary,
                     )
                     Text(
-                        text = if (isProfileMode) {
-                            "Editando cómo se verá en Perfil de usuario"
-                        } else {
-                            "Editando cómo se verá en Comentarios"
+                        text = when {
+                            isCommentBannerOnly -> "Ajuste exclusivo del banner en la cabecera de comentarios"
+                            isProfileMode -> "Editando cómo se verá en Perfil de usuario"
+                            else -> "Editando cómo se verá en Comentarios"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = presetTheme.primaryAccent,
                     )
                 }
 
-                if (!isProfileMode) {
+                if (!isProfileMode && !isCommentBannerOnly) {
                     OutlinedButton(
                         onClick = {
                             onChange(
@@ -426,7 +427,19 @@ internal fun AdminPlacementCalibrationCard(
                     }
                 } else {
                     OutlinedButton(
-                        onClick = { onChange(CosmeticPlacementConfig()) },
+                        onClick = {
+                            if (isCommentBannerOnly) {
+                                onChange(
+                                    placementConfig.copy(
+                                        commentBannerAlignX = 0f,
+                                        commentBannerAlignY = 0f,
+                                        commentBannerZoom = 1f,
+                                    ),
+                                )
+                            } else {
+                                onChange(CosmeticPlacementConfig())
+                            }
+                        },
                         modifier = Modifier.heightIn(min = 48.dp),
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, presetTheme.glassBorder),
@@ -439,28 +452,30 @@ internal fun AdminPlacementCalibrationCard(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AdminCosmeticPreviewTarget.entries.forEach { target ->
-                    val selected = previewTarget == target
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelectPreviewTarget(target) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) presetTheme.activePillBg else presetTheme.glassSurfaceElevated,
-                        border = BorderStroke(1.dp, if (selected) presetTheme.primaryAccent else presetTheme.glassBorder),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = target.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (selected) presetTheme.primaryAccent else KoriPalette.TextSecondary,
-                            )
+            if (!isCommentBannerOnly) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AdminCosmeticPreviewTarget.entries.forEach { target ->
+                        val selected = previewTarget == target
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSelectPreviewTarget(target) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) presetTheme.activePillBg else presetTheme.glassSurfaceElevated,
+                            border = BorderStroke(1.dp, if (selected) presetTheme.primaryAccent else presetTheme.glassBorder),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = target.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) presetTheme.primaryAccent else KoriPalette.TextSecondary,
+                                )
+                            }
                         }
                     }
                 }

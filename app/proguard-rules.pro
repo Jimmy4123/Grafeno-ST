@@ -56,9 +56,27 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
+# Room Database generated impls & entities
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+-keep @androidx.room.Entity class * { *; }
+-dontwarn androidx.room.paging.**
+
+# Media3 relies on its bundled consumer rules; suppress optional dependency warnings
+-dontwarn androidx.media3.**
+
+# Coil decoders (GIF / ImageDecoder)
+-keep class coil.decode.** { <init>(...); }
+-dontwarn coil.**
+
+# Keep Android WebView JavaScript/message interfaces if used
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
 # OkHttp / Conscrypt / WebView
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+

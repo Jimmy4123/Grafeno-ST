@@ -1,14 +1,16 @@
 package com.example.core.media
 
 import android.media.MediaMetadataRetriever
-import com.example.core.concurrency.AppDispatchers
 import com.example.core.network.UrlSecurity
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetAddress
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Result of checking the duration of an external HTTPS media URL (video or audio).
@@ -33,6 +35,13 @@ object RemoteMediaDurationProbe {
     private const val MAX_CACHE_ENTRIES = 32
     private const val PROBE_TIMEOUT_MS = 4_500L
     private val probeSemaphore = Semaphore(permits = 2)
+    private val threadCounter = AtomicInteger(1)
+    private val mediaProbeDispatcher = Executors.newFixedThreadPool(2) { runnable ->
+        Thread(runnable, "kori-media-probe-${threadCounter.getAndIncrement()}").apply {
+            isDaemon = true
+            priority = Thread.NORM_PRIORITY - 1
+        }
+    }.asCoroutineDispatcher()
 
     private val staticImageExtensions = setOf(
         ".png", ".jpg", ".jpeg", ".bmp", ".ico", ".svg", ".avif", ".jfif",
@@ -91,7 +100,7 @@ object RemoteMediaDurationProbe {
         val cacheKey = validUrl.substringBefore('#')
         getCached(cacheKey)?.let { return it }
 
-        val result = withContext(AppDispatchers.io) {
+        val result = withContext(mediaProbeDispatcher) {
             probeSemaphore.withPermit {
                 getCached(cacheKey)?.let { return@withPermit it }
                 val durationMs = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
@@ -116,11 +125,7 @@ object RemoteMediaDurationProbe {
         val safeUrl = UrlSecurity.validatePublicHttpsUrl(url) ?: return@runCatching null
         val host = java.net.URI(safeUrl).host ?: return@runCatching null
         val addresses = InetAddress.getAllByName(host)
-        if (addresses.isEmpty() || addresses.any {
-                it.isAnyLocalAddress || it.isLoopbackAddress || it.isLinkLocalAddress ||
-                    it.isSiteLocalAddress || it.isMulticastAddress
-            }
-        ) {
+        if (addresses.isEmpty() || addresses.any { !UrlSecurity.isPublicResolvedAddress(it) }) {
             return@runCatching null
         }
 

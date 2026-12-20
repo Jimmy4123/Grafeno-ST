@@ -15,7 +15,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
-import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
@@ -132,7 +131,7 @@ class AnimeAv1HttpClient(context: Context) {
                 throw UnknownHostException("Host no público bloqueado: $hostname")
             }
             val resolved = Dns.SYSTEM.lookup(hostname)
-            val safe = resolved.filter { isPublicResolvedAddress(it) }
+            val safe = resolved.filter { UrlSecurity.isPublicResolvedAddress(it) }
             if (safe.isEmpty()) {
                 throw UnknownHostException("Dirección IP no pública bloqueada para $hostname")
             }
@@ -364,27 +363,6 @@ class AnimeAv1HttpClient(context: Context) {
         }
         return body.contains("Just a moment...", ignoreCase = true) &&
             (body.contains("cloudflare", ignoreCase = true) || body.contains("_cf_chl_opt", ignoreCase = true))
-    }
-
-    private fun isPublicResolvedAddress(address: InetAddress): Boolean {
-        if (address.isAnyLocalAddress ||
-            address.isLoopbackAddress ||
-            address.isLinkLocalAddress ||
-            address.isSiteLocalAddress ||
-            address.isMulticastAddress
-        ) {
-            return false
-        }
-        if (address is Inet4Address) {
-            val bytes = address.address
-            val a = bytes[0].toInt() and 0xFF
-            val b = bytes[1].toInt() and 0xFF
-            if (a == 100 && b in 64..127) return false
-        } else {
-            val bytes = address.address
-            if ((bytes[0].toInt() and 0xFE) == 0xFC) return false
-        }
-        return true
     }
 
     fun measureTotalCacheBytes(appCacheDir: File): Long {

@@ -44,11 +44,22 @@ fun ProfileBannerAudioPlayer(
     enabled: Boolean,
     muted: Boolean = false,
 ) {
+    val safeConfig = remember(audioConfig) { audioConfig.clamped() }
+    if (!enabled || !safeConfig.hasAudio) return
+    ActiveProfileBannerAudioPlayer(
+        safeConfig = safeConfig,
+        muted = muted,
+    )
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun ActiveProfileBannerAudioPlayer(
+    safeConfig: BannerAudioConfig,
+    muted: Boolean,
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val safeConfig = remember(audioConfig) { audioConfig.clamped() }
-    val currentEnabled by rememberUpdatedState(enabled)
-    val currentHasAudio by rememberUpdatedState(safeConfig.hasAudio)
 
     val player = remember(context) {
         val appContext = context.applicationContext
@@ -94,14 +105,7 @@ fun ProfileBannerAudioPlayer(
         }
     }
 
-    LaunchedEffect(player, safeConfig, enabled) {
-        if (!enabled || !safeConfig.hasAudio) {
-            player.pause()
-            player.stop()
-            player.clearMediaItems()
-            return@LaunchedEffect
-        }
-
+    LaunchedEffect(player, safeConfig) {
         val mediaUri: Uri? = withContext(AppDispatchers.io) {
             when (safeConfig.sourceType) {
                 BannerAudioSourceType.NONE -> null
@@ -147,7 +151,7 @@ fun ProfileBannerAudioPlayer(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> player.pause()
-                Lifecycle.Event.ON_RESUME -> if (currentEnabled && currentHasAudio) player.play()
+                Lifecycle.Event.ON_RESUME -> player.play()
                 else -> Unit
             }
         }

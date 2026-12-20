@@ -100,10 +100,8 @@ object BannerMediaCache {
         }
     }
 
-    fun isLowRamDevice(context: Context): Boolean {
-        val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        return am?.isLowRamDevice == true
-    }
+    fun isLowRamDevice(context: Context): Boolean =
+        com.example.core.device.DevicePerformance.isLowRamDevice(context)
 
     private fun isNetworkMetered(context: Context): Boolean {
         val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -117,7 +115,11 @@ object BannerMediaCache {
             simpleCache?.let { return it }
             val appContext = context.applicationContext
             val dir = File(appContext.cacheDir, VIDEO_CACHE_DIR).apply { mkdirs() }
-            val capBytes = if (isLowRamDevice(appContext)) LOW_RAM_VIDEO_CAP_BYTES else STANDARD_VIDEO_CAP_BYTES
+            val capBytes = when {
+                isLowRamDevice(appContext) -> LOW_RAM_VIDEO_CAP_BYTES
+                com.example.core.device.DevicePerformance.isConstrainedMemoryDevice(appContext) -> 36L * 1024L * 1024L
+                else -> STANDARD_VIDEO_CAP_BYTES
+            }
             val evictor = LeastRecentlyUsedCacheEvictor(capBytes)
             val dbProvider = StandaloneDatabaseProvider(appContext)
             return SimpleCache(dir, evictor, dbProvider).also {

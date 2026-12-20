@@ -31,12 +31,17 @@ import java.util.UUID
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
+import com.example.core.concurrency.AppDispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.tasks.await
 
 internal suspend fun resolveAdminAccessState(
@@ -206,27 +211,37 @@ class AdminControlRepository(
         )
     }
 
-    fun observeEconomyConfig(): Flow<CommunityLoadState<EconomyConfig>> = flow {
-        val docRef = db.collection("app_config").document(EconomyConfig.DOC_ID)
-        emitAll(
-            docRef.snapshots()
-                .map<DocumentSnapshot, CommunityLoadState<EconomyConfig>> { snap ->
-                    val cfg = if (snap.exists()) {
-                        snap.toObject(
-                            EconomyConfigDoc::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                        )?.toDomain() ?: EconomyConfig()
-                    } else {
-                        EconomyConfig()
+    private val sharedStreamScope = CoroutineScope(SupervisorJob() + AppDispatchers.io)
+
+    private val sharedEconomyConfigFlow: Flow<CommunityLoadState<EconomyConfig>> by lazy {
+        flow {
+            val docRef = db.collection("app_config").document(EconomyConfig.DOC_ID)
+            emitAll(
+                docRef.snapshots()
+                    .map<DocumentSnapshot, CommunityLoadState<EconomyConfig>> { snap ->
+                        val cfg = if (snap.exists()) {
+                            snap.toObject(
+                                EconomyConfigDoc::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                            )?.toDomain() ?: EconomyConfig()
+                        } else {
+                            EconomyConfig()
+                        }
+                        CommunityLoadState.Success(cfg)
                     }
-                    CommunityLoadState.Success(cfg)
-                }
-                .catch { error ->
-                    val fe = unwrapFirestoreError(error, OperationType.GET, docRef.path)
-                    emit(CommunityLoadState.Error(fe.localizedMessage ?: "Error al cargar configuración de economía."))
-                },
+                    .catch { error ->
+                        val fe = unwrapFirestoreError(error, OperationType.GET, docRef.path)
+                        emit(CommunityLoadState.Error(fe.localizedMessage ?: "Error al cargar configuración de economía."))
+                    },
+            )
+        }.shareIn(
+            scope = sharedStreamScope,
+            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+            replay = 1,
         )
     }
+
+    fun observeEconomyConfig(): Flow<CommunityLoadState<EconomyConfig>> = sharedEconomyConfigFlow
 
     suspend fun saveEconomyConfig(config: EconomyConfig): Result<EconomyConfig> {
         val docRef = db.collection("app_config").document(EconomyConfig.DOC_ID)
