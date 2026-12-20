@@ -60,27 +60,11 @@
       },
       "oauth_client": [
         {
-          "client_id": "86192717338-e66ugib8kvp67tvbuoc7hnhsd01sd3ab.apps.googleusercontent.com",
+          "client_id": "86192717338-mft3hg5rvc8j6dv83d2332bdp2depvhq.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
             "package_name": "com.aistudio.applet.lpxvef",
-            "certificate_hash": "fe6d664c778dc452d808882b940f0250e4185111"
-          }
-        },
-        {
-          "client_id": "86192717338-motcfr5kbrdpbl5akvb9ktlov7rim2p3.apps.googleusercontent.com",
-          "client_type": 1,
-          "android_info": {
-            "package_name": "com.aistudio.applet.lpxvef",
-            "certificate_hash": "3245f2ad946704317c1c4e9c88f84d62bba8ca68"
-          }
-        },
-        {
-          "client_id": "86192717338-nr5lnllksqvl75pgvfcq3ub32qdipc5a.apps.googleusercontent.com",
-          "client_type": 1,
-          "android_info": {
-            "package_name": "com.aistudio.applet.lpxvef",
-            "certificate_hash": "5a5104aca11453e9b9c9920ff760787208cf3329"
+            "certificate_hash": "7ea53921a92b71f122ddcd545507bbbd99ca22e5"
           }
         },
         {
