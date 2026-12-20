@@ -194,6 +194,34 @@ class FirestoreSyncCoordinator(
         }
     }
 
+    suspend fun deleteAccountData(userId: String): Result<Unit> =
+        sessionMutex.withLock {
+            stopListenersLocked()
+            activeUid = null
+            knownRemoteSavedSlugs = emptySet()
+            knownRemoteHistoryKeys = emptySet()
+            _pendingHandleCollision.value = null
+            _syncState.value = CloudSyncState.Idle
+            firestoreRepo.deleteAllUserCloudData(userId)
+        }
+
+    suspend fun wipeLocalAccountData(userIdOrGuest: String?) {
+        sessionMutex.withLock {
+            stopListenersLocked()
+            activeUid = null
+            knownRemoteSavedSlugs = emptySet()
+            knownRemoteHistoryKeys = emptySet()
+            _pendingHandleCollision.value = null
+            preferences.wipeAllAccountLocalData(userIdOrGuest)
+            dao.clearSavedAnime()
+            dao.clearWatchHistory()
+            dao.clearPlaybackSessions()
+            dao.clearSearchHistory()
+            dao.clearServerHealth()
+            _syncState.value = CloudSyncState.Idle
+        }
+    }
+
     suspend fun checkHandleAvailability(rawHandle: String, excludeUid: String? = null): Result<Boolean> {
         val repo = communityRepo ?: return Result.failure(IllegalStateException("Repositorio no disponible."))
         return repo.checkHandleAvailability(rawHandle, excludeUid)

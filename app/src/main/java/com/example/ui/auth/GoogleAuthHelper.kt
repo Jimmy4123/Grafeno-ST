@@ -208,3 +208,43 @@ fun signOutWithCleanup(
         }
     }
 }
+
+/**
+ * Re-authenticates the active Firebase user with Google via Credential Manager
+ * so sensitive operations such as account deletion do not fail with
+ * FirebaseAuthRecentLoginRequiredException.
+ */
+suspend fun reauthenticateWithGoogle(
+    context: Context,
+    credentialManager: CredentialManager,
+    user: FirebaseUser,
+): Result<Unit> {
+    val activity = context.findActivity()
+        ?: return Result.failure(IllegalStateException("No se pudo verificar la sesión sin una Activity válida."))
+    val clientId = resolveDefaultWebClientId(context)
+        ?: return Result.failure(IllegalStateException(context.getString(R.string.auth_error_missing_client_id)))
+
+    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+    val request = GetCredentialRequest.Builder()
+        .addCredentialOption(signInOption)
+        .build()
+
+    return try {
+        val credential = credentialManager.getCredential(activity, request).credential
+        if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+            val token = GoogleIdTokenCredential.createFrom(credential.data).idToken
+            user.reauthenticate(GoogleAuthProvider.getCredential(token, null)).await()
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalStateException("Tipo de credencial inesperado: ${credential.type}"))
+        }
+    } catch (e: GetCredentialCancellationException) {
+        Log.w(AUTH_TAG, "Google re-authentication cancelled: ${e.message}", e)
+        Result.failure(IllegalStateException("Verificación cancelada. No se eliminó tu cuenta."))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e(AUTH_TAG, "Google re-authentication failed: ${e.javaClass.simpleName}: ${e.message}", e)
+        Result.failure(IllegalStateException(mapSignInErrorMessage(context, e)))
+    }
+}

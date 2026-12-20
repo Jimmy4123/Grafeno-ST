@@ -3200,4 +3200,81 @@ test("Hierarchy & 3-Tier Sanctions & PenaltyPoints: enforce rank levels, granula
   );
 });
 
+test("Account deletion: standalone deletes of protected docs fail; atomic batch with users/{uid} succeeds for owner only", async () => {
+  const victimUid = "delete_me_uid_01";
+  const otherUid = "other_attacker_01";
+  const victimDb = testEnv.authenticatedContext(victimUid, { email: "victim@example.com", email_verified: true }).firestore();
+  const otherDb = testEnv.authenticatedContext(otherUid, { email: "other@example.com", email_verified: true }).firestore();
+  const ts = pastDate(500);
+  const nowMs = Date.now() - 500;
 
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(victimUid).set({
+      userId: victimUid,
+      displayName: "Victim",
+      email: "victim@example.com",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(victimUid).collection("store_wallet").doc("state").set({
+      userId: victimUid,
+      ownedItemIds: ["frame_a"],
+      spentPoints: 50,
+      updatedAtMs: nowMs,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(victimUid).collection("point_claims").doc("state").set({
+      userId: victimUid,
+      claimedEpisodeKeys: ["ep_1"],
+      claimedCompletedSlugs: [],
+      claimedSavedSlugs: [],
+      dailyDateKey: "2026-12-20",
+      dailyEarnedPoints: 15,
+      lifetimeEarnedPoints: 65,
+      updatedAtMs: nowMs,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(victimUid).collection("purchase_receipts").doc("rcpt_del_01").set({
+      receiptId: "rcpt_del_01",
+      userId: victimUid,
+      itemId: "frame_a",
+      itemTitle: "Frame A",
+      pricePoints: 50,
+      createdAtMs: nowMs,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("comment_rate_limits").doc(victimUid).set({
+      userId: victimUid,
+      lastPostedAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // Standalone deletes MUST still fail even when users/{uid} exists
+  await assertFails(victimDb.collection("users").doc(victimUid).collection("store_wallet").doc("state").delete());
+  await assertFails(victimDb.collection("users").doc(victimUid).collection("point_claims").doc("state").delete());
+  await assertFails(victimDb.collection("users").doc(victimUid).collection("purchase_receipts").doc("rcpt_del_01").delete());
+  await assertFails(victimDb.collection("comment_rate_limits").doc(victimUid).delete());
+
+  // Cross-user atomic delete batch MUST fail
+  const attackBatch = otherDb.batch();
+  attackBatch.delete(otherDb.collection("users").doc(victimUid).collection("store_wallet").doc("state"));
+  attackBatch.delete(otherDb.collection("users").doc(victimUid).collection("point_claims").doc("state"));
+  attackBatch.delete(otherDb.collection("users").doc(victimUid).collection("purchase_receipts").doc("rcpt_del_01"));
+  attackBatch.delete(otherDb.collection("comment_rate_limits").doc(victimUid));
+  attackBatch.delete(otherDb.collection("users").doc(victimUid));
+  await assertFails(attackBatch.commit());
+
+  // Owner atomic teardown batch deleting all protected docs alongside users/{uid} MUST succeed
+  const teardownBatch = victimDb.batch();
+  teardownBatch.delete(victimDb.collection("users").doc(victimUid).collection("store_wallet").doc("state"));
+  teardownBatch.delete(victimDb.collection("users").doc(victimUid).collection("point_claims").doc("state"));
+  teardownBatch.delete(victimDb.collection("users").doc(victimUid).collection("purchase_receipts").doc("rcpt_del_01"));
+  teardownBatch.delete(victimDb.collection("comment_rate_limits").doc(victimUid));
+  teardownBatch.delete(victimDb.collection("users").doc(victimUid));
+  await assertSucceeds(teardownBatch.commit());
+});

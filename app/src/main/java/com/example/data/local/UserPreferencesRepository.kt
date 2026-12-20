@@ -207,6 +207,29 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun wipeAllAccountLocalData(userIdOrGuest: String?) {
+        val scope = scopeKeyFor(userIdOrGuest)
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(Keys.profileKey(scope))
+            prefs.remove(Keys.presetsKey(scope))
+            prefs.remove(Keys.walletKey(scope))
+            prefs.remove(Keys.pointClaimsKey(scope))
+            prefs.remove(Keys.profileKey("guest"))
+            prefs.remove(Keys.presetsKey("guest"))
+            prefs.remove(Keys.walletKey("guest"))
+            prefs.remove(Keys.pointClaimsKey("guest"))
+            prefs.remove(Keys.LEGACY_LOCAL_PROFILE_JSON)
+            prefs.remove(Keys.LEGACY_LOCAL_PRESETS_JSON)
+            prefs.remove(Keys.LEGACY_LOCAL_WALLET_JSON)
+            prefs.remove(Keys.SAVED_GENRES_MAP_JSON)
+            prefs.remove(Keys.LAST_SYNCED_UID)
+            prefs.remove(Keys.LAST_ACTIVE_SCOPE)
+            prefs.remove(Keys.SETTINGS_UPDATED_AT_MS)
+            prefs.remove(Keys.AUTH_SKIPPED)
+            prefs.remove(Keys.PROFILE_BANNER_AUDIO_MUTED)
+        }
+    }
+
     suspend fun getGuestDraftProfileIfPresent(): com.example.domain.model.PublicUserProfile? {
         val raw = context.settingsDataStore.data.first()[Keys.profileKey("guest")] ?: return null
         return decodePublicProfileJson(raw)

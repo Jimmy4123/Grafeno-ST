@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ConfirmationNumber
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Info
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -119,6 +122,8 @@ fun SettingsScreen(
     val runtimeMetrics by viewModel.runtimeMetrics.collectAsStateWithLifecycle()
     val diagnostic by viewModel.diagnostic.collectAsStateWithLifecycle()
     val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
+    val isDeletingAccount by viewModel.isDeletingAccount.collectAsStateWithLifecycle()
+    val deleteAccountError by viewModel.deleteAccountError.collectAsStateWithLifecycle()
     val preset = LocalArcticTheme.current
     val design = LocalAppDesign.current
     val context = LocalContext.current
@@ -129,6 +134,7 @@ fun SettingsScreen(
     var isSigningOut by remember { mutableStateOf(false) }
     var isSigningInFromSettings by remember { mutableStateOf(false) }
     var settingsAuthError by remember { mutableStateOf<String?>(null) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
 
     var activeSheet by remember { mutableStateOf<SettingsSheetType?>(null) }
 
@@ -528,6 +534,208 @@ fun SettingsScreen(
                 }
             }
         }
+
+        // Danger Zone — Delete Account
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_delete_account_section),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = KoriPalette.ErrorRed,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+                GlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = design.shapes.card,
+                    borderColor = KoriPalette.ErrorRed.copy(alpha = 0.45f),
+                    contentPadding = PaddingValues(vertical = 6.dp),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 68.dp)
+                                .clickable(enabled = !isDeletingAccount) {
+                                    viewModel.clearDeleteAccountError()
+                                    showDeleteAccountDialog = true
+                                }
+                                .testTag("settings_delete_account")
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TintedIconBadge(
+                                icon = Icons.Rounded.DeleteForever,
+                                tint = KoriPalette.ErrorRed,
+                                contentDescription = stringResource(R.string.settings_delete_account_title),
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_delete_account_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = KoriPalette.ErrorRed,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_delete_account_subtitle),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = KoriPalette.TextSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = KoriPalette.ErrorRed.copy(alpha = 0.7f),
+                            )
+                        }
+                        if (!showDeleteAccountDialog && deleteAccountError != null) {
+                            Text(
+                                text = deleteAccountError.orEmpty(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = KoriPalette.ErrorRed,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDeleteAccountDialog) {
+        val isSignedIn = currentUser != null
+        AlertDialog(
+            onDismissRequest = {
+                if (!isDeletingAccount) {
+                    viewModel.clearDeleteAccountError()
+                    showDeleteAccountDialog = false
+                }
+            },
+            modifier = Modifier.testTag("delete_account_dialog"),
+            shape = design.shapes.dialog,
+            containerColor = design.colors.surfaceContainerHigh,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteForever,
+                    contentDescription = null,
+                    tint = KoriPalette.ErrorRed,
+                    modifier = Modifier.size(28.dp),
+                )
+            },
+            title = {
+                Text(
+                    text = stringResource(R.string.settings_delete_account_dialog_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = KoriPalette.TextPrimary,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(
+                            if (isSignedIn) {
+                                R.string.settings_delete_account_dialog_body
+                            } else {
+                                R.string.settings_delete_account_dialog_body_guest
+                            },
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = KoriPalette.TextSecondary,
+                    )
+                    if (isSignedIn) {
+                        Text(
+                            text = stringResource(R.string.settings_delete_account_reauth_hint),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = preset.primaryAccent,
+                        )
+                    }
+                    if (isDeletingAccount) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = KoriPalette.ErrorRed,
+                                strokeWidth = 2.dp,
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_delete_account_progress),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = KoriPalette.TextPrimary,
+                            )
+                        }
+                    }
+                    deleteAccountError?.let { errMsg ->
+                        Text(
+                            text = errMsg,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = KoriPalette.ErrorRed,
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.clearDeleteAccountError()
+                        showDeleteAccountDialog = false
+                    },
+                    enabled = !isDeletingAccount,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("delete_account_cancel"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_delete_account_cancel),
+                        color = KoriPalette.TextSecondary,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteAccount(
+                            context = context,
+                            credentialManager = credentialManager,
+                            onDeleted = {
+                                showDeleteAccountDialog = false
+                                onBack?.invoke()
+                            },
+                        )
+                    },
+                    enabled = !isDeletingAccount,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("delete_account_confirm"),
+                    shape = design.shapes.button,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = KoriPalette.ErrorRed,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text(
+                        text = if (isDeletingAccount) {
+                            stringResource(R.string.settings_delete_account_progress)
+                        } else {
+                            stringResource(R.string.settings_delete_account_confirm)
+                        },
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            },
+        )
     }
 
     activeSheet?.let { sheetType ->

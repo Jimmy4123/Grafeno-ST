@@ -54,4 +54,15 @@
     <string name="appearance_mode_section_title">Modo de luminancia</string>
     <string name="appearance_style_section_title">Estilo visual global</string>
     <string name="appearance_style_section_subtitle">Cambia superficies, bordes, sombras, píldoras, tipografía y animaciones en toda la app.</string>
+    <string name="settings_delete_account_section">Zona de peligro</string>
+    <string name="settings_delete_account_title">Borrar cuenta</string>
+    <string name="settings_delete_account_subtitle">Elimina tu cuenta y todos tus datos de Firebase y de este dispositivo de forma permanente.</string>
+    <string name="settings_delete_account_dialog_title">¿Borrar cuenta definitivamente?</string>
+    <string name="settings_delete_account_dialog_body">Perderás tu cuenta de forma permanente y no se podrá recuperar. Se eliminarán tu perfil público, @usuario, biblioteca, historial, puntos, cosméticos, comentarios y datos guardados tanto en Firebase como en este dispositivo.</string>
+    <string name="settings_delete_account_dialog_body_guest">Se borrarán de forma permanente todos los datos locales de tu cuenta en este dispositivo (lista, historial, estadísticas, perfil local y caché). Esta acción no se puede deshacer.</string>
+    <string name="settings_delete_account_confirm">Borrar cuenta</string>
+    <string name="settings_delete_account_cancel">Cancelar</string>
+    <string name="settings_delete_account_progress">Borrando cuenta…</string>
+    <string name="settings_delete_account_success">Cuenta y datos eliminados permanentemente.</string>
+    <string name="settings_delete_account_reauth_hint">Para confirmar que eres el titular, vuelve a seleccionar tu cuenta de Google cuando se te solicite.</string>
 </resources>

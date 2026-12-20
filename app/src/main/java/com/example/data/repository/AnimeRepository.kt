@@ -668,6 +668,26 @@ class AnimeRepository(
         cloudSync?.prepareForSignOut()
     }
 
+    suspend fun deleteCloudAccountData(userId: String): Result<Unit> {
+        val sync = cloudSync
+            ?: return Result.failure(IllegalStateException("Servicio de nube no disponible."))
+        return sync.deleteAccountData(userId)
+    }
+
+    suspend fun wipeAllLocalAccountData(userIdOrGuest: String?) {
+        if (cloudSync != null) {
+            cloudSync.wipeLocalAccountData(userIdOrGuest)
+        } else {
+            preferences.wipeAllAccountLocalData(userIdOrGuest)
+            dao.clearSavedAnime()
+            dao.clearWatchHistory()
+            dao.clearPlaybackSessions()
+            dao.clearSearchHistory()
+            dao.clearServerHealth()
+        }
+        clearAllCache()
+    }
+
     suspend fun ensureClaimsBootstrappedForLegacyUser(userIdOrGuest: String) {
         val scope = preferences.scopeKeyFor(userIdOrGuest)
         val current = preferences.pointClaimsFlowFor(scope).first()

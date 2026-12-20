@@ -1,8 +1,13 @@
 package com.example.ui.screens.settings
 
+import android.content.Context
+import android.util.Log
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.core.monitoring.RuntimeMetricsMonitor
 import com.example.core.monitoring.RuntimeMetricsSnapshot
 import com.example.data.local.ServerHealthEntity
@@ -12,8 +17,13 @@ import com.example.domain.model.AppSettings
 import com.example.domain.model.AudioTrackType
 import com.example.domain.model.UserAgentProfile
 import com.example.domain.model.WatchStats
+import com.example.ui.auth.reauthenticateWithGoogle
 import com.example.ui.components.AppNotificationHub
 import com.example.ui.components.NotificationSeverity
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +31,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 
 data class ConnectionDiagnosticState(
     val isTesting: Boolean = false,
@@ -54,6 +66,12 @@ class SettingsViewModel(
 
     private val _diagnostic = MutableStateFlow(ConnectionDiagnosticState())
     val diagnostic: StateFlow<ConnectionDiagnosticState> = _diagnostic.asStateFlow()
+
+    private val _isDeletingAccount = MutableStateFlow(false)
+    val isDeletingAccount: StateFlow<Boolean> = _isDeletingAccount.asStateFlow()
+
+    private val _deleteAccountError = MutableStateFlow<String?>(null)
+    val deleteAccountError: StateFlow<String?> = _deleteAccountError.asStateFlow()
 
     val cloudSyncState: StateFlow<CloudSyncState> = repository.cloudSyncState
         ?: MutableStateFlow<CloudSyncState>(CloudSyncState.Idle).asStateFlow()
@@ -102,6 +120,95 @@ class SettingsViewModel(
 
     suspend fun clearSkippedAuthOnSignIn() {
         repository.preferences.setAuthSkipped(false)
+    }
+
+    fun clearDeleteAccountError() {
+        _deleteAccountError.value = null
+    }
+
+    fun deleteAccount(
+        context: Context,
+        credentialManager: CredentialManager,
+        onDeleted: () -> Unit = {},
+    ) {
+        if (_isDeletingAccount.value) return
+        viewModelScope.launch {
+            _isDeletingAccount.value = true
+            _deleteAccountError.value = null
+            try {
+                val activeUser = Firebase.auth.currentUser
+                if (activeUser != null) {
+                    val uid = activeUser.uid
+                    val reauthResult = reauthenticateWithGoogle(context, credentialManager, activeUser)
+                    if (reauthResult.isFailure) {
+                        val msg = reauthResult.exceptionOrNull()?.message
+                            ?: "No se pudo verificar tu cuenta de Google. No se eliminó ningún dato."
+                        _deleteAccountError.value = msg
+                        postNotice(msg, NotificationSeverity.WARNING, dedupKey = "delete_account")
+                        return@launch
+                    }
+
+                    val cloudResult = repository.deleteCloudAccountData(uid)
+                    if (cloudResult.isFailure) {
+                        val msg = cloudResult.exceptionOrNull()?.message
+                            ?: "No se pudieron eliminar tus datos en la nube. Intenta de nuevo."
+                        _deleteAccountError.value = msg
+                        postNotice(msg, NotificationSeverity.ERROR, dedupKey = "delete_account")
+                        return@launch
+                    }
+
+                    val authDeleteError = withContext(NonCancellable) {
+                        var deleteFailure: Throwable? = null
+                        try {
+                            activeUser.delete().await()
+                        } catch (e: Exception) {
+                            deleteFailure = e
+                        }
+                        if (deleteFailure != null) {
+                            Log.e("SettingsViewModel", "Failed to delete Firebase Auth user", deleteFailure)
+                            return@withContext deleteFailure
+                        }
+                        runCatching { repository.wipeAllLocalAccountData(uid) }
+                            .onFailure { Log.w("SettingsViewModel", "Local wipe warning: ${it.message}", it) }
+                        runCatching { notificationHub?.clearAll() }
+                        runCatching { credentialManager.clearCredentialState(ClearCredentialStateRequest()) }
+                            .onFailure { Log.w("SettingsViewModel", "Credential clear warning: ${it.message}", it) }
+                        runCatching { Firebase.auth.signOut() }
+                        null
+                    }
+
+                    if (authDeleteError != null) {
+                        val msg = authDeleteError.localizedMessage
+                            ?: "No se pudo eliminar la cuenta de autenticación. Intenta de nuevo."
+                        _deleteAccountError.value = msg
+                        postNotice(msg, NotificationSeverity.ERROR, dedupKey = "delete_account")
+                        return@launch
+                    }
+                } else {
+                    withContext(NonCancellable) {
+                        runCatching { repository.wipeAllLocalAccountData("guest") }
+                            .onFailure { Log.w("SettingsViewModel", "Guest local wipe warning: ${it.message}", it) }
+                        runCatching { notificationHub?.clearAll() }
+                        _cacheSizeMb.value = runCatching { repository.getCacheSizeMb() }.getOrDefault(0.0)
+                    }
+                }
+
+                postNotice(
+                    context.getString(R.string.settings_delete_account_success),
+                    NotificationSeverity.INFO,
+                    dedupKey = "delete_account",
+                )
+                onDeleted()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = e.localizedMessage ?: "No se pudo completar el borrado de cuenta."
+                _deleteAccountError.value = msg
+                postNotice(msg, NotificationSeverity.ERROR, dedupKey = "delete_account")
+            } finally {
+                _isDeletingAccount.value = false
+            }
+        }
     }
 
     fun setThemePreset(id: String) {

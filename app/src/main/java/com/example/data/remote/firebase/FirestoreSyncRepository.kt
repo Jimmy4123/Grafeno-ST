@@ -368,4 +368,125 @@ class FirestoreSyncRepository(
             Result.failure(e)
         }
     }
+
+    /**
+     * Permanently deletes all Firestore data owned by the authenticated user.
+     * Protected subcollections (store_wallet, point_claims, purchase_receipts, comment_rate_limits)
+     * are deleted atomically in the same batch as users/{uid} to satisfy security rules.
+     */
+    suspend fun deleteAllUserCloudData(expectedUserId: String): Result<Unit> {
+        var currentPath = "users/$expectedUserId"
+        return try {
+            val uid = requireUserId()
+            require(uid == expectedUserId) { "Authenticated user mismatch during account deletion." }
+
+            val userDocRef = db.collection("users").document(uid)
+            val publicProfileRef = db.collection("public_profiles").document(uid)
+
+            // 1. Delete private user activity subcollections
+            for (subCol in listOf("saved_anime", "watch_history", "playback_sessions")) {
+                currentPath = "users/$uid/$subCol"
+                val docs = userDocRef.collection(subCol).get().await().documents
+                docs.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
+
+            // 2. Delete public library, reserved handle, and public profile
+            currentPath = "public_profiles/$uid"
+            val publicSnap = runCatching { publicProfileRef.get().await() }.getOrNull()
+            val handleLower = publicSnap?.getString("handleLower")
+                ?.ifBlank { publicSnap.getString("handle") }
+                ?.trim()
+                ?.lowercase()
+                .orEmpty()
+
+            currentPath = "public_profiles/$uid/public_library"
+            runCatching {
+                val publicLibDocs = publicProfileRef.collection("public_library").get().await().documents
+                publicLibDocs.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
+
+            if (handleLower.isNotBlank()) {
+                currentPath = "usernames/$handleLower"
+                runCatching {
+                    val handleRef = db.collection("usernames").document(handleLower)
+                    val handleSnap = handleRef.get().await()
+                    if (handleSnap.exists() && handleSnap.getString("userId") == uid) {
+                        handleRef.delete().await()
+                    }
+                }
+            }
+
+            currentPath = "public_profiles/$uid"
+            if (publicSnap?.exists() == true) {
+                runCatching { publicProfileRef.delete().await() }
+            }
+
+            // 3. Best-effort cleanup of user-authored community presets & episode comments
+            currentPath = "community_cosmetics"
+            runCatching {
+                val cosmeticDocs = db.collection("community_cosmetics")
+                    .whereEqualTo("authorId", uid)
+                    .get()
+                    .await()
+                    .documents
+                cosmeticDocs.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
+
+            currentPath = "episode_comments"
+            runCatching {
+                val commentDocs = db.collection("episode_comments")
+                    .whereEqualTo("authorId", uid)
+                    .get()
+                    .await()
+                    .documents
+                commentDocs.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
+
+            // 4. Atomic teardown batch: delete protected subcollections alongside users/{uid}
+            currentPath = "users/$uid"
+            val userSnap = userDocRef.get().await()
+            if (userSnap.exists()) {
+                val walletDocs = runCatching { userDocRef.collection("store_wallet").get().await().documents }.getOrDefault(emptyList())
+                val claimDocs = runCatching { userDocRef.collection("point_claims").get().await().documents }.getOrDefault(emptyList())
+                val receiptDocs = runCatching { userDocRef.collection("purchase_receipts").get().await().documents }.getOrDefault(emptyList())
+                val rateLimitRef = db.collection("comment_rate_limits").document(uid)
+                val rateLimitExists = runCatching { rateLimitRef.get().await().exists() }.getOrDefault(false)
+
+                val refsToDelete = buildList {
+                    walletDocs.forEach { add(it.reference) }
+                    claimDocs.forEach { add(it.reference) }
+                    receiptDocs.forEach { add(it.reference) }
+                    if (rateLimitExists) add(rateLimitRef)
+                }.take(490)
+
+                val finalBatch = db.batch()
+                refsToDelete.forEach { finalBatch.delete(it) }
+                finalBatch.delete(userDocRef)
+                finalBatch.commit().await()
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, currentPath)
+            Result.failure(e)
+        }
+    }
 }
