@@ -1288,6 +1288,11 @@ service cloud.firestore {
         allow create: if isValidId(userId) &&
                          isValidId(entryId) &&
                          isSignedIn() &&
+                         incoming().keys().hasOnly([
+                           'entryId', 'userId', 'type', 'amountDelta', 'balanceAfter',
+                           'lifetimeAfter', 'referenceId', 'note', 'seasonId',
+                           'createdAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
                          isValidEconomyLedgerEntry(incoming(), entryId) &&
                          incoming().userId == userId &&
                          (
@@ -1297,18 +1302,32 @@ service cloud.firestore {
                            ((hasAdminCap('canManageEconomy') || hasAdminCap('canGrantRewards')) && incoming().type in ['ADMIN_EMIT', 'ADMIN_BURN', 'EVENT_REWARD', 'AUCTION_REFUND'])
                          );
 
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isValidId(userId) &&
+                         isValidId(entryId) &&
+                         isOwner(userId) &&
+                         exists(/databases/$(database)/documents/users/$(userId)) &&
+                         !existsAfter(/databases/$(database)/documents/users/$(userId));
       }
 
       // Subcollection: /users/{userId}/economy_wallet_ext/{docId}
       match /economy_wallet_ext/{docId} {
         allow get: if isValidId(userId) && docId == 'state' &&
-                      (isOwner(userId) || isSignedIn());
+                      (isOwner(userId) || hasAdminCap('canManageEconomy') || hasAdminCap('canGrantRewards') || hasAdminCap('canViewAuditLogs'));
         allow list: if false;
 
         allow create: if isValidId(userId) &&
                          docId == 'state' &&
                          isSignedIn() &&
+                         incoming().keys().hasOnly([
+                           'userId', 'extraEarnedPoints', 'extraSpentPoints',
+                           'lifetimeFromMissionsEvents', 'giftsReceivedPoints', 'giftsSentPoints',
+                           'receivedGiftsCount', 'auctionRefundPoints', 'auctionEscrowPoints',
+                           'tradeVolumePoints', 'adminEmitPoints', 'adminBurnPoints',
+                           'seasonId', 'seasonPoints', 'equippedTitle', 'equippedNameColorHex',
+                           'equippedCardStyleId', 'activeClubId', 'activeClubName', 'activeClubBadge',
+                           'updatedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
                          isValidEconomyWalletExt(incoming(), userId) &&
                          (
                            isOwner(userId) ||
@@ -1359,12 +1378,17 @@ service cloud.firestore {
                            )
                          );
 
-        allow delete: if false;
+        allow delete: if isValidId(userId) &&
+                         docId == 'state' &&
+                         isOwner(userId) &&
+                         exists(/databases/$(database)/documents/users/$(userId)) &&
+                         !existsAfter(/databases/$(database)/documents/users/$(userId));
       }
 
       // Subcollection: /users/{userId}/mission_claims/{claimId} (Idempotent receipts)
       match /mission_claims/{claimId} {
-        allow get, list: if isValidId(userId) && isOwner(userId);
+        allow get, list: if isValidId(userId) &&
+                            (isOwner(userId) || hasAdminCap('canManageEconomy') || hasAdminCap('canViewAuditLogs') || hasAdminCap('canGrantRewards'));
         allow create: if isValidId(userId) &&
                          isValidId(claimId) &&
                          isOwner(userId) &&
@@ -1375,13 +1399,20 @@ service cloud.firestore {
                          incoming().rewardPoints is int && incoming().rewardPoints >= 0 && incoming().rewardPoints <= 5000 &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt);
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isValidId(userId) &&
+                         isValidId(claimId) &&
+                         isOwner(userId) &&
+                         exists(/databases/$(database)/documents/users/$(userId)) &&
+                         !existsAfter(/databases/$(database)/documents/users/$(userId));
       }
 
       // Subcollection: /users/{userId}/gift_limits/{dayKey} (Daily anti-fraud cap)
       match /gift_limits/{dayKey} {
-        allow get: if isValidId(userId) && isValidId(dayKey) && (isOwner(userId) || isSignedIn());
-        allow list: if isValidId(userId) && (isOwner(userId) || hasAdminCap('canViewAuditLogs'));
+        allow get: if isValidId(userId) && isValidId(dayKey) &&
+                      (isOwner(userId) || hasAdminCap('canViewAuditLogs') || hasAdminCap('canManageEconomy'));
+        allow list: if isValidId(userId) &&
+                       (isOwner(userId) || hasAdminCap('canViewAuditLogs') || hasAdminCap('canManageEconomy'));
         allow create: if isValidId(userId) && isValidId(dayKey) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
                          incoming().userId == userId &&
                          incoming().dayKey == dayKey &&
@@ -1399,7 +1430,11 @@ service cloud.firestore {
                             incoming().receivedPointsToday <= 50000)
                          ) &&
                          isValidTimestamp(incoming().updatedAt);
-        allow delete: if false;
+        allow delete: if isValidId(userId) &&
+                         isValidId(dayKey) &&
+                         isOwner(userId) &&
+                         exists(/databases/$(database)/documents/users/$(userId)) &&
+                         !existsAfter(/databases/$(database)/documents/users/$(userId));
       }
     }
 
@@ -2254,6 +2289,12 @@ service cloud.firestore {
       allow list: if isSignedIn();
       allow create: if isValidId(giftId) &&
                        isSignedIn() &&
+                       incoming().keys().hasOnly([
+                         'giftId', 'senderId', 'senderName', 'senderHandle',
+                         'receiverId', 'receiverName', 'receiverHandle', 'amountPoints',
+                         'badgeType', 'message', 'dayKey', 'flaggedAnomaly',
+                         'createdAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
                        !isAppBlocked(request.auth.uid) &&
                        !isStoreBlocked(request.auth.uid) &&
                        incoming().giftId == giftId &&
@@ -2287,7 +2328,9 @@ service cloud.firestore {
 
     // Collection: /poll_votes/{voteId} (Deterministic {pollId}__{uid})
     match /poll_votes/{voteId} {
-      allow get, list: if isValidId(voteId) && isSignedIn();
+      allow get: if isValidId(voteId) && isSignedIn() &&
+                    (resource.data.userId == request.auth.uid || hasAdminCap('canManageEconomy') || hasAdminCap('canViewAuditLogs'));
+      allow list: if isSignedIn();
       allow create: if isValidId(voteId) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
                        incoming().voteId == voteId &&
                        incoming().userId == request.auth.uid &&
@@ -2323,7 +2366,9 @@ service cloud.firestore {
 
     // Collection: /event_entries/{entryId} (Deterministic {eventId}__{uid})
     match /event_entries/{entryId} {
-      allow get, list: if isValidId(entryId) && isSignedIn();
+      allow get: if isValidId(entryId) && isSignedIn() &&
+                    (resource.data.userId == request.auth.uid || hasAdminCap('canManageEconomy') || hasAdminCap('canManageEvents') || hasAdminCap('canViewAuditLogs'));
+      allow list: if isSignedIn();
       allow create: if isValidId(entryId) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
                        incoming().entryId == entryId &&
                        incoming().userId == request.auth.uid &&
@@ -2408,6 +2453,10 @@ service cloud.firestore {
       allow get, list: if hasAdminCap('canManageEconomy') || hasAdminCap('canViewAuditLogs') || hasAdminCap('canGrantRewards');
       allow create: if isValidId(adjustmentId) &&
                        (hasAdminCap('canManageEconomy') || hasAdminCap('canGrantRewards')) &&
+                       incoming().keys().hasOnly([
+                         'adjustmentId', 'targetUserId', 'targetLabel', 'action', 'amount',
+                         'reason', 'actorUid', 'actorLabel', 'createdAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
                        incoming().adjustmentId == adjustmentId &&
                        incoming().actorUid == request.auth.uid &&
                        incoming().action in ['EMIT', 'BURN'] &&

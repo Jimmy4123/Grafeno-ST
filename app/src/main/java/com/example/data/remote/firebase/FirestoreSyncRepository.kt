@@ -576,14 +576,25 @@ class FirestoreSyncRepository(
                 val walletDocs = runCatching { userDocRef.collection("store_wallet").get().await().documents }.getOrDefault(emptyList())
                 val claimDocs = runCatching { userDocRef.collection("point_claims").get().await().documents }.getOrDefault(emptyList())
                 val receiptDocs = runCatching { userDocRef.collection("purchase_receipts").get().await().documents }.getOrDefault(emptyList())
+                val economyLedgerDocs = runCatching { userDocRef.collection("economy_ledger").get().await().documents }.getOrDefault(emptyList())
+                val economyWalletDocs = runCatching { userDocRef.collection("economy_wallet_ext").get().await().documents }.getOrDefault(emptyList())
+                val missionClaimDocs = runCatching { userDocRef.collection("mission_claims").get().await().documents }.getOrDefault(emptyList())
+                val giftLimitDocs = runCatching { userDocRef.collection("gift_limits").get().await().documents }.getOrDefault(emptyList())
                 val rateLimitRef = db.collection("comment_rate_limits").document(uid)
                 val rateLimitExists = runCatching { rateLimitRef.get().await().exists() }.getOrDefault(false)
+                val economyLeaderboardRef = db.collection("economy_leaderboards").document(uid)
+                val economyLeaderboardExists = runCatching { economyLeaderboardRef.get().await().exists() }.getOrDefault(false)
 
                 val refsToDelete = buildList {
                     walletDocs.forEach { add(it.reference) }
                     claimDocs.forEach { add(it.reference) }
                     receiptDocs.forEach { add(it.reference) }
+                    economyLedgerDocs.forEach { add(it.reference) }
+                    economyWalletDocs.forEach { add(it.reference) }
+                    missionClaimDocs.forEach { add(it.reference) }
+                    giftLimitDocs.forEach { add(it.reference) }
                     if (rateLimitExists) add(rateLimitRef)
+                    if (economyLeaderboardExists) add(economyLeaderboardRef)
                 }.take(490)
 
                 val finalBatch = db.batch()

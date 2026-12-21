@@ -3200,7 +3200,219 @@ test("Hierarchy & 3-Tier Sanctions & PenaltyPoints: enforce rank levels, granula
   );
 });
 
-test("Account deletion: standalone deletes of protected docs fail; atomic batch with users/{uid} succeeds for owner only", async () => {
+test("Economy privacy: private subcollections isolate users and immutable receipts reject updates/deletes", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+  const guestDb = testEnv.unauthenticatedContext().firestore();
+  const ts = pastDate(500);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      email: "alice@example.com",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(ALICE_UID).collection("economy_wallet_ext").doc("state").set({
+      userId: ALICE_UID,
+      extraEarnedPoints: 100,
+      extraSpentPoints: 20,
+      lifetimeFromMissionsEvents: 80,
+      giftsReceivedPoints: 10,
+      giftsSentPoints: 5,
+      receivedGiftsCount: 1,
+      auctionRefundPoints: 0,
+      auctionEscrowPoints: 0,
+      tradeVolumePoints: 0,
+      adminEmitPoints: 0,
+      adminBurnPoints: 0,
+      seasonId: "season_2026",
+      seasonPoints: 50,
+      equippedTitle: "Exploradora",
+      equippedNameColorHex: "#33C9FF",
+      equippedCardStyleId: "card_a",
+      activeClubId: "",
+      activeClubName: "",
+      activeClubBadge: "",
+      updatedAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(ALICE_UID).collection("economy_ledger").doc("ledger_1").set({
+      entryId: "ledger_1",
+      userId: ALICE_UID,
+      type: "EPISODE_REWARD",
+      amountDelta: 15,
+      balanceAfter: 95,
+      lifetimeAfter: 115,
+      referenceId: "episode_1",
+      note: "Recompensa",
+      seasonId: "season_2026",
+      createdAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(ALICE_UID).collection("mission_claims").doc("mission_1__week").set({
+      claimId: "mission_1__week",
+      userId: ALICE_UID,
+      missionId: "mission_1",
+      periodKey: "week",
+      rewardPoints: 100,
+      seasonPointsReward: 10,
+      createdAtMs: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  await assertFails(guestDb.collection("users").doc(ALICE_UID).collection("economy_ledger").doc("ledger_1").get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("economy_ledger").doc("ledger_1").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("economy_ledger").doc("ledger_1").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("economy_wallet_ext").doc("state").get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("economy_wallet_ext").doc("state").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("mission_claims").doc("mission_1__week").get());
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).collection("economy_ledger").doc("ledger_1").update({ amountDelta: 999, updatedAt: pastDate(100) }));
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).collection("economy_ledger").doc("ledger_1").delete());
+});
+
+test("Economy gifts, polls, events and auctions enforce ownership and deterministic IDs", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+  const ts = pastDate(500);
+  const nowMs = Date.now();
+
+  await assertSucceeds(aliceDb.collection("point_gifts").doc("gift_1").set({
+    giftId: "gift_1",
+    senderId: ALICE_UID,
+    senderName: "Alice",
+    senderHandle: "@alice",
+    receiverId: BOB_UID,
+    receiverName: "Bob",
+    receiverHandle: "@bob",
+    amountPoints: 100,
+    badgeType: "RECOGNITION",
+    message: "Gracias",
+    dayKey: "2026-12-21",
+    flaggedAnomaly: false,
+    createdAtMs: nowMs,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  await assertFails(aliceDb.collection("point_gifts").doc("gift_self").set({
+    giftId: "gift_self",
+    senderId: ALICE_UID,
+    senderName: "Alice",
+    senderHandle: "@alice",
+    receiverId: ALICE_UID,
+    receiverName: "Alice",
+    receiverHandle: "@alice",
+    amountPoints: 100,
+    badgeType: "RECOGNITION",
+    message: "Auto-regalo",
+    dayKey: "2026-12-21",
+    flaggedAnomaly: false,
+    createdAtMs: nowMs,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  await assertSucceeds(aliceDb.collection("point_gifts").where("senderId", "==", ALICE_UID).get());
+  await assertSucceeds(bobDb.collection("point_gifts").where("receiverId", "==", BOB_UID).get());
+
+  await assertSucceeds(aliceDb.collection("poll_votes").doc("poll_1__" + ALICE_UID).set({
+    voteId: "poll_1__" + ALICE_UID,
+    pollId: "poll_1",
+    userId: ALICE_UID,
+    optionId: "option_a",
+    votesCast: 1,
+    pointsSpent: 10,
+    updatedAtMs: nowMs,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  await assertFails(aliceDb.collection("poll_votes").doc("bad_vote").set({
+    voteId: "bad_vote",
+    pollId: "poll_1",
+    userId: ALICE_UID,
+    optionId: "option_a",
+    votesCast: 21,
+    pointsSpent: 210,
+    updatedAtMs: nowMs,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+
+  await assertSucceeds(aliceDb.collection("event_entries").doc("event_1__" + ALICE_UID).set({
+    entryId: "event_1__" + ALICE_UID,
+    eventId: "event_1",
+    userId: ALICE_UID,
+    userName: "Alice",
+    entryCostPaid: 100,
+    rewardClaimed: false,
+    predictionNote: "Mi predicción",
+    createdAtMs: nowMs,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  await assertSucceeds(aliceDb.collection("event_entries").where("userId", "==", ALICE_UID).get());
+
+  await assertSucceeds(aliceDb.collection("community_clubs").doc("club_1").set({
+    clubId: "club_1",
+    ownerId: ALICE_UID,
+    name: "Club Alice",
+    description: "Club de prueba",
+    membersCount: 1,
+    maxMembers: 10,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  await assertFails(bobDb.collection("community_clubs").doc("club_bad").set({
+    clubId: "club_bad",
+    ownerId: ALICE_UID,
+    name: "Club falso",
+    description: "",
+    membersCount: 1,
+    maxMembers: 10,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+});
+
+test("Economy adjustments are immutable and restricted to authorized administrators", async () => {
+  const regularDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const superAdminDb = testEnv.authenticatedContext("economy_super_admin", { email: "saoblood77@gmail.com", email_verified: true }).firestore();
+  const ts = pastDate(500);
+  const nowMs = Date.now();
+
+  await assertFails(regularDb.collection("economy_adjustments").doc("adjust_bad").set({
+    adjustmentId: "adjust_bad",
+    actorUid: ALICE_UID,
+    action: "EMIT",
+    amount: 100,
+    reason: "Intento regular",
+    createdAtMs: nowMs,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  await assertSucceeds(superAdminDb.collection("economy_adjustments").doc("adjust_ok").set({
+    adjustmentId: "adjust_ok",
+    targetUserId: ALICE_UID,
+    targetLabel: "@alice",
+    actorUid: "economy_super_admin",
+    actorLabel: "saoblood77@gmail.com",
+    action: "EMIT",
+    amount: 100,
+    reason: "Premio de evento validado",
+    createdAtMs: nowMs,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  await assertFails(superAdminDb.collection("economy_adjustments").doc("adjust_ok").update({ reason: "Editado", updatedAt: pastDate(100) }));
+  await assertFails(superAdminDb.collection("economy_adjustments").doc("adjust_ok").delete());
+});
+
+test("Account deletion: standalone deletes of protected and economy docs fail; atomic batch with users/{uid} succeeds for owner only", async () => {
   const victimUid = "delete_me_uid_01";
   const otherUid = "other_attacker_01";
   const victimDb = testEnv.authenticatedContext(victimUid, { email: "victim@example.com", email_verified: true }).firestore();
@@ -3252,6 +3464,87 @@ test("Account deletion: standalone deletes of protected docs fail; atomic batch 
       lastPostedAt: ts,
       updatedAt: ts,
     });
+    await db.collection("users").doc(victimUid).collection("economy_ledger").doc("ledger_del_01").set({
+      entryId: "ledger_del_01",
+      userId: victimUid,
+      type: "EPISODE_REWARD",
+      amountDelta: 15,
+      balanceAfter: 65,
+      lifetimeAfter: 65,
+      referenceId: "episode_del",
+      note: "Borrado",
+      seasonId: "season_2026",
+      createdAtMs: nowMs,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(victimUid).collection("economy_wallet_ext").doc("state").set({
+      userId: victimUid,
+      extraEarnedPoints: 15,
+      extraSpentPoints: 0,
+      lifetimeFromMissionsEvents: 15,
+      giftsReceivedPoints: 0,
+      giftsSentPoints: 0,
+      receivedGiftsCount: 0,
+      auctionRefundPoints: 0,
+      auctionEscrowPoints: 0,
+      tradeVolumePoints: 0,
+      adminEmitPoints: 0,
+      adminBurnPoints: 0,
+      seasonId: "season_2026",
+      seasonPoints: 15,
+      equippedTitle: "",
+      equippedNameColorHex: "",
+      equippedCardStyleId: "",
+      activeClubId: "",
+      activeClubName: "",
+      activeClubBadge: "",
+      updatedAtMs: nowMs,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(victimUid).collection("mission_claims").doc("mission_del_01").set({
+      claimId: "mission_del_01",
+      userId: victimUid,
+      missionId: "mission_1",
+      periodKey: "week",
+      rewardPoints: 15,
+      seasonPointsReward: 5,
+      createdAtMs: nowMs,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(victimUid).collection("gift_limits").doc("2026-12-21").set({
+      userId: victimUid,
+      dayKey: "2026-12-21",
+      sentPointsToday: 100,
+      sentCountToday: 1,
+      receivedPointsToday: 50,
+      lastSentAtMs: nowMs,
+      updatedAtMs: nowMs,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("economy_leaderboards").doc(victimUid).set({
+      userId: victimUid,
+      displayName: "Victim",
+      handle: "@victim",
+      rank: "BRONCE",
+      rankLabel: "Bronce",
+      lifetimeEarned: 65,
+      availableBalance: 65,
+      publicBalanceSort: 65,
+      showBalancePublicly: true,
+      prestigeScore: 65,
+      seasonPoints: 15,
+      collectiblesCount: 0,
+      giftedPointsTotal: 0,
+      receivedGiftsCount: 0,
+      tradeVolumePoints: 0,
+      updatedAtMs: nowMs,
+      createdAt: ts,
+      updatedAt: ts,
+    });
   });
 
   // Standalone deletes MUST still fail even when users/{uid} exists
@@ -3259,6 +3552,10 @@ test("Account deletion: standalone deletes of protected docs fail; atomic batch 
   await assertFails(victimDb.collection("users").doc(victimUid).collection("point_claims").doc("state").delete());
   await assertFails(victimDb.collection("users").doc(victimUid).collection("purchase_receipts").doc("rcpt_del_01").delete());
   await assertFails(victimDb.collection("comment_rate_limits").doc(victimUid).delete());
+  await assertFails(victimDb.collection("users").doc(victimUid).collection("economy_ledger").doc("ledger_del_01").delete());
+  await assertFails(victimDb.collection("users").doc(victimUid).collection("economy_wallet_ext").doc("state").delete());
+  await assertFails(victimDb.collection("users").doc(victimUid).collection("mission_claims").doc("mission_del_01").delete());
+  await assertFails(victimDb.collection("users").doc(victimUid).collection("gift_limits").doc("2026-12-21").delete());
 
   // Cross-user atomic delete batch MUST fail
   const attackBatch = otherDb.batch();
@@ -3266,6 +3563,11 @@ test("Account deletion: standalone deletes of protected docs fail; atomic batch 
   attackBatch.delete(otherDb.collection("users").doc(victimUid).collection("point_claims").doc("state"));
   attackBatch.delete(otherDb.collection("users").doc(victimUid).collection("purchase_receipts").doc("rcpt_del_01"));
   attackBatch.delete(otherDb.collection("comment_rate_limits").doc(victimUid));
+  attackBatch.delete(otherDb.collection("users").doc(victimUid).collection("economy_ledger").doc("ledger_del_01"));
+  attackBatch.delete(otherDb.collection("users").doc(victimUid).collection("economy_wallet_ext").doc("state"));
+  attackBatch.delete(otherDb.collection("users").doc(victimUid).collection("mission_claims").doc("mission_del_01"));
+  attackBatch.delete(otherDb.collection("users").doc(victimUid).collection("gift_limits").doc("2026-12-21"));
+  attackBatch.delete(otherDb.collection("economy_leaderboards").doc(victimUid));
   attackBatch.delete(otherDb.collection("users").doc(victimUid));
   await assertFails(attackBatch.commit());
 
@@ -3275,6 +3577,11 @@ test("Account deletion: standalone deletes of protected docs fail; atomic batch 
   teardownBatch.delete(victimDb.collection("users").doc(victimUid).collection("point_claims").doc("state"));
   teardownBatch.delete(victimDb.collection("users").doc(victimUid).collection("purchase_receipts").doc("rcpt_del_01"));
   teardownBatch.delete(victimDb.collection("comment_rate_limits").doc(victimUid));
+  teardownBatch.delete(victimDb.collection("users").doc(victimUid).collection("economy_ledger").doc("ledger_del_01"));
+  teardownBatch.delete(victimDb.collection("users").doc(victimUid).collection("economy_wallet_ext").doc("state"));
+  teardownBatch.delete(victimDb.collection("users").doc(victimUid).collection("mission_claims").doc("mission_del_01"));
+  teardownBatch.delete(victimDb.collection("users").doc(victimUid).collection("gift_limits").doc("2026-12-21"));
+  teardownBatch.delete(victimDb.collection("economy_leaderboards").doc(victimUid));
   teardownBatch.delete(victimDb.collection("users").doc(victimUid));
   await assertSucceeds(teardownBatch.commit());
 });
