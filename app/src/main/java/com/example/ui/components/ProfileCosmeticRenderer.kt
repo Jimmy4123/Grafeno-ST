@@ -8,7 +8,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,7 +27,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
@@ -77,7 +75,6 @@ import com.example.core.concurrency.AppDispatchers
 import com.example.core.media.ProfileMediaFormatUtils
 import com.example.core.network.UrlSecurity
 import com.example.domain.model.BannerGradientConfig
-import com.example.domain.model.BannerGradientStyle
 import com.example.domain.model.FrameOrnament
 import com.example.domain.model.FrameShape
 import com.example.domain.model.FrameStrokeStyle
@@ -85,7 +82,6 @@ import com.example.domain.model.MediaSourceType
 import com.example.domain.model.ModularEffectConfig
 import com.example.domain.model.ModularFrameConfig
 import com.example.domain.model.ProfileArtworkCatalog
-import com.example.domain.model.ProfileEffectType
 import com.example.domain.model.PublicUserProfile
 import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalArcticTheme
@@ -109,6 +105,10 @@ private object DataUriBitmapCache {
 
     fun put(key: String, value: ImageBitmap) {
         cache.put(key, value)
+    }
+
+    fun configure(maxBytesKb: Int) {
+        cache.resize(maxBytesKb.coerceAtLeast(1024))
     }
 
     fun clear() {
@@ -176,9 +176,19 @@ private object DataUriBytesCache {
         cache.put(key, value)
     }
 
+    fun configure(maxBytesKb: Int) {
+        cache.resize(maxBytesKb.coerceAtLeast(1024))
+    }
+
     fun clear() {
         cache.evictAll()
     }
+}
+
+fun configureCosmeticCaches(context: android.content.Context) {
+    val profile = com.example.core.device.DevicePerformance.profile(context)
+    DataUriBitmapCache.configure(profile.dataUriBitmapCacheKb)
+    DataUriBytesCache.configure(profile.dataUriBytesCacheKb)
 }
 
 fun clearCosmeticCaches() {
@@ -413,7 +423,8 @@ fun ModularFramedAvatar(
     val isNoFrame = ModularFrameConfig.isNoFrame(frameMediaType, frameMediaValue)
     val hasCustomFrameMedia = frameMediaType != MediaSourceType.PRESET && frameMediaValue.isNotBlank()
 
-    val phaseState: State<Float> = if (animate && !hasCustomFrameMedia && !isNoFrame) {
+    val reducedMotion = com.example.core.device.rememberPrefersReducedMotion()
+    val phaseState: State<Float> = if (animate && !reducedMotion && !hasCustomFrameMedia && !isNoFrame) {
         val transition = rememberInfiniteTransition(label = "avatar_frame_anim")
         val durationMs = (3200f / cfg.speedMultiplier).toInt().coerceIn(850, 9000)
         transition.animateFloat(
@@ -1025,7 +1036,8 @@ fun ProfileBannerGradientOverlay(
     val bottomColor = parseHexColorOrFallback(safe.bottomColorHex, presetTheme.bgBottom)
     val accentColor = parseHexColorOrFallback(safe.accentColorHex, presetTheme.primaryAccent)
 
-    val phaseState: State<Float> = if (animate && safe.animated) {
+    val reducedMotion = com.example.core.device.rememberPrefersReducedMotion()
+    val phaseState: State<Float> = if (animate && !reducedMotion && safe.animated) {
         val transition = rememberInfiniteTransition(label = "banner_gradient_anim")
         transition.animateFloat(
             initialValue = 0f,
@@ -1079,7 +1091,8 @@ fun ProfileBannerForegroundOverlay(
     val bottomColor = parseHexColorOrFallback(safe.bottomColorHex, presetTheme.bgBottom)
     val accentColor = parseHexColorOrFallback(safe.accentColorHex, presetTheme.primaryAccent)
 
-    val phaseState: State<Float> = if (animate && safe.animated) {
+    val reducedMotion = com.example.core.device.rememberPrefersReducedMotion()
+    val phaseState: State<Float> = if (animate && !reducedMotion && safe.animated) {
         val transition = rememberInfiniteTransition(label = "banner_gradient_fg_anim")
         transition.animateFloat(
             initialValue = 0f,

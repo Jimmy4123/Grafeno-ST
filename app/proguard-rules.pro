@@ -5,7 +5,7 @@
 # Preserve annotations used by Firebase Firestore, Room, and Serialization
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# Keep @Keep annotated classes and members (Firestore POJOs/DTOs)
+# Keep @Keep annotated classes and members (all 35 Firestore DTOs verified with @Keep)
 -keep class androidx.annotation.Keep
 -keep @androidx.annotation.Keep class * {
     <fields>;
@@ -15,25 +15,25 @@
     *;
 }
 
-# Firestore DTOs and domain models
--keepclassmembers class com.example.data.remote.firebase.** {
-    *;
+# Safety net for Firestore DTOs annotated with @IgnoreExtraProperties / @PropertyName
+-keep @com.google.firebase.firestore.IgnoreExtraProperties class * {
+    <init>(...);
+    <fields>;
+    <methods>;
 }
--keep class com.example.data.remote.firebase.** { *; }
--keep class com.example.domain.model.** { *; }
+-keepclassmembers class * {
+    @com.google.firebase.firestore.PropertyName <fields>;
+    @com.google.firebase.firestore.PropertyName <methods>;
+    @com.google.firebase.firestore.DocumentId <fields>;
+    @com.google.firebase.firestore.ServerTimestamp <fields>;
+}
 
-# Firebase Firestore / Auth / Common
--keep class com.google.firebase.firestore.** { *; }
--keep class com.google.firebase.auth.** { *; }
+# Firebase, Credentials, GoogleID, and Media3 ship their own consumer ProGuard rules.
+# Avoid broad package-wide -keep rules so R8 can strip unused SDK code and unused Material icons.
 -dontwarn com.google.firebase.**
-
-# Jetpack Credential Manager & Google Sign-In
--keep class androidx.credentials.** { *; }
--keep class com.google.android.libraries.identity.googleid.** { *; }
 -dontwarn androidx.credentials.**
 
-# Kotlinx Serialization (Navigation Compose routes & data models)
--keepattributes *Annotation*,InnerClasses
+# Kotlinx Serialization (Navigation Compose routes & @Serializable domain models)
 -dontnote kotlinx.serialization.Annotations.**
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
@@ -68,15 +68,14 @@
 -keep class coil.decode.** { <init>(...); }
 -dontwarn coil.**
 
-# Keep Android WebView JavaScript/message interfaces if used
+# Keep Android WebView JavaScript/message interfaces
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
 
-# OkHttp / Conscrypt / WebView
+# OkHttp / Conscrypt / optional TLS providers
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
-

@@ -1,8 +1,5 @@
 package com.example.ui.theme
 
-import android.app.ActivityManager
-import android.content.Context
-import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -40,12 +37,12 @@ val LocalBackdropCapture = staticCompositionLocalOf<BackdropCaptureState?> { nul
 
 @Composable
 fun rememberSupportsRealtimeBlur(enabled: Boolean = LocalAppDesign.current.elevation.useOpticalBlur): Boolean {
-    if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+    if (!enabled) return false
     val context = LocalContext.current
-    val isLowRam = remember(context) {
-        com.example.core.device.DevicePerformance.isLowRamDevice(context)
+    val supportedByTier = remember(context) {
+        com.example.core.device.DevicePerformance.supportsRealtimeOpticalBlur(context)
     }
-    if (isLowRam) return false
+    if (!supportedByTier) return false
     val reducedMotion = com.example.core.device.rememberPrefersReducedMotion()
     return !reducedMotion
 }

@@ -12,7 +12,6 @@ import com.example.domain.model.MediaSourceType
 import com.example.domain.model.PointClaimsState
 import com.example.domain.model.ProfileArtworkCatalog
 import com.example.domain.model.PublicUserProfile
-import com.example.domain.model.StoreWalletState
 import com.example.domain.model.WatchStatus
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth

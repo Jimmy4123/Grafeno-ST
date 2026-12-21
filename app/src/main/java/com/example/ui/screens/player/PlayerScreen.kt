@@ -20,21 +20,17 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AspectRatio
@@ -49,7 +45,6 @@ import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -77,7 +72,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -808,25 +802,15 @@ private fun NativeExoPlayerSurface(
             ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
         }
 
-        val isLowRam = com.example.core.device.DevicePerformance.isLowRamDevice(appContext)
-        val isConstrainedRam = com.example.core.device.DevicePerformance.isConstrainedMemoryDevice(appContext)
-        val minBufferMs = if (isConstrainedRam) 15_000 else 20_000
-        val maxBufferMs = if (isConstrainedRam) 30_000 else 50_000
-        val bufferForPlaybackMs = if (isConstrainedRam) 2_000 else 2_500
-        val bufferForPlaybackAfterRebufferMs = if (isConstrainedRam) 4_000 else 5_000
-        val targetBufferBytes = when {
-            isLowRam -> 20 * 1024 * 1024
-            isConstrainedRam -> 28 * 1024 * 1024
-            else -> 48 * 1024 * 1024
-        }
+        val profile = com.example.core.device.DevicePerformance.profile(appContext)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                minBufferMs,
-                maxBufferMs,
-                bufferForPlaybackMs,
-                bufferForPlaybackAfterRebufferMs,
+                profile.exoMinBufferMs,
+                profile.exoMaxBufferMs,
+                profile.exoBufferForPlaybackMs,
+                profile.exoBufferForPlaybackAfterRebufferMs,
             )
-            .setTargetBufferBytes(targetBufferBytes)
+            .setTargetBufferBytes(profile.exoTargetBufferBytes)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 

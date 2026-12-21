@@ -9,7 +9,6 @@ import com.example.domain.model.economy.EconomyAdjustmentRecord
 import com.example.domain.model.economy.EconomyLedgerEntry
 import com.example.domain.model.economy.EconomyLedgerType
 import com.example.domain.model.economy.EconomySeason
-import com.example.domain.model.economy.EconomySeasonStatus
 import com.example.domain.model.economy.EconomyWalletExt
 import com.example.domain.model.economy.ExclusiveEvent
 import com.example.domain.model.economy.MissionDefinition

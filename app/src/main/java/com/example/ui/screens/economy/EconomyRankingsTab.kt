@@ -35,7 +35,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.economy.EconomyLeaderboardEntry
 import com.example.domain.model.economy.LeaderboardCategory
-import com.example.ui.theme.GlassCard
 import com.example.ui.components.economy.CompactRankChip
 import com.example.ui.components.economy.EconomyEmptyState
 import com.example.ui.components.economy.formatEconomyPoints

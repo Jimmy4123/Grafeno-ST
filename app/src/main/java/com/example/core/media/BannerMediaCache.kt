@@ -1,6 +1,5 @@
 package com.example.core.media
 
-import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -51,11 +50,6 @@ object BannerMediaCache {
 
     private const val VIDEO_CACHE_DIR = "banner_video_cache"
     private const val POSTER_CACHE_DIR = "banner_posters"
-    private const val LOW_RAM_VIDEO_CAP_BYTES = 24L * 1024L * 1024L
-    private const val STANDARD_VIDEO_CAP_BYTES = 48L * 1024L * 1024L
-    private const val PREFETCH_WIFI_BYTES = 1_280L * 1024L   // 1.25 MB head chunk (~moov + opening seconds)
-    private const val PREFETCH_METERED_BYTES = 384L * 1024L    // 384 KB head chunk on mobile data
-    private const val PREFETCH_LOW_RAM_BYTES = 256L * 1024L
     private const val PREFETCH_DEDUP_TTL_MS = 10L * 60L * 1000L
     private const val REDIRECT_CACHE_TTL_MS = 20L * 60L * 1000L
     private const val MAX_REDIRECT_ENTRIES = 64
@@ -63,7 +57,10 @@ object BannerMediaCache {
     private const val POSTER_JPEG_QUALITY = 80
 
     private val scope = CoroutineScope(SupervisorJob() + AppDispatchers.io)
-    private val prefetchGate = Semaphore(permits = 2)
+    @Volatile
+    private var prefetchGate = Semaphore(permits = 2)
+    @Volatile
+    private var prefetchGateConfigured = false
     private val inFlightPrefetch = ConcurrentHashMap<String, Job>()
     private val recentlyPrefetchedAt = ConcurrentHashMap<String, Long>()
     private val cacheLock = Any()
@@ -115,11 +112,7 @@ object BannerMediaCache {
             simpleCache?.let { return it }
             val appContext = context.applicationContext
             val dir = File(appContext.cacheDir, VIDEO_CACHE_DIR).apply { mkdirs() }
-            val capBytes = when {
-                isLowRamDevice(appContext) -> LOW_RAM_VIDEO_CAP_BYTES
-                com.example.core.device.DevicePerformance.isConstrainedMemoryDevice(appContext) -> 36L * 1024L * 1024L
-                else -> STANDARD_VIDEO_CAP_BYTES
-            }
+            val capBytes = com.example.core.device.DevicePerformance.profile(appContext).bannerDiskCacheBytes
             val evictor = LeastRecentlyUsedCacheEvictor(capBytes)
             val dbProvider = StandaloneDatabaseProvider(appContext)
             return SimpleCache(dir, evictor, dbProvider).also {
@@ -228,12 +221,21 @@ object BannerMediaCache {
         val lastAt = recentlyPrefetchedAt[key]
         if (lastAt != null && (now - lastAt) < PREFETCH_DEDUP_TTL_MS) return
         if (inFlightPrefetch.containsKey(key)) return
-        if (!isHighPriority && isLowRamDevice(appContext)) return
+        val profile = com.example.core.device.DevicePerformance.profile(appContext)
+        if (!isHighPriority && profile.tier == com.example.core.device.DeviceTier.LOW) return
+        if (!prefetchGateConfigured) {
+            synchronized(cacheLock) {
+                if (!prefetchGateConfigured) {
+                    prefetchGate = Semaphore(permits = profile.bannerPrefetchConcurrency.coerceAtLeast(1))
+                    prefetchGateConfigured = true
+                }
+            }
+        }
 
-        val budgetBytes = when {
-            isLowRamDevice(appContext) -> PREFETCH_LOW_RAM_BYTES
-            isNetworkMetered(appContext) -> PREFETCH_METERED_BYTES
-            else -> PREFETCH_WIFI_BYTES
+        val budgetBytes = if (isNetworkMetered(appContext)) {
+            profile.bannerPrefetchMeteredBytes
+        } else {
+            profile.bannerPrefetchWifiBytes
         }
 
         val job = scope.launch {

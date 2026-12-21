@@ -119,8 +119,11 @@ class InMemoryCookieJar(
 
 class AnimeAv1HttpClient(context: Context) {
     private val appContext = context.applicationContext
+    private val deviceProfile by lazy {
+        com.example.core.device.DevicePerformance.profile(appContext)
+    }
     private val httpCache: Cache by lazy {
-        Cache(File(appContext.cacheDir, "animeav1_http_cache"), 24L * 1024L * 1024L)
+        Cache(File(appContext.cacheDir, "animeav1_http_cache"), deviceProfile.okHttpCacheBytes)
     }
     private val cookieJar = InMemoryCookieJar()
 
@@ -166,8 +169,8 @@ class AnimeAv1HttpClient(context: Context) {
 
     val okHttpClient: OkHttpClient by lazy {
         val boundedDispatcher = Dispatcher().apply {
-            maxRequests = 32
-            maxRequestsPerHost = 8
+            maxRequests = deviceProfile.okHttpMaxRequests
+            maxRequestsPerHost = deviceProfile.okHttpMaxRequestsPerHost
         }
         OkHttpClient.Builder()
             .cache(httpCache)

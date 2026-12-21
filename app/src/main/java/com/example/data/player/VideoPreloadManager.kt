@@ -1,6 +1,5 @@
 package com.example.data.player
 
-import android.app.ActivityManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Uri
@@ -50,20 +49,12 @@ class VideoPreloadManager(
     private val recentlyPreloadedAt = ConcurrentHashMap<String, Long>()
     private val activePlaybackUrl = AtomicReference<String?>(null)
 
-    private val isLowRamDevice: Boolean by lazy {
-        com.example.core.device.DevicePerformance.isLowRamDevice(appContext)
-    }
-
-    private val isConstrainedRamDevice: Boolean by lazy {
-        com.example.core.device.DevicePerformance.isConstrainedMemoryDevice(appContext)
+    private val deviceProfile by lazy {
+        com.example.core.device.DevicePerformance.profile(appContext)
     }
 
     private val cacheMaxBytes: Long by lazy {
-        when {
-            isLowRamDevice -> 48L * 1024L * 1024L
-            isConstrainedRamDevice -> 72L * 1024L * 1024L
-            else -> 128L * 1024L * 1024L
-        }
+        deviceProfile.videoPreloadDiskCacheBytes
     }
 
     private val cacheDir: File by lazy {
@@ -197,15 +188,13 @@ class VideoPreloadManager(
     }
 
     private fun progressivePreloadBudgetBytes(): Long = when {
-        isLowRamDevice -> 256L * 1024L
-        isNetworkMetered() -> 256L * 1024L
-        isConstrainedRamDevice -> 512L * 1024L
-        else -> 1_024L * 1024L // 1 MB en Wi-Fi / red no medida
+        isNetworkMetered() -> minOf(deviceProfile.videoPreloadHeadBytes, 256L * 1024L)
+        else -> deviceProfile.videoPreloadHeadBytes
     }
 
     private fun segmentPreloadCount(): Int = when {
-        isLowRamDevice || isNetworkMetered() -> 0
-        else -> 1
+        isNetworkMetered() -> 0
+        else -> deviceProfile.videoPreloadHlsSegments
     }
 
     private suspend fun preloadHlsHead(masterOrMediaUrl: String, headers: Map<String, String>) =

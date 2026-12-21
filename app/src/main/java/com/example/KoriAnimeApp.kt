@@ -30,6 +30,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -65,22 +66,24 @@ class AppContainer(application: Application) {
     private val firestoreDb: FirebaseFirestore = FirebaseFirestore.getInstance(
         application.getString(R.string.firestore_database_id),
     )
-    private val firestoreSyncRepository = FirestoreSyncRepository(firestoreDb)
-    val communityProfileRepository = CommunityProfileRepository(firestoreDb)
-    val episodeCommentsRepository = EpisodeCommentsRepository(firestoreDb)
-    val adminControlRepository = AdminControlRepository(firestoreDb)
-    val adminExtendedRepository = AdminExtendedRepository(firestoreDb)
-    val moderationReportsRepository = ModerationReportsRepository(firestoreDb)
-    val economyLedgerRepository = com.example.data.remote.firebase.economy.EconomyLedgerRepository(firestoreDb)
-    val economyEngagementRepository = com.example.data.remote.firebase.economy.EconomyEngagementRepository(firestoreDb)
-    val economySocialRepository = com.example.data.remote.firebase.economy.EconomySocialRepository(firestoreDb)
-    val adminEconomyOpsRepository = com.example.data.remote.firebase.economy.AdminEconomyOpsRepository(firestoreDb)
-    val firestoreSyncCoordinator = FirestoreSyncCoordinator(
-        firestoreRepo = firestoreSyncRepository,
-        dao = database.koriDao(),
-        preferences = preferencesRepository,
-        communityRepo = communityProfileRepository,
-    )
+    private val firestoreSyncRepository by lazy { FirestoreSyncRepository(firestoreDb) }
+    val communityProfileRepository by lazy { CommunityProfileRepository(firestoreDb) }
+    val episodeCommentsRepository by lazy { EpisodeCommentsRepository(firestoreDb) }
+    val adminControlRepository by lazy { AdminControlRepository(firestoreDb) }
+    val adminExtendedRepository by lazy { AdminExtendedRepository(firestoreDb) }
+    val moderationReportsRepository by lazy { ModerationReportsRepository(firestoreDb) }
+    val economyLedgerRepository by lazy { com.example.data.remote.firebase.economy.EconomyLedgerRepository(firestoreDb) }
+    val economyEngagementRepository by lazy { com.example.data.remote.firebase.economy.EconomyEngagementRepository(firestoreDb) }
+    val economySocialRepository by lazy { com.example.data.remote.firebase.economy.EconomySocialRepository(firestoreDb) }
+    val adminEconomyOpsRepository by lazy { com.example.data.remote.firebase.economy.AdminEconomyOpsRepository(firestoreDb) }
+    val firestoreSyncCoordinator by lazy {
+        FirestoreSyncCoordinator(
+            firestoreRepo = firestoreSyncRepository,
+            dao = database.koriDao(),
+            preferences = preferencesRepository,
+            communityRepo = communityProfileRepository,
+        )
+    }
     val animeRepository = AnimeRepository(
         context = application,
         httpClient = httpClient,
@@ -99,6 +102,8 @@ class AppContainer(application: Application) {
         com.example.core.media.BannerMediaCache.cancelPendingPrefetches()
         if (aggressive) {
             videoPreloadManager.cancelPendingPreloads()
+            com.example.core.media.BannerMediaCache.clearRedirectAndPrefetchState()
+            com.example.ui.components.CommentBannerVideoPool.releaseAll()
             com.example.ui.components.clearCosmeticCaches()
         }
     }
@@ -144,6 +149,7 @@ class KoriAnimeApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        com.example.ui.components.configureCosmeticCaches(this)
         container = AppContainer(this)
     }
 
@@ -183,9 +189,9 @@ class KoriAnimeApp : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader {
-        val isConstrainedRam = DevicePerformance.isConstrainedMemoryDevice(this)
-        val memCachePercent = if (isConstrainedRam) 0.09 else 0.14
-        val diskCacheBytes = if (isConstrainedRam) 20L * 1024L * 1024L else 32L * 1024L * 1024L
+        val profile = DevicePerformance.profile(this)
+        val crossfadeMs = if (DevicePerformance.isReducedMotionEnabled(this)) 0 else profile.coilCrossfadeMs
+        val decodeDispatcher = Dispatchers.Default.limitedParallelism(profile.coilDecodeParallelism)
         return ImageLoader.Builder(this)
             .okHttpClient {
                 container.httpClient.okHttpClient.newBuilder()
@@ -198,19 +204,19 @@ class KoriAnimeApp : Application(), ImageLoaderFactory {
                     }
                     .build()
             }
-            .allowRgb565(true)
+            .allowRgb565(profile.coilAllowRgb565)
             .fetcherDispatcher(AppDispatchers.io)
-            .decoderDispatcher(AppDispatchers.compute)
-            .transformationDispatcher(AppDispatchers.compute)
+            .decoderDispatcher(decodeDispatcher)
+            .transformationDispatcher(decodeDispatcher)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(memCachePercent)
+                    .maxSizePercent(profile.coilMemoryCachePercent)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("coil_poster_cache"))
-                    .maxSizeBytes(diskCacheBytes)
+                    .maxSizeBytes(profile.coilDiskCacheBytes)
                     .build()
             }
             .components {
@@ -220,7 +226,7 @@ class KoriAnimeApp : Application(), ImageLoaderFactory {
                     add(coil.decode.GifDecoder.Factory())
                 }
             }
-            .crossfade(180)
+            .crossfade(crossfadeMs)
             .build()
             .also { imageLoaderRef = it }
     }

@@ -1,6 +1,5 @@
 package com.example.ui.screens.player.comments
 
-import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -68,7 +67,6 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.core.device.DevicePerformance
 import com.example.core.media.BannerMediaCache
 import com.example.domain.model.CommentSortMode
 import com.example.domain.model.MediaSourceType
@@ -109,23 +107,11 @@ fun EpisodeCommentsSection(
 
     val commentsListState = rememberLazyListState()
     val isScrolling by remember { derivedStateOf { commentsListState.isScrollInProgress } }
-    val isLowRam = remember(context) { DevicePerformance.isLowRamDevice(context) }
-    val isConstrainedRam = remember(context) { DevicePerformance.isConstrainedMemoryDevice(context) }
-    val reduceMotion = remember(context) {
-        runCatching {
-            android.provider.Settings.Global.getFloat(
-                context.contentResolver,
-                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f,
-            ) == 0f
-        }.getOrDefault(false)
-    }
-    val maxVideoSlots = remember(isLowRam, isConstrainedRam, reduceMotion) {
-        CommentBannerPlaybackPolicy.maxConcurrentVideoSlots(
-            isLowRamDevice = isLowRam,
-            isConstrainedMemory = isConstrainedRam,
-            reduceMotion = reduceMotion,
-        )
+    val deviceProfile = com.example.core.device.rememberDevicePerformanceProfile()
+    val isLowRam = deviceProfile.tier == com.example.core.device.DeviceTier.LOW
+    val reduceMotion = com.example.core.device.rememberPrefersReducedMotion()
+    val maxVideoSlots = remember(deviceProfile, reduceMotion) {
+        if (reduceMotion) 0 else deviceProfile.commentVideoPoolMaxPlayers
     }
     var settledActiveVideoIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val animateCommentGifs = remember(isScrolling, reduceMotion, isLowRam) {

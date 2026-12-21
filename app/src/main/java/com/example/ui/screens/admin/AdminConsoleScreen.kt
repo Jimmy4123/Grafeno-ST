@@ -1,6 +1,5 @@
 package com.example.ui.screens.admin
 
-import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween

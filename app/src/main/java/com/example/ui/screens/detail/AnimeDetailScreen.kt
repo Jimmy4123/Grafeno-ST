@@ -85,7 +85,6 @@ import com.example.domain.model.EpisodeItem
 import com.example.domain.model.TelemetryCategory
 import com.example.domain.model.WatchStatus
 import com.example.ui.screens.home.AsyncPosterImage
-import com.example.ui.screens.home.PosterFallbackArtwork
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.KoriPalette

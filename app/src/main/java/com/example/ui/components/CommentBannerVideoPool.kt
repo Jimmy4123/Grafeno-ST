@@ -81,6 +81,13 @@ object CommentBannerVideoPool {
 
     @Synchronized
     fun acquire(context: Context, desiredMediaKey: String): AcquiredCommentPlayer? {
+        val allowedPlayers = com.example.core.device.DevicePerformance
+            .profile(context)
+            .commentVideoPoolMaxPlayers
+            .coerceIn(0, MAX_POOL_PLAYERS)
+        if (allowedPlayers <= 0) {
+            return null
+        }
         // Prefer reusing an idle slot already prepared with this exact clip.
         val matchingIdle = slots.firstOrNull { !it.inUse && it.lastMediaKey == desiredMediaKey }
         if (matchingIdle != null) {
@@ -102,7 +109,7 @@ object CommentBannerVideoPool {
                 cachedHeight = 0,
             )
         }
-        if (slots.size >= MAX_POOL_PLAYERS) {
+        if (slots.size >= allowedPlayers) {
             return null
         }
         val created = buildCommentExoPlayer(context)

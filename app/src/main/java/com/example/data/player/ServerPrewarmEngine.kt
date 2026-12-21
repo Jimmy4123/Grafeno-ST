@@ -10,7 +10,6 @@ import com.example.domain.model.PreparedServerEntry
 import com.example.domain.model.ResolvedPlayback
 import com.example.domain.model.ServerHealthState
 import com.example.domain.model.VideoSource
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.SupervisorJob
