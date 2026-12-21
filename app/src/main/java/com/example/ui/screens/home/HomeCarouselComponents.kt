@@ -797,7 +797,7 @@ private fun LaneSkeletonRow() {
 
 @Composable
 private fun rememberSkeletonAlpha(): androidx.compose.runtime.State<Float> {
-    if (com.example.core.device.rememberPrefersReducedMotion()) {
+    if (com.example.ui.theme.LocalAppDesign.current.reducedMotion) {
         return remember { androidx.compose.runtime.mutableFloatStateOf(0.52f) }
     }
     return rememberInfiniteTransition(label = "skeleton_pulse").animateFloat(

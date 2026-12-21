@@ -40,10 +40,8 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -263,9 +261,9 @@ fun CollectionScreen(
     }
 
     if (showClearHistoryDialog) {
-        AlertDialog(
+        val design = com.example.ui.theme.LocalAppDesign.current
+        com.example.ui.theme.StyledAlertDialog(
             onDismissRequest = { showClearHistoryDialog = false },
-            containerColor = preset.glassSurfaceElevated,
             title = {
                 Text("Limpiar historial", color = KoriPalette.TextPrimary)
             },
@@ -281,9 +279,10 @@ fun CollectionScreen(
                         showClearHistoryDialog = false
                         viewModel.clearAllHistory()
                     },
+                    shape = design.shapes.button,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = KoriPalette.ErrorRed,
-                        contentColor = Color.White,
+                        contentColor = KoriPalette.OnError,
                     ),
                 ) {
                     Text("Eliminar todo")
@@ -356,14 +355,15 @@ private fun SavedSectionContent(
                     )
                 }
 
+                val design = com.example.ui.theme.LocalAppDesign.current
                 Box {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = design.shapes.chip,
                         color = preset.glassSurfaceElevated,
-                        border = BorderStroke(1.dp, preset.glassBorder),
+                        border = BorderStroke(design.elevation.borderWidth, preset.glassBorder),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(design.shapes.chip)
                             .clickable { sortMenuExpanded = true }
                             .testTag("collection_sort_button"),
                     ) {
@@ -387,13 +387,13 @@ private fun SavedSectionContent(
                         }
                     }
 
-                    DropdownMenu(
+                    com.example.ui.theme.StyledDropdownMenu(
                         expanded = sortMenuExpanded,
                         onDismissRequest = { sortMenuExpanded = false },
                     ) {
                         CollectionSort.entries.forEach { sortOption ->
                             DropdownMenuItem(
-                                text = { Text(sortOption.label) },
+                                text = { Text(sortOption.label, color = KoriPalette.TextPrimary) },
                                 onClick = {
                                     sortMenuExpanded = false
                                     onSelectSort(sortOption)
@@ -624,7 +624,7 @@ private fun SavedAnimeRowCard(
                         )
                     }
 
-                    DropdownMenu(
+                    com.example.ui.theme.StyledDropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
                     ) {
@@ -633,6 +633,7 @@ private fun SavedAnimeRowCard(
                                 text = {
                                     Text(
                                         text = if (st == currentStatus) "✓ ${st.label}" else st.label,
+                                        color = KoriPalette.TextPrimary,
                                         fontWeight = if (st == currentStatus) FontWeight.Bold else FontWeight.Normal,
                                     )
                                 },

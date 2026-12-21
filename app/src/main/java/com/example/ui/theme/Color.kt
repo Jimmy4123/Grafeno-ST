@@ -7,8 +7,8 @@ import androidx.compose.ui.graphics.Color
 /**
  * Dynamic semantic color facade backed by the active [AppDesignTokens].
  * Reading any property inside a Composable automatically adapts to the active
- * visual style (Glassmorphism, Neobrutalism, Material Design 3) and luminance
- * mode (Light, Dark, System) with verified contrast.
+ * visual style (Glassmorphism, Neobrutalism, Material Design 3), accent palette,
+ * and luminance mode (Light, Dark, System) with verified contrast.
  */
 object KoriPalette {
     val TextPrimary: Color
@@ -59,69 +59,30 @@ object KoriPalette {
     val ErrorRed: Color
         @Composable @ReadOnlyComposable get() = LocalAppDesign.current.colors.errorRed
 
-    /** Elevated translucent glass fill for pills/buttons floating over media artwork. */
+    val OnError: Color
+        @Composable @ReadOnlyComposable get() = LocalAppDesign.current.colors.onError
+
+    /** Elevated fill for pills/buttons floating over media artwork, tuned per style & mode. */
     val MediaOverlaySurface: Color
-        @Composable @ReadOnlyComposable get() {
-            val tokens = LocalAppDesign.current
-            return if (tokens.isDark) {
-                Color(0xC2091824)
-            } else {
-                tokens.colors.surfaceElevated.copy(alpha = 0.90f)
-            }
-        }
+        @Composable @ReadOnlyComposable get() = LocalAppDesign.current.colors.mediaOverlaySurface
 
-    /** Slightly lighter translucent glass fill for secondary media controls. */
+    /** Slightly lighter fill for secondary media controls. */
     val MediaOverlaySurfaceSubtle: Color
-        @Composable @ReadOnlyComposable get() {
-            val tokens = LocalAppDesign.current
-            return if (tokens.isDark) {
-                Color(0x88091824)
-            } else {
-                tokens.colors.surfaceElevated.copy(alpha = 0.80f)
-            }
-        }
+        @Composable @ReadOnlyComposable get() = LocalAppDesign.current.colors.mediaOverlaySurfaceSubtle
 
-    /** Crisp hairline rim for glass controls floating over artwork across light and dark modes. */
+    /** Rim border for controls floating over artwork across all 3 styles. */
     val MediaOverlayBorder: Color
-        @Composable @ReadOnlyComposable get() {
-            val tokens = LocalAppDesign.current
-            return if (tokens.isDark || tokens.style == AppVisualStyle.NEOBRUTALISM) {
-                tokens.colors.border
-            } else {
-                tokens.colors.borderStrong.copy(alpha = 0.28f)
-            }
-        }
+        @Composable @ReadOnlyComposable get() = LocalAppDesign.current.colors.mediaOverlayBorder
 
-    /** Subtle dimming wash over episode/video thumbnails behind a play indicator. */
+    /** Dimming wash over episode/video thumbnails behind a play indicator. */
     val MediaPlayScrim: Color
-        @Composable @ReadOnlyComposable get() {
-            val tokens = LocalAppDesign.current
-            return if (tokens.isDark) {
-                Color(0x55040B12)
-            } else {
-                Color(0x22040B12)
-            }
-        }
+        @Composable @ReadOnlyComposable get() = LocalAppDesign.current.colors.mediaPlayScrim
 
-    /** High-contrast accent ink safe for text and icons on plain light/dark surfaces. */
+    /** Contrast-verified accent ink safe for text and icons on plain surfaces across all palettes. */
     val AccentText: Color
-        @Composable @ReadOnlyComposable get() {
-            val tokens = LocalAppDesign.current
-            return if (tokens.style == AppVisualStyle.NEOBRUTALISM && !tokens.isDark) {
-                Color(0xFF7A5200)
-            } else {
-                tokens.colors.primaryAccent
-            }
-        }
+        @Composable @ReadOnlyComposable get() = LocalAppDesign.current.colors.accentText
 
-    /** High-contrast foreground color safe on top of activePillBg containers. */
+    /** Contrast-verified foreground color safe on top of activePillBg containers across all palettes. */
     val OnActivePill: Color
-        @Composable @ReadOnlyComposable get() {
-            val tokens = LocalAppDesign.current
-            return if (tokens.style == AppVisualStyle.NEOBRUTALISM && !tokens.isDark) {
-                tokens.colors.onPrimaryAccent
-            } else {
-                tokens.colors.primaryAccent
-            }
-        }
+        @Composable @ReadOnlyComposable get() = LocalAppDesign.current.colors.onActivePill
 }

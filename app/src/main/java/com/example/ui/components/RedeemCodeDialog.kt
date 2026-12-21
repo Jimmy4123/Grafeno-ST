@@ -6,17 +6,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ConfirmationNumber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,7 +27,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.KoriPalette
-import com.example.ui.theme.LocalArcticTheme
+import com.example.ui.theme.LocalAppDesign
+import com.example.ui.theme.StyledAlertDialog
+import com.example.ui.theme.styledOutlinedTextFieldColors
 
 @Composable
 fun RedeemCodeDialog(
@@ -39,12 +38,10 @@ fun RedeemCodeDialog(
     onDismiss: () -> Unit,
     onSubmit: (String) -> Unit,
 ) {
-    val presetTheme = LocalArcticTheme.current
+    val design = LocalAppDesign.current
     var codeText by remember { mutableStateOf("") }
-    AlertDialog(
+    StyledAlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        containerColor = presetTheme.glassSurfaceElevated,
-        shape = RoundedCornerShape(24.dp),
         title = {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -53,7 +50,7 @@ fun RedeemCodeDialog(
                 Icon(
                     imageVector = Icons.Rounded.ConfirmationNumber,
                     contentDescription = null,
-                    tint = presetTheme.primaryAccent,
+                    tint = design.colors.accentText,
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
@@ -86,15 +83,8 @@ fun RedeemCodeDialog(
                     enabled = !busy && !isGuest,
                     label = { Text("Código") },
                     placeholder = { Text("EJ: VERANO-2026") },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = presetTheme.primaryAccent,
-                        unfocusedBorderColor = presetTheme.glassBorder,
-                        focusedTextColor = KoriPalette.TextPrimary,
-                        unfocusedTextColor = KoriPalette.TextPrimary,
-                        focusedLabelColor = presetTheme.primaryAccent,
-                        unfocusedLabelColor = KoriPalette.TextSecondary,
-                        cursorColor = presetTheme.primaryAccent,
-                    ),
+                    shape = design.shapes.input,
+                    colors = styledOutlinedTextFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("redeem_code_input"),
@@ -105,9 +95,10 @@ fun RedeemCodeDialog(
             Button(
                 onClick = { onSubmit(codeText) },
                 enabled = !busy && !isGuest && codeText.trim().length >= 4,
+                shape = design.shapes.button,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = presetTheme.primaryAccent,
-                    contentColor = presetTheme.onPrimaryAccent,
+                    containerColor = design.colors.primaryAccent,
+                    contentColor = design.colors.onPrimaryAccent,
                 ),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
@@ -117,7 +108,7 @@ fun RedeemCodeDialog(
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = presetTheme.onPrimaryAccent,
+                        color = design.colors.onPrimaryAccent,
                     )
                 } else {
                     Text(text = "Canjear", fontWeight = FontWeight.Bold)
@@ -128,6 +119,7 @@ fun RedeemCodeDialog(
             TextButton(
                 onClick = onDismiss,
                 enabled = !busy,
+                shape = design.shapes.button,
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("redeem_code_cancel_button"),

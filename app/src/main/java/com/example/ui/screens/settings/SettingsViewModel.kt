@@ -217,7 +217,8 @@ class SettingsViewModel(
 
     fun setThemePreset(id: String) {
         viewModelScope.launch {
-            repository.preferences.updateThemePreset(id)
+            val normalized = com.example.ui.theme.ThemeSelection.decode(id).encode()
+            repository.preferences.updateThemePreset(normalized)
             repository.notifySettingsChanged()
             postNotice("Estilo visual actualizado.", NotificationSeverity.SUCCESS, dedupKey = "settings_theme")
         }
@@ -225,21 +226,45 @@ class SettingsViewModel(
 
     fun setVisualStyle(style: com.example.ui.theme.AppVisualStyle) {
         viewModelScope.launch {
-            val current = com.example.ui.theme.ThemeSelection.decode(settings.value.themePresetId)
-            val updated = current.copy(style = style)
-            repository.preferences.updateThemePreset(updated.encode())
+            val nextEncoded = repository.preferences.updateThemePresetTransform { raw ->
+                val current = com.example.ui.theme.ThemeSelection.decode(raw)
+                val targetPalette = com.example.ui.theme.resolvePaletteFor(style, current.paletteId)
+                current.copy(style = style, paletteId = targetPalette.id).encode()
+            }
+            val updated = com.example.ui.theme.ThemeSelection.decode(nextEncoded)
             repository.notifySettingsChanged()
-            postNotice("Estilo: ${style.displayName}.", NotificationSeverity.SUCCESS, dedupKey = "settings_theme")
+            postNotice(
+                "Estilo: ${updated.style.displayName} • ${updated.resolvedPalette().displayName}.",
+                NotificationSeverity.SUCCESS,
+                dedupKey = "settings_theme",
+            )
         }
     }
 
     fun setThemeMode(mode: com.example.ui.theme.ThemeMode) {
         viewModelScope.launch {
-            val current = com.example.ui.theme.ThemeSelection.decode(settings.value.themePresetId)
-            val updated = current.copy(mode = mode)
-            repository.preferences.updateThemePreset(updated.encode())
+            repository.preferences.updateThemePresetTransform { raw ->
+                com.example.ui.theme.ThemeSelection.decode(raw).copy(mode = mode).encode()
+            }
             repository.notifySettingsChanged()
-            postNotice("Luminancia: ${mode.displayName}.", NotificationSeverity.SUCCESS, dedupKey = "settings_theme_mode")
+            postNotice("Modo: ${mode.shortLabel}.", NotificationSeverity.SUCCESS, dedupKey = "settings_theme_mode")
+        }
+    }
+
+    fun setAccentPalette(paletteId: String) {
+        viewModelScope.launch {
+            val nextEncoded = repository.preferences.updateThemePresetTransform { raw ->
+                val current = com.example.ui.theme.ThemeSelection.decode(raw)
+                val resolved = com.example.ui.theme.resolvePaletteFor(current.style, paletteId)
+                current.copy(paletteId = resolved.id).encode()
+            }
+            val updated = com.example.ui.theme.ThemeSelection.decode(nextEncoded)
+            repository.notifySettingsChanged()
+            postNotice(
+                "Paleta: ${updated.resolvedPalette().displayName}.",
+                NotificationSeverity.SUCCESS,
+                dedupKey = "settings_palette",
+            )
         }
     }
 

@@ -3,6 +3,7 @@ package com.example.ui.theme
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.CornerBasedShape
@@ -23,8 +24,8 @@ enum class AppVisualStyle(
         id = "glassmorphism",
         displayName = "Glassmorphism",
         shortTagline = "Superficies translúcidas con desenfoque óptico y borde especular",
-        technicalSummary = "Capas de cristal con gradiente ambiental, reflejos de borde y física de resortes suaves.",
-        traitChips = listOf("Cristal", "Blur óptico", "Cápsulas"),
+        technicalSummary = "Capas de cristal con gradiente ambiental, reflejos de borde y física de resortes amortiguados.",
+        traitChips = listOf("Cristal", "Blur óptico", "Especular"),
     ),
     NEOBRUTALISM(
         id = "neobrutalismo",
@@ -36,9 +37,23 @@ enum class AppVisualStyle(
     MATERIAL_3(
         id = "material3",
         displayName = "Material Design 3",
-        shortTagline = "Elevación tonal limpia, radios expresivos y resortes táctiles",
-        technicalSummary = "Jerarquía por capas de tono, micro-interacciones fluidas con ondas táctiles y lectura equilibrada.",
-        traitChips = listOf("Tonal", "Expresivo", "Fluido"),
+        shortTagline = "Elevación tonal limpia, radios expresivos y resortes naturales",
+        technicalSummary = "Jerarquía por capas de tono, movimiento basado en continuidad y lectura equilibrada.",
+        traitChips = listOf("Tonal", "Continuo", "Expresivo"),
+    ),
+    HOLOGRAPHIC(
+        id = "holographic",
+        displayName = "Holographic UI",
+        shortTagline = "Superficies iridiscentes, refracción cromática y profundidad espacial",
+        technicalSummary = "Foil óptico de bajo coste con bordes iridiscentes, brillo diagonal discreto y física controlada.",
+        traitChips = listOf("Iridiscente", "Refracción", "Espacial"),
+    ),
+    OBSIDIAN(
+        id = "obsidian",
+        displayName = "Obsidian UI",
+        shortTagline = "Obsidiana pulida, grafito mate y perfiles de titanio de precisión",
+        technicalSummary = "Jerarquía por materiales oscuros o piedra satinada, bordes metálicos finos y movimiento amortiguado sin rebote.",
+        traitChips = listOf("Grafito", "Titanio", "Sobrio"),
     );
 
     companion object {
@@ -78,21 +93,59 @@ enum class ThemeMode(
     }
 }
 
+/**
+ * Style-specific accent palette definition. Each [AppVisualStyle] owns its own
+ * distinct set of palettes so switching colors never blurs visual identity.
+ */
+@Immutable
+data class StyleAccentPalette(
+    val id: String,
+    val style: AppVisualStyle,
+    val displayName: String,
+    val darkPrimary: Color,
+    val darkOnPrimary: Color,
+    val darkSecondary: Color,
+    val darkOnSecondary: Color,
+    val darkAmbientPrimary: Color,
+    val darkAmbientSecondary: Color,
+    val darkInfoBannerBg: Color,
+    val lightPrimary: Color,
+    val lightOnPrimary: Color,
+    val lightSecondary: Color,
+    val lightOnSecondary: Color,
+    val lightAmbientPrimary: Color,
+    val lightAmbientSecondary: Color,
+    val lightInfoBannerBg: Color,
+) {
+    fun previewPrimary(isDark: Boolean): Color = if (isDark) darkPrimary else lightPrimary
+    fun previewSecondary(isDark: Boolean): Color = if (isDark) darkSecondary else lightSecondary
+}
+
 @Immutable
 data class ThemeSelection(
     val style: AppVisualStyle = AppVisualStyle.GLASSMORPHISM,
     val mode: ThemeMode = ThemeMode.SYSTEM,
+    val paletteId: String = defaultPaletteIdFor(style),
 ) {
     /**
-     * Serializes style and luminance mode into the existing `themePresetId` slot
-     * (max 21 chars, safely within Firestore's `<= 40` char rule).
+     * Resolves the guaranteed valid palette belonging to [style].
      */
-    fun encode(): String = "${style.id}:${mode.id}"
+    fun resolvedPalette(): StyleAccentPalette = resolvePaletteFor(style, paletteId)
+
+    /**
+     * Serializes style, luminance mode, and palette ID into the existing `themePresetId` slot
+     * (max 31 chars, safely within Firestore's `<= 40` char rule).
+     */
+    fun encode(): String {
+        val validPalette = resolvedPalette().id
+        return "${style.id}:${mode.id}:$validPalette"
+    }
 
     companion object {
         val DEFAULT = ThemeSelection(
             style = AppVisualStyle.GLASSMORPHISM,
             mode = ThemeMode.SYSTEM,
+            paletteId = defaultPaletteIdFor(AppVisualStyle.GLASSMORPHISM),
         )
 
         private val LEGACY_PRESET_IDS = setOf("cristal_artico", "azul_abisal", "obsidiana")
@@ -102,10 +155,11 @@ data class ThemeSelection(
             if (clean.isEmpty() || clean in LEGACY_PRESET_IDS) {
                 return DEFAULT
             }
-            val parts = clean.split(':', limit = 2)
+            val parts = clean.split(':', limit = 3)
             val style = AppVisualStyle.fromId(parts.getOrNull(0))
             val mode = ThemeMode.fromId(parts.getOrNull(1))
-            return ThemeSelection(style = style, mode = mode)
+            val palette = resolvePaletteFor(style, parts.getOrNull(2))
+            return ThemeSelection(style = style, mode = mode, paletteId = palette.id)
         }
     }
 }
@@ -130,6 +184,8 @@ data class DesignColorTokens(
     val onPrimaryAccent: Color,
     val secondaryAccent: Color,
     val onSecondaryAccent: Color,
+    val accentText: Color,
+    val onActivePill: Color,
     val activePillBg: Color,
     val activePillBorder: Color,
     val infoBannerBg: Color,
@@ -141,6 +197,10 @@ data class DesignColorTokens(
     val floatingGlassChipBg: Color,
     val floatingGlassBorderTop: Color,
     val floatingGlassBorderBottom: Color,
+    val mediaOverlaySurface: Color,
+    val mediaOverlaySurfaceSubtle: Color,
+    val mediaOverlayBorder: Color,
+    val mediaPlayScrim: Color,
     val badgeCyan: Color,
     val badgePurple: Color,
     val badgeAmber: Color,
@@ -149,6 +209,7 @@ data class DesignColorTokens(
     val badgeViolet: Color,
     val badgeTeal: Color,
     val errorRed: Color,
+    val onError: Color,
     val scrimOverlay: Color,
 )
 
@@ -167,6 +228,7 @@ data class DesignShapeTokens(
     val dockItem: Shape,
     val dialog: CornerBasedShape,
     val notification: CornerBasedShape,
+    val dropdown: CornerBasedShape,
 )
 
 @Immutable
@@ -176,29 +238,39 @@ data class DesignElevationTokens(
     val dividerThickness: Dp,
     val hardShadowOffsetX: Dp,
     val hardShadowOffsetY: Dp,
+    val buttonShadowOffset: Dp,
+    val pillShadowOffset: Dp,
     val dockShadowElevation: Dp,
     val cardShadowElevation: Dp,
+    val overlayShadowElevation: Dp,
     val opticalBlurRadius: Dp,
     val useOpticalBlur: Boolean,
     val useHardShadow: Boolean,
     val useSpecularBorder: Boolean,
     val useAmbientMesh: Boolean,
+    val useIridescentBorder: Boolean = false,
+    val useMetallicMaterial: Boolean = false,
 )
 
 @Immutable
 data class DesignMotionTokens(
+    val reducedMotion: Boolean,
     val useRipple: Boolean,
     val pressScale: Float,
     val pressDurationMs: Int,
+    val overlayDurationMs: Int,
     val spatialFastSpec: FiniteAnimationSpec<Float>,
     val spatialDefaultDpSpec: FiniteAnimationSpec<Dp>,
     val colorEffectSpec: AnimationSpec<Color>,
+    val fadeEffectSpec: FiniteAnimationSpec<Float>,
 )
 
 @Immutable
 data class AppDesignTokens(
     val selection: ThemeSelection,
+    val palette: StyleAccentPalette,
     val isDark: Boolean,
+    val reducedMotion: Boolean,
     val colors: DesignColorTokens,
     val shapes: DesignShapeTokens,
     val elevation: DesignElevationTokens,
@@ -231,31 +303,92 @@ data class AppDesignTokens(
         }
 }
 
-internal fun motionTokensForStyle(style: AppVisualStyle): DesignMotionTokens = when (style) {
-    AppVisualStyle.GLASSMORPHISM -> DesignMotionTokens(
-        useRipple = true,
-        pressScale = 0.972f,
-        pressDurationMs = 150,
-        spatialFastSpec = spring(dampingRatio = 0.78f, stiffness = 360f),
-        spatialDefaultDpSpec = spring(dampingRatio = 0.80f, stiffness = 340f),
-        colorEffectSpec = tween(durationMillis = 220, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
-    )
+/**
+ * Style-specific motion physics.
+ * When [reducedMotion] is true, all spatial displacement, bounce, and press scale
+ * are replaced with instant/discrete transitions to honor Android accessibility settings.
+ */
+fun motionTokensForStyle(
+    style: AppVisualStyle,
+    reducedMotion: Boolean = false,
+): DesignMotionTokens {
+    if (reducedMotion) {
+        return DesignMotionTokens(
+            reducedMotion = true,
+            useRipple = style != AppVisualStyle.NEOBRUTALISM,
+            pressScale = 1.0f,
+            pressDurationMs = 0,
+            overlayDurationMs = 110,
+            spatialFastSpec = snap(),
+            spatialDefaultDpSpec = snap(),
+            colorEffectSpec = tween(durationMillis = 90),
+            fadeEffectSpec = tween(durationMillis = 110),
+        )
+    }
+    return when (style) {
+        // Glassmorphism: smooth, damped optical float with subtle spring
+        AppVisualStyle.GLASSMORPHISM -> DesignMotionTokens(
+            reducedMotion = false,
+            useRipple = true,
+            pressScale = 0.972f,
+            pressDurationMs = 160,
+            overlayDurationMs = 240,
+            spatialFastSpec = spring(dampingRatio = 0.78f, stiffness = 360f),
+            spatialDefaultDpSpec = spring(dampingRatio = 0.82f, stiffness = 320f),
+            colorEffectSpec = tween(durationMillis = 220, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+            fadeEffectSpec = tween(durationMillis = 220, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+        )
 
-    AppVisualStyle.NEOBRUTALISM -> DesignMotionTokens(
-        useRipple = false,
-        pressScale = 1.0f,
-        pressDurationMs = 75,
-        spatialFastSpec = tween(durationMillis = 75),
-        spatialDefaultDpSpec = tween(durationMillis = 80),
-        colorEffectSpec = tween(durationMillis = 70),
-    )
+        // Neobrutalism: crisp, direct mechanical offset press — no bounce, fast state snaps
+        AppVisualStyle.NEOBRUTALISM -> DesignMotionTokens(
+            reducedMotion = false,
+            useRipple = false,
+            pressScale = 1.0f,
+            pressDurationMs = 65,
+            overlayDurationMs = 120,
+            spatialFastSpec = tween(durationMillis = 65, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
+            spatialDefaultDpSpec = tween(durationMillis = 70, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
+            colorEffectSpec = tween(durationMillis = 65),
+            fadeEffectSpec = tween(durationMillis = 95),
+        )
 
-    AppVisualStyle.MATERIAL_3 -> DesignMotionTokens(
-        useRipple = true,
-        pressScale = 0.985f,
-        pressDurationMs = 140,
-        spatialFastSpec = spring(dampingRatio = 0.62f, stiffness = 780f),
-        spatialDefaultDpSpec = spring(dampingRatio = 0.80f, stiffness = 380f),
-        colorEffectSpec = spring(dampingRatio = 1.0f, stiffness = 1400f),
-    )
+        // Material Design 3: emphasized natural continuity curves and responsive springs
+        AppVisualStyle.MATERIAL_3 -> DesignMotionTokens(
+            reducedMotion = false,
+            useRipple = true,
+            pressScale = 0.985f,
+            pressDurationMs = 140,
+            overlayDurationMs = 220,
+            spatialFastSpec = spring(dampingRatio = 0.68f, stiffness = 680f),
+            spatialDefaultDpSpec = spring(dampingRatio = 0.82f, stiffness = 400f),
+            colorEffectSpec = spring(dampingRatio = 1.0f, stiffness = 1200f),
+            fadeEffectSpec = tween(durationMillis = 200, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
+        )
+
+        // Holographic UI: controlled optical suspension with precise deceleration and zero excess bounce
+        AppVisualStyle.HOLOGRAPHIC -> DesignMotionTokens(
+            reducedMotion = false,
+            useRipple = true,
+            pressScale = 0.978f,
+            pressDurationMs = 135,
+            overlayDurationMs = 210,
+            spatialFastSpec = spring(dampingRatio = 0.84f, stiffness = 460f),
+            spatialDefaultDpSpec = spring(dampingRatio = 0.88f, stiffness = 380f),
+            colorEffectSpec = tween(durationMillis = 190, easing = CubicBezierEasing(0.18f, 0.95f, 0.30f, 1f)),
+            fadeEffectSpec = tween(durationMillis = 195, easing = CubicBezierEasing(0.18f, 0.95f, 0.30f, 1f)),
+        )
+
+        // Obsidian UI: weighted, composed mechanical precision with zero excess bounce
+        AppVisualStyle.OBSIDIAN -> DesignMotionTokens(
+            reducedMotion = false,
+            useRipple = true,
+            pressScale = 0.988f,
+            pressDurationMs = 110,
+            overlayDurationMs = 185,
+            spatialFastSpec = spring(dampingRatio = 0.94f, stiffness = 520f),
+            spatialDefaultDpSpec = spring(dampingRatio = 0.96f, stiffness = 440f),
+            colorEffectSpec = tween(durationMillis = 160, easing = CubicBezierEasing(0.22f, 0.90f, 0.30f, 1f)),
+            fadeEffectSpec = tween(durationMillis = 175, easing = CubicBezierEasing(0.22f, 0.90f, 0.30f, 1f)),
+        )
+    }
 }

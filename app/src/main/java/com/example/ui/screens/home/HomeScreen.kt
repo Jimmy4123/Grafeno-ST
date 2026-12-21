@@ -47,7 +47,6 @@ import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,7 +55,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -685,12 +683,12 @@ fun DirectLinkDialog(
     onNavigateSlug: (String) -> Unit,
 ) {
     val preset = LocalArcticTheme.current
+    val design = com.example.ui.theme.LocalAppDesign.current
     var input by remember { mutableStateOf("https://animeav1.com/media/one-piece") }
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    com.example.ui.theme.StyledAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = preset.glassSurfaceElevated,
         title = {
             Text(
                 text = "Abrir enlace de animeav1.com",
@@ -712,13 +710,8 @@ fun DirectLinkDialog(
                     },
                     singleLine = true,
                     isError = validationError != null,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = preset.primaryAccent,
-                        unfocusedBorderColor = preset.glassBorder,
-                        focusedTextColor = KoriPalette.TextPrimary,
-                        unfocusedTextColor = KoriPalette.TextPrimary,
-                    ),
+                    shape = design.shapes.input,
+                    colors = com.example.ui.theme.styledOutlinedTextFieldColors(),
                 )
                 validationError?.let { err ->
                     Text(
@@ -739,6 +732,7 @@ fun DirectLinkDialog(
                         validationError = "Ingresa un slug válido o URL https:// pública sin rutas internas."
                     }
                 },
+                shape = design.shapes.button,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = preset.primaryAccent,
                     contentColor = preset.onPrimaryAccent,

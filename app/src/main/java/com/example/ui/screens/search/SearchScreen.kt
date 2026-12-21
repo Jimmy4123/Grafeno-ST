@@ -53,7 +53,6 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -373,9 +372,13 @@ fun SearchScreen(
     }
 
     activePickerSheet?.let { sheet ->
+        val sheetDesign = LocalAppDesign.current
         ModalBottomSheet(
             onDismissRequest = { activePickerSheet = null },
-            containerColor = preset.glassSurfaceElevated,
+            shape = sheetDesign.shapes.sheet,
+            containerColor = sheetDesign.colors.surfaceContainerHigh,
+            contentColor = KoriPalette.TextPrimary,
+            dragHandle = { com.example.ui.theme.StyledSheetDragHandle() },
         ) {
             when (sheet) {
                 SearchPickerSheet.GENRE -> {
@@ -586,14 +589,17 @@ private fun TypeDropdownSelector(
                 .fillMaxWidth()
                 .testTag("filter_trigger_type"),
         )
-        DropdownMenu(
+        com.example.ui.theme.StyledDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {
             AnimeCategory.entries.forEach { cat ->
                 DropdownMenuItem(
                     text = {
-                        Text(if (cat == AnimeCategory.ALL) "Todos los tipos" else cat.label)
+                        Text(
+                            text = if (cat == AnimeCategory.ALL) "Todos los tipos" else cat.label,
+                            color = KoriPalette.TextPrimary,
+                        )
                     },
                     onClick = {
                         expanded = false
@@ -623,14 +629,17 @@ private fun StatusDropdownSelector(
                 .fillMaxWidth()
                 .testTag("filter_trigger_status"),
         )
-        DropdownMenu(
+        com.example.ui.theme.StyledDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {
             AnimeStatusFilter.entries.forEach { st ->
                 DropdownMenuItem(
                     text = {
-                        Text(if (st == AnimeStatusFilter.ALL) "Todos los estados" else st.label)
+                        Text(
+                            text = if (st == AnimeStatusFilter.ALL) "Todos los estados" else st.label,
+                            color = KoriPalette.TextPrimary,
+                        )
                     },
                     onClick = {
                         expanded = false
@@ -660,13 +669,13 @@ private fun SortOrderDropdownSelector(
                 .fillMaxWidth()
                 .testTag("filter_trigger_sort"),
         )
-        DropdownMenu(
+        com.example.ui.theme.StyledDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {
             CatalogSortOrder.entries.forEach { order ->
                 DropdownMenuItem(
-                    text = { Text(order.label) },
+                    text = { Text(order.label, color = KoriPalette.TextPrimary) },
                     onClick = {
                         expanded = false
                         onSelect(order)
@@ -693,6 +702,8 @@ private fun FilterDropdownTrigger(
         AppVisualStyle.GLASSMORPHISM -> RoundedCornerShape(16.dp)
         AppVisualStyle.NEOBRUTALISM -> tokens.shapes.input
         AppVisualStyle.MATERIAL_3 -> RoundedCornerShape(14.dp)
+        AppVisualStyle.HOLOGRAPHIC -> tokens.shapes.input
+        AppVisualStyle.OBSIDIAN -> tokens.shapes.input
     }
     Surface(
         modifier = modifier

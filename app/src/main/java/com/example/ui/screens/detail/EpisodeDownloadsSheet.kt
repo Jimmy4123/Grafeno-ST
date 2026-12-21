@@ -60,24 +60,16 @@ fun EpisodeDownloadsSheet(
     onDismiss: () -> Unit,
 ) {
     val preset = LocalArcticTheme.current
+    val design = com.example.ui.theme.LocalAppDesign.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = preset.bgMid,
+        containerColor = design.colors.surfaceContainerHigh,
         contentColor = KoriPalette.TextPrimary,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 12.dp, bottom = 4.dp)
-                    .width(40.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(preset.glassBorder),
-            )
-        },
+        shape = design.shapes.sheet,
+        dragHandle = { com.example.ui.theme.StyledSheetDragHandle() },
         modifier = Modifier.testTag("episode_downloads_sheet"),
     ) {
         Column(

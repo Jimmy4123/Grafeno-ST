@@ -29,7 +29,6 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -421,10 +420,9 @@ private fun SingleCommentBlock(
                                 modifier = Modifier.size(16.dp),
                             )
                         }
-                        DropdownMenu(
+                        com.example.ui.theme.StyledDropdownMenu(
                             expanded = showMenu,
                             onDismissRequest = { showMenu = false },
-                            containerColor = presetTheme.glassSurfaceElevated,
                         ) {
                             if (isOwner) {
                                 DropdownMenuItem(

@@ -9,19 +9,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.example.core.device.rememberPrefersReducedMotion
 
-private fun buildDesignTokens(
+fun buildDesignTokens(
     selection: ThemeSelection,
     isDark: Boolean,
-): AppDesignTokens = AppDesignTokens(
-    selection = selection,
-    isDark = isDark,
-    colors = colorTokensFor(selection.style, isDark),
-    shapes = shapeTokensFor(selection.style),
-    elevation = elevationTokensFor(selection.style),
-    motion = motionTokensForStyle(selection.style),
-    typography = typographyForStyle(selection.style),
-)
+    reducedMotion: Boolean = false,
+): AppDesignTokens {
+    val palette = selection.resolvedPalette()
+    return AppDesignTokens(
+        selection = selection.copy(paletteId = palette.id),
+        palette = palette,
+        isDark = isDark,
+        reducedMotion = reducedMotion,
+        colors = colorTokensFor(style = selection.style, isDark = isDark, palette = palette),
+        shapes = shapeTokensFor(selection.style),
+        elevation = elevationTokensFor(selection.style),
+        motion = motionTokensForStyle(selection.style, reducedMotion = reducedMotion),
+        typography = typographyForStyle(selection.style),
+    )
+}
 
 private val DefaultDarkTokens = buildDesignTokens(ThemeSelection.DEFAULT, isDark = true)
 
@@ -29,7 +36,7 @@ val LocalAppDesign = staticCompositionLocalOf { DefaultDarkTokens }
 
 /**
  * Alias synchronized with [LocalAppDesign] so existing screens seamlessly
- * pick up colors, borders, and surfaces for all 3 styles and Light/Dark modes.
+ * pick up colors, borders, palettes, and surfaces for all 3 styles and Light/Dark modes.
  */
 val LocalArcticTheme = LocalAppDesign
 
@@ -43,11 +50,20 @@ fun resolveIsDark(mode: ThemeMode): Boolean = when (mode) {
 @Composable
 fun KoriAnimeTheme(
     selection: ThemeSelection = ThemeSelection.DEFAULT,
+    reducedMotionOverride: Boolean? = null,
     content: @Composable () -> Unit,
 ) {
     val isDark = resolveIsDark(selection.mode)
-    val tokens = remember(selection, isDark) {
-        buildDesignTokens(selection = selection, isDark = isDark)
+    // Single root ContentObserver for system "Remove animations" setting — shared via LocalAppDesign.
+    val systemReducedMotion = rememberPrefersReducedMotion()
+    val reducedMotion = reducedMotionOverride ?: systemReducedMotion
+
+    val tokens = remember(selection, isDark, reducedMotion) {
+        buildDesignTokens(
+            selection = selection,
+            isDark = isDark,
+            reducedMotion = reducedMotion,
+        )
     }
     val c = tokens.colors
     val colorScheme = remember(tokens) {
@@ -75,6 +91,7 @@ fun KoriAnimeTheme(
                 outline = c.border,
                 outlineVariant = c.dividerSubtle,
                 error = c.errorRed,
+                onError = c.onError,
                 scrim = c.scrimOverlay,
             )
         } else {
@@ -101,6 +118,7 @@ fun KoriAnimeTheme(
                 outline = c.border,
                 outlineVariant = c.dividerSubtle,
                 error = c.errorRed,
+                onError = c.onError,
                 scrim = c.scrimOverlay,
             )
         }

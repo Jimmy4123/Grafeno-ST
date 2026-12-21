@@ -423,7 +423,7 @@ fun ModularFramedAvatar(
     val isNoFrame = ModularFrameConfig.isNoFrame(frameMediaType, frameMediaValue)
     val hasCustomFrameMedia = frameMediaType != MediaSourceType.PRESET && frameMediaValue.isNotBlank()
 
-    val reducedMotion = com.example.core.device.rememberPrefersReducedMotion()
+    val reducedMotion = com.example.ui.theme.LocalAppDesign.current.reducedMotion
     val phaseState: State<Float> = if (animate && !reducedMotion && !hasCustomFrameMedia && !isNoFrame) {
         val transition = rememberInfiniteTransition(label = "avatar_frame_anim")
         val durationMs = (3200f / cfg.speedMultiplier).toInt().coerceIn(850, 9000)
@@ -1036,7 +1036,7 @@ fun ProfileBannerGradientOverlay(
     val bottomColor = parseHexColorOrFallback(safe.bottomColorHex, presetTheme.bgBottom)
     val accentColor = parseHexColorOrFallback(safe.accentColorHex, presetTheme.primaryAccent)
 
-    val reducedMotion = com.example.core.device.rememberPrefersReducedMotion()
+    val reducedMotion = com.example.ui.theme.LocalAppDesign.current.reducedMotion
     val phaseState: State<Float> = if (animate && !reducedMotion && safe.animated) {
         val transition = rememberInfiniteTransition(label = "banner_gradient_anim")
         transition.animateFloat(
@@ -1091,7 +1091,7 @@ fun ProfileBannerForegroundOverlay(
     val bottomColor = parseHexColorOrFallback(safe.bottomColorHex, presetTheme.bgBottom)
     val accentColor = parseHexColorOrFallback(safe.accentColorHex, presetTheme.primaryAccent)
 
-    val reducedMotion = com.example.core.device.rememberPrefersReducedMotion()
+    val reducedMotion = com.example.ui.theme.LocalAppDesign.current.reducedMotion
     val phaseState: State<Float> = if (animate && !reducedMotion && safe.animated) {
         val transition = rememberInfiniteTransition(label = "banner_gradient_fg_anim")
         transition.animateFloat(

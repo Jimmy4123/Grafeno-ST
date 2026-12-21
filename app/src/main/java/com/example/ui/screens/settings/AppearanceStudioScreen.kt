@@ -2,6 +2,7 @@ package com.example.ui.screens.settings
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -37,7 +38,6 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
@@ -69,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.ui.theme.AppVisualStyle
 import com.example.ui.theme.LocalAppDesign
+import com.example.ui.theme.StyleAccentPalette
 import com.example.ui.theme.StyledButton
 import com.example.ui.theme.StyledCard
 import com.example.ui.theme.StyledDivider
@@ -79,9 +80,16 @@ import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemeSelection
 import com.example.ui.theme.colorTokensFor
 import com.example.ui.theme.elevationTokensFor
+import com.example.ui.theme.palettesForStyle
 import com.example.ui.theme.shapeTokensFor
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * Simplified, authoritative appearance settings screen exposing strictly:
+ * 1. Mode selector (Sistema / Claro / Oscuro)
+ * 2. Visual style selector (Glassmorphism / Neobrutalismo / Material Design 3)
+ * 3. Style-specific accent palette selector
+ * 4. Compact catalog grid toggle
+ */
 @Composable
 fun AppearanceStudioScreen(
     viewModel: SettingsViewModel,
@@ -91,6 +99,8 @@ fun AppearanceStudioScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val tokens = LocalAppDesign.current
     val selection = remember(settings.themePresetId) { ThemeSelection.decode(settings.themePresetId) }
+    val activePalettes = remember(selection.style) { palettesForStyle(selection.style) }
+    val activePalette = remember(selection) { selection.resolvedPalette() }
 
     var previewTabIndex by remember { mutableIntStateOf(0) }
     var previewSaved by remember { mutableStateOf(true) }
@@ -125,7 +135,7 @@ fun AppearanceStudioScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = stringResource(R.string.common_back),
-                        tint = tokens.colors.primaryAccent,
+                        tint = tokens.colors.accentText,
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
@@ -137,7 +147,7 @@ fun AppearanceStudioScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${tokens.style.displayName} • ${tokens.resolvedModeLabel}",
+                        text = "${tokens.style.displayName} • ${activePalette.displayName} • ${tokens.resolvedModeLabel}",
                         style = MaterialTheme.typography.labelMedium,
                         color = tokens.colors.textSecondary,
                         maxLines = 1,
@@ -162,7 +172,7 @@ fun AppearanceStudioScreen(
             )
         }
 
-        // Luminance Mode Selector (Sistema / Claro / Oscuro)
+        // 1. Selector de modo (Sistema / Claro / Oscuro)
         item {
             Column(
                 modifier = Modifier
@@ -207,7 +217,7 @@ fun AppearanceStudioScreen(
             }
         }
 
-        // Section Title for Global Styles
+        // 2. Selector de estilo (Glassmorphism / Neobrutalismo / Material Design 3)
         item {
             Column(
                 modifier = Modifier
@@ -228,12 +238,12 @@ fun AppearanceStudioScreen(
             }
         }
 
-        // 3 Style Cards with Real Miniature Swatches
         AppVisualStyle.entries.forEach { style ->
             item(key = style.id) {
                 StyleOptionCard(
                     style = style,
                     previewIsDark = tokens.isDark,
+                    activePaletteId = if (selection.style == style) activePalette.id else null,
                     selected = selection.style == style,
                     onClick = { viewModel.setVisualStyle(style) },
                     modifier = Modifier
@@ -244,7 +254,19 @@ fun AppearanceStudioScreen(
             }
         }
 
-        // Compact Grid Toggle (kept handy inside Appearance Studio)
+        // 3. Selector de paleta de acento (específico del estilo seleccionado)
+        item {
+            AccentPaletteSelectorSection(
+                palettes = activePalettes,
+                selectedPaletteId = activePalette.id,
+                onSelectPalette = viewModel::setAccentPalette,
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth(),
+            )
+        }
+
+        // 4. Selector de cuadrícula compacta del catálogo (2 columnas por fila)
         item {
             StyledCard(
                 modifier = Modifier
@@ -264,7 +286,11 @@ fun AppearanceStudioScreen(
                             color = tokens.colors.textPrimary,
                         )
                         Text(
-                            text = if (settings.compactGrid) "3 columnas por fila" else "2 columnas por fila",
+                            text = if (settings.compactGrid) {
+                                "Activa • Tarjetas compactas (2 columnas por fila)"
+                            } else {
+                                "Desactivada • Tarjetas amplias (2 columnas por fila)"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = tokens.colors.textSecondary,
                         )
@@ -277,33 +303,112 @@ fun AppearanceStudioScreen(
                 }
             }
         }
+    }
+}
 
-        // Reset Default Action
-        item {
-            val isDefault = selection == ThemeSelection.DEFAULT
-            StyledOutlinedButton(
-                onClick = { viewModel.resetAppearanceToDefault() },
-                enabled = !isDefault,
-                modifier = Modifier
-                    .widthIn(max = 640.dp)
-                    .fillMaxWidth()
-                    .testTag("appearance_reset_default"),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = if (isDefault) {
-                        "Predeterminado activo (Glassmorphism • Sistema)"
-                    } else {
-                        "Restablecer Glassmorphism • Sistema"
+@Composable
+private fun AccentPaletteSelectorSection(
+    palettes: List<StyleAccentPalette>,
+    selectedPaletteId: String,
+    onSelectPalette: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalAppDesign.current
+    val c = tokens.colors
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "Paleta de acento",
+                style = MaterialTheme.typography.titleMedium,
+                color = c.textPrimary,
+            )
+            Text(
+                text = "Combinaciones calibradas para ${tokens.style.displayName} con contraste verificado.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.textSecondary,
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            palettes.forEach { palette ->
+                val isSelected = palette.id == selectedPaletteId
+                val primarySwatch = palette.previewPrimary(tokens.isDark)
+                val secondarySwatch = palette.previewSecondary(tokens.isDark)
+                val swatchShape = if (tokens.style == AppVisualStyle.NEOBRUTALISM) {
+                    RoundedCornerShape(4.dp)
+                } else {
+                    CircleShape
+                }
+                StyledCard(
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("palette_option_${palette.id}"),
+                    shape = tokens.shapes.cardCompact,
+                    selected = isSelected,
+                    containerColor = when {
+                        isSelected && tokens.style == AppVisualStyle.NEOBRUTALISM -> c.surfaceElevated
+                        isSelected -> c.activePillBg
+                        else -> c.surface
                     },
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                    borderColor = when {
+                        isSelected && tokens.style == AppVisualStyle.NEOBRUTALISM -> c.border
+                        isSelected -> primarySwatch
+                        else -> c.border
+                    },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                    onClick = { onSelectPalette(palette.id) },
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(swatchShape)
+                                .background(
+                                    Brush.linearGradient(
+                                        colors = listOf(primarySwatch, secondarySwatch),
+                                    ),
+                                )
+                                .border(
+                                    width = if (tokens.style == AppVisualStyle.NEOBRUTALISM) 2.dp else 1.dp,
+                                    color = if (tokens.style == AppVisualStyle.NEOBRUTALISM) {
+                                        c.border
+                                    } else {
+                                        Color.White.copy(alpha = if (tokens.isDark) 0.45f else 0.85f)
+                                    },
+                                    shape = swatchShape,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Paleta activa",
+                                    tint = if (tokens.isDark) palette.darkOnPrimary else palette.lightOnPrimary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = palette.displayName,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) c.textPrimary else c.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }
@@ -339,7 +444,6 @@ private fun LiveStylePreviewStage(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Stage Header Badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -349,22 +453,24 @@ private fun LiveStylePreviewStage(
                     text = stringResource(R.string.appearance_preview_badge),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = c.primaryAccent,
+                    color = c.accentText,
                 )
                 AnimatedContent(
-                    targetState = tokens.style.displayName,
-                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    targetState = "${tokens.style.displayName} • ${tokens.palette.displayName}",
+                    transitionSpec = {
+                        fadeIn(tween(tokens.motion.overlayDurationMs)) togetherWith
+                            fadeOut(tween(tokens.motion.overlayDurationMs))
+                    },
                     label = "preview_style_name",
-                ) { styleName ->
+                ) { label ->
                     Text(
-                        text = styleName,
+                        text = label,
                         style = MaterialTheme.typography.labelSmall,
                         color = c.textSecondary,
                     )
                 }
             }
 
-            // Sample Hero Anime Card with rich backdrop inside stage
             StyledCard(
                 modifier = Modifier.fillMaxWidth(),
                 shape = tokens.shapes.cardCompact,
@@ -376,7 +482,6 @@ private fun LiveStylePreviewStage(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Poster swatch placeholder
                     Box(
                         modifier = Modifier
                             .size(width = 58.dp, height = 80.dp)
@@ -408,7 +513,7 @@ private fun LiveStylePreviewStage(
                         Text(
                             text = "Episodio destacado",
                             style = MaterialTheme.typography.labelSmall,
-                            color = c.primaryAccent,
+                            color = c.accentText,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
@@ -429,7 +534,6 @@ private fun LiveStylePreviewStage(
                 }
             }
 
-            // Interactive Filter Pills Row
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -445,7 +549,6 @@ private fun LiveStylePreviewStage(
                 }
             }
 
-            // Interactive Buttons Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -493,14 +596,17 @@ private fun LiveStylePreviewStage(
 
             StyledDivider()
 
-            // Switch + Mini Dock Preview Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "Animación y conmutador",
+                    text = if (tokens.reducedMotion) {
+                        "Conmutador (movimiento reducido)"
+                    } else {
+                        "Animación y conmutador"
+                    },
                     style = MaterialTheme.typography.titleSmall,
                     color = c.textPrimary,
                     modifier = Modifier.weight(1f),
@@ -517,15 +623,36 @@ private fun LiveStylePreviewStage(
             // Miniature Bottom Dock
             val dockShape = tokens.shapes.dock
             val dockItemShape = tokens.shapes.dockItem
+            val miniDockBorder = when {
+                tokens.elevation.useIridescentBorder -> com.example.ui.theme.rememberIridescentBorderBrush(isSelected = false)
+                tokens.elevation.useMetallicMaterial -> com.example.ui.theme.rememberMetallicBorderBrush(isSelected = false)
+                else -> null
+            }
+            val miniDockSheen = if (tokens.elevation.useMetallicMaterial) {
+                com.example.ui.theme.rememberObsidianSurfaceSheenBrush(elevated = true)
+            } else {
+                null
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(dockShape)
                     .background(c.floatingGlassTint, dockShape)
-                    .border(
-                        width = if (tokens.style == AppVisualStyle.NEOBRUTALISM) 2.dp else 1.dp,
-                        color = if (tokens.style == AppVisualStyle.NEOBRUTALISM) c.border else c.floatingGlassBorderTop,
-                        shape = dockShape,
+                    .then(if (miniDockSheen != null) Modifier.background(miniDockSheen, dockShape) else Modifier)
+                    .then(
+                        if (miniDockBorder != null) {
+                            Modifier.border(
+                                width = tokens.elevation.borderWidth,
+                                brush = miniDockBorder,
+                                shape = dockShape,
+                            )
+                        } else {
+                            Modifier.border(
+                                width = if (tokens.style == AppVisualStyle.NEOBRUTALISM) 2.dp else 1.dp,
+                                color = if (tokens.style == AppVisualStyle.NEOBRUTALISM) c.border else c.floatingGlassBorderTop,
+                                shape = dockShape,
+                            )
+                        },
                     )
                     .padding(horizontal = 6.dp, vertical = 5.dp),
             ) {
@@ -539,12 +666,22 @@ private fun LiveStylePreviewStage(
                         Icons.Rounded.Settings to "Ajustes",
                     ).forEachIndexed { idx, (icon, label) ->
                         val active = idx == 0
+                        val itemTint = when {
+                            active && tokens.style == AppVisualStyle.NEOBRUTALISM -> c.onPrimaryAccent
+                            active -> c.onActivePill
+                            else -> c.textMuted
+                        }
+                        val itemBg = when {
+                            active && tokens.style == AppVisualStyle.NEOBRUTALISM -> c.primaryAccent
+                            active -> c.activePillBg
+                            else -> Color.Transparent
+                        }
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(34.dp)
                                 .clip(dockItemShape)
-                                .background(if (active) c.activePillBg else Color.Transparent, dockItemShape),
+                                .background(itemBg, dockItemShape),
                             contentAlignment = Alignment.Center,
                         ) {
                             Row(
@@ -554,21 +691,14 @@ private fun LiveStylePreviewStage(
                                 Icon(
                                     imageVector = icon,
                                     contentDescription = label,
-                                    tint = if (active) {
-                                        if (tokens.style == AppVisualStyle.NEOBRUTALISM) c.onPrimaryAccent else c.primaryAccent
-                                    } else {
-                                        c.textMuted
-                                    },
+                                    tint = itemTint,
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (active) {
-                                        if (tokens.style == AppVisualStyle.NEOBRUTALISM) c.onPrimaryAccent else c.primaryAccent
-                                    } else {
-                                        c.textMuted
-                                    },
+                                    color = itemTint,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -594,7 +724,7 @@ private fun ThemeModeOptionCard(
     val fg by animateColorAsState(
         targetValue = when {
             selected && tokens.style == AppVisualStyle.NEOBRUTALISM -> tokens.colors.onPrimaryAccent
-            selected -> tokens.colors.primaryAccent
+            selected -> tokens.colors.onActivePill
             else -> tokens.colors.textSecondary
         },
         animationSpec = tokens.motion.colorEffectSpec,
@@ -647,6 +777,7 @@ private fun ThemeModeOptionCard(
 private fun StyleOptionCard(
     style: AppVisualStyle,
     previewIsDark: Boolean,
+    activePaletteId: String?,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -656,7 +787,7 @@ private fun StyleOptionCard(
         modifier = modifier,
         selected = selected,
         containerColor = if (selected && currentTokens.style != AppVisualStyle.NEOBRUTALISM) {
-            currentTokens.colors.activePillBg.copy(alpha = if (currentTokens.isDark) 0.42f else 0.52f)
+            currentTokens.colors.activePillBg.copy(alpha = if (currentTokens.isDark) 0.42f else 0.56f)
         } else {
             currentTokens.colors.surface
         },
@@ -676,6 +807,7 @@ private fun StyleOptionCard(
             StyleMiniSwatch(
                 targetStyle = style,
                 isDark = previewIsDark,
+                paletteId = activePaletteId,
             )
             Column(
                 modifier = Modifier.weight(1f),
@@ -747,16 +879,18 @@ private fun StyleOptionCard(
     }
 }
 
-/**
- * Renders a faithful miniature swatch of [targetStyle] using its own tokens
- * so users can compare all 3 architectures visually at a glance.
- */
 @Composable
 private fun StyleMiniSwatch(
     targetStyle: AppVisualStyle,
     isDark: Boolean,
+    paletteId: String?,
 ) {
-    val swatchColors = remember(targetStyle, isDark) { colorTokensFor(targetStyle, isDark) }
+    val swatchPalette = remember(targetStyle, paletteId) {
+        com.example.ui.theme.resolvePaletteFor(targetStyle, paletteId)
+    }
+    val swatchColors = remember(targetStyle, isDark, swatchPalette) {
+        colorTokensFor(targetStyle, isDark, swatchPalette)
+    }
     val swatchShapes = remember(targetStyle) { shapeTokensFor(targetStyle) }
     val swatchElev = remember(targetStyle) { elevationTokensFor(targetStyle) }
 
@@ -807,16 +941,63 @@ private fun StyleMiniSwatch(
         }
 
         Box(modifier = innerCardMod) {
+            val swatchBorderMod = when {
+                swatchElev.useIridescentBorder -> Modifier.border(
+                    width = 1.25.dp,
+                    brush = com.example.ui.theme.buildIridescentBorderBrush(
+                        primary = swatchColors.primaryAccent,
+                        secondary = swatchColors.secondaryAccent,
+                        specular = swatchColors.specularTop,
+                        isDark = isDark,
+                        emphasized = true,
+                    ),
+                    shape = swatchShapes.cardCompact,
+                )
+                swatchElev.useMetallicMaterial -> Modifier.border(
+                    width = 1.dp,
+                    brush = com.example.ui.theme.buildMetallicBorderBrush(
+                        specular = swatchColors.specularTop,
+                        border = swatchColors.borderStrong,
+                        bottom = swatchColors.specularBottom,
+                        accent = swatchColors.primaryAccent,
+                        isDark = isDark,
+                        emphasized = false,
+                    ),
+                    shape = swatchShapes.cardCompact,
+                )
+                else -> Modifier.border(
+                    width = if (swatchElev.useHardShadow) 2.dp else 1.dp,
+                    color = if (swatchElev.useSpecularBorder) swatchColors.specularTop else swatchColors.border,
+                    shape = swatchShapes.cardCompact,
+                )
+            }
+            val swatchSheenMod = when {
+                swatchElev.useIridescentBorder -> Modifier.background(
+                    brush = com.example.ui.theme.buildHolographicSheenBrush(
+                        primary = swatchColors.primaryAccent,
+                        secondary = swatchColors.secondaryAccent,
+                        isDark = isDark,
+                        subtle = false,
+                    ),
+                    shape = swatchShapes.cardCompact,
+                )
+                swatchElev.useMetallicMaterial -> Modifier.background(
+                    brush = com.example.ui.theme.buildObsidianSurfaceSheenBrush(
+                        highlight = swatchColors.specularTop,
+                        isDark = isDark,
+                        elevated = true,
+                    ),
+                    shape = swatchShapes.cardCompact,
+                )
+                else -> Modifier
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(swatchShapes.cardCompact)
                     .background(swatchColors.surface, swatchShapes.cardCompact)
-                    .border(
-                        width = if (swatchElev.useHardShadow) 2.dp else 1.dp,
-                        color = if (swatchElev.useSpecularBorder) swatchColors.specularTop else swatchColors.border,
-                        shape = swatchShapes.cardCompact,
-                    )
+                    .then(swatchSheenMod)
+                    .then(swatchBorderMod)
                     .padding(7.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -857,7 +1038,7 @@ private fun StyleMiniSwatch(
                             .width(12.dp)
                             .height(14.dp)
                             .clip(swatchShapes.badge)
-                            .background(swatchColors.secondaryAccent.copy(alpha = 0.8f)),
+                            .background(swatchColors.secondaryAccent.copy(alpha = 0.85f)),
                     )
                 }
             }

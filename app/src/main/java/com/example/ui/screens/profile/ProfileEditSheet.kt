@@ -139,10 +139,14 @@ fun ProfileEditSheet(
         onDispose { viewModel.resetHandleCheckState() }
     }
 
+    val sheetDesign = com.example.ui.theme.LocalAppDesign.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = presetTheme.glassSurfaceElevated,
+        shape = sheetDesign.shapes.sheet,
+        containerColor = sheetDesign.colors.surfaceContainerHigh,
+        contentColor = KoriPalette.TextPrimary,
+        dragHandle = { com.example.ui.theme.StyledSheetDragHandle() },
     ) {
         Column(
             modifier = Modifier

@@ -109,7 +109,7 @@ fun EpisodeCommentsSection(
     val isScrolling by remember { derivedStateOf { commentsListState.isScrollInProgress } }
     val deviceProfile = com.example.core.device.rememberDevicePerformanceProfile()
     val isLowRam = remember(context) { com.example.core.device.DevicePerformance.isLowRamDevice(context) }
-    val reduceMotion = com.example.core.device.rememberPrefersReducedMotion()
+    val reduceMotion = com.example.ui.theme.LocalAppDesign.current.reducedMotion
     val isMainVideoPlaying = com.example.ui.screens.player.LocalMainPlaybackActive.current
     val maxVideoSlots = remember(deviceProfile, isLowRam, reduceMotion, isMainVideoPlaying) {
         when {

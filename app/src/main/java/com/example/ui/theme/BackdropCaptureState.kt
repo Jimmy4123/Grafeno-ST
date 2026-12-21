@@ -43,8 +43,8 @@ fun rememberSupportsRealtimeBlur(enabled: Boolean = LocalAppDesign.current.eleva
         com.example.core.device.DevicePerformance.supportsRealtimeOpticalBlur(context)
     }
     if (!supportedByTier) return false
-    val reducedMotion = com.example.core.device.rememberPrefersReducedMotion()
-    return !reducedMotion
+    // Reuse the single root ContentObserver value exposed via LocalAppDesign
+    return !LocalAppDesign.current.reducedMotion
 }
 
 @Composable

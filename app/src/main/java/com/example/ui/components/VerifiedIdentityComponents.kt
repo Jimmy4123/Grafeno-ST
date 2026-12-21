@@ -194,7 +194,7 @@ fun VerifiedBadgeGlyph(
         (size.value * style.iconScale.coerceIn(0.80f, 1.40f)).dp
     }
     val anim = style.resolvedAnimation
-    val reducedMotion = com.example.core.device.rememberPrefersReducedMotion()
+    val reducedMotion = com.example.ui.theme.LocalAppDesign.current.reducedMotion
     val shouldAnimate = animate && !reducedMotion && anim != VerifiedAnimationStyle.STATIC
 
     val infinite = if (shouldAnimate) rememberInfiniteTransition(label = "verified_badge_anim") else null
@@ -681,7 +681,7 @@ fun AdminPresenceDot(
     val dotColor = remember(style.presenceColorHex, defaultEmerald) {
         parseIdentityHex(style.presenceColorHex, defaultEmerald)
     }
-    val reducedMotion = com.example.core.device.rememberPrefersReducedMotion()
+    val reducedMotion = com.example.ui.theme.LocalAppDesign.current.reducedMotion
     val pulsing = animate && !reducedMotion && style.resolvedPresence == PresenceStyle.PULSING_DOT
     val alphaAnim = if (pulsing) {
         val tr = rememberInfiniteTransition(label = "presence_pulse")

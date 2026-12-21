@@ -386,21 +386,14 @@ fun PublicLibraryBrowserSheet(
         }
     }
 
+    val sheetDesign = com.example.ui.theme.LocalAppDesign.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = presetTheme.bgMid,
+        shape = sheetDesign.shapes.sheet,
+        containerColor = sheetDesign.colors.surfaceContainerHigh,
         contentColor = KoriPalette.TextPrimary,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 12.dp, bottom = 6.dp)
-                    .width(42.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(99.dp))
-                    .background(presetTheme.glassBorder),
-            )
-        },
+        dragHandle = { com.example.ui.theme.StyledSheetDragHandle() },
     ) {
         Column(
             modifier = Modifier

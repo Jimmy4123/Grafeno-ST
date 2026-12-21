@@ -44,7 +44,6 @@ import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -573,7 +572,7 @@ private fun DetailTopOverlayBar(
                 }
             }
 
-            DropdownMenu(
+            com.example.ui.theme.StyledDropdownMenu(
                 expanded = showStatusMenu,
                 onDismissRequest = { showStatusMenu = false },
             ) {
@@ -582,6 +581,7 @@ private fun DetailTopOverlayBar(
                         text = {
                             Text(
                                 text = if (activeStatus == status) "✓ ${status.label} (Quitar)" else status.label,
+                                color = KoriPalette.TextPrimary,
                             )
                         },
                         onClick = {

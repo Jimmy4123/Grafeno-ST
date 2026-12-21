@@ -90,10 +90,15 @@ internal fun CategoryDistributionCard(
         }
     }
 
+    val design = com.example.ui.theme.LocalAppDesign.current
     val animatedSweeps = items.mapIndexed { idx, _ ->
         animateFloatAsState(
             targetValue = rawSweeps[idx],
-            animationSpec = spring(stiffness = Spring.StiffnessLow, dampingRatio = 0.85f),
+            animationSpec = if (design.reducedMotion) {
+                androidx.compose.animation.core.snap()
+            } else {
+                spring(stiffness = Spring.StiffnessLow, dampingRatio = 0.85f)
+            },
             label = "donut_sweep_$idx",
         ).value
     }

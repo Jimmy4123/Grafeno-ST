@@ -65,6 +65,22 @@ fun typographyForStyle(style: AppVisualStyle): Typography = when (style) {
         boldShift = false,
         displayTracking = (-0.25).sp,
     )
+
+    AppVisualStyle.HOLOGRAPHIC -> buildTypography(
+        displayFont = SpaceGroteskFamily,
+        bodyFont = InterFamily,
+        labelFont = JetBrainsMonoFamily,
+        boldShift = false,
+        displayTracking = (-0.35).sp,
+    )
+
+    AppVisualStyle.OBSIDIAN -> buildTypography(
+        displayFont = InterFamily,
+        bodyFont = PlusJakartaSansFamily,
+        labelFont = JetBrainsMonoFamily,
+        boldShift = false,
+        displayTracking = (-0.30).sp,
+    )
 }
 
 private fun buildTypography(

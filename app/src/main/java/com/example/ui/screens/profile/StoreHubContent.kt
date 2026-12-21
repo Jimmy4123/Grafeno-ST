@@ -2161,10 +2161,8 @@ fun StorePurchaseConfirmationDialog(
 ) {
     val presetTheme = LocalArcticTheme.current
     val remaining = (availablePoints - item.pricePoints).coerceAtLeast(0)
-    AlertDialog(
+    com.example.ui.theme.StyledAlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        containerColor = presetTheme.glassSurfaceElevated,
-        shape = RoundedCornerShape(24.dp),
         title = {
             Text(
                 text = "Confirmar desbloqueo",

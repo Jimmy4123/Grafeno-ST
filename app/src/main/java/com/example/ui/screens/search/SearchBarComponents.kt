@@ -102,6 +102,8 @@ fun AdaptiveSearchPillBar(
         AppVisualStyle.GLASSMORPHISM -> CircleShape
         AppVisualStyle.NEOBRUTALISM -> tokens.shapes.input
         AppVisualStyle.MATERIAL_3 -> CircleShape
+        AppVisualStyle.HOLOGRAPHIC -> tokens.shapes.input
+        AppVisualStyle.OBSIDIAN -> tokens.shapes.input
     }
 
     val borderColor by animateColorAsState(
@@ -109,6 +111,8 @@ fun AdaptiveSearchPillBar(
             AppVisualStyle.GLASSMORPHISM -> if (isFocused) c.primaryAccent else c.floatingGlassBorderTop
             AppVisualStyle.NEOBRUTALISM -> if (isFocused) c.primaryAccent else c.border
             AppVisualStyle.MATERIAL_3 -> if (isFocused) c.primaryAccent else c.border.copy(alpha = 0.72f)
+            AppVisualStyle.HOLOGRAPHIC -> if (isFocused) c.primaryAccent else c.border
+            AppVisualStyle.OBSIDIAN -> if (isFocused) c.primaryAccent else c.border
         },
         animationSpec = tokens.motion.colorEffectSpec,
         label = "search_pill_border",
@@ -118,14 +122,18 @@ fun AdaptiveSearchPillBar(
         AppVisualStyle.NEOBRUTALISM -> if (isFocused) tokens.elevation.borderWidthSelected else tokens.elevation.borderWidth
         AppVisualStyle.GLASSMORPHISM -> if (isFocused) 1.5.dp else 1.dp
         AppVisualStyle.MATERIAL_3 -> if (isFocused) 1.5.dp else 1.dp
+        AppVisualStyle.HOLOGRAPHIC -> if (isFocused) tokens.elevation.borderWidthSelected else tokens.elevation.borderWidth
+        AppVisualStyle.OBSIDIAN -> if (isFocused) tokens.elevation.borderWidthSelected else tokens.elevation.borderWidth
     }
 
     val hasRealtimeBlur = backdropCapture?.layer != null
-    val glassTint = if (tokens.isDark) {
-        Color(0xFF0F2237).copy(alpha = if (hasRealtimeBlur) 0.34f else 0.78f)
-    } else {
-        Color.White.copy(alpha = if (hasRealtimeBlur) 0.42f else 0.86f)
-    }
+    val glassTint = c.floatingGlassTint.copy(
+        alpha = if (hasRealtimeBlur) {
+            if (tokens.isDark) 0.56f else 0.62f
+        } else {
+            if (tokens.isDark) 0.84f else 0.90f
+        },
+    )
 
     val glassSheen = remember(tokens.isDark) {
         Brush.verticalGradient(
@@ -188,6 +196,20 @@ fun AdaptiveSearchPillBar(
             spotColor = c.shadowColor,
             clip = false,
         )
+        AppVisualStyle.HOLOGRAPHIC -> Modifier.shadow(
+            elevation = if (isFocused) 12.dp else 5.dp,
+            shape = shape,
+            ambientColor = if (isFocused) c.primaryAccent.copy(alpha = 0.42f) else c.shadowColor,
+            spotColor = if (isFocused) c.secondaryAccent.copy(alpha = 0.34f) else c.shadowColor,
+            clip = false,
+        )
+        AppVisualStyle.OBSIDIAN -> Modifier.shadow(
+            elevation = if (isFocused) 6.dp else 3.dp,
+            shape = shape,
+            ambientColor = c.shadowColor,
+            spotColor = c.shadowColor,
+            clip = false,
+        )
     }
 
     Box(
@@ -234,6 +256,46 @@ fun AdaptiveSearchPillBar(
                         .matchParentSize()
                         .background(containerBg, shape)
                         .border(borderWidth, borderColor, shape),
+                )
+            }
+            AppVisualStyle.HOLOGRAPHIC -> {
+                val holoBorder = com.example.ui.theme.rememberIridescentBorderBrush(
+                    isFocused = isFocused,
+                )
+                val holoSheen = com.example.ui.theme.rememberHolographicSheenBrush(
+                    subtle = !isFocused,
+                )
+                val containerBg by animateColorAsState(
+                    targetValue = if (isFocused) c.surfaceElevated else c.surface,
+                    animationSpec = tokens.motion.colorEffectSpec,
+                    label = "search_holo_bg",
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(containerBg, shape)
+                        .background(holoSheen, shape)
+                        .border(borderWidth, holoBorder, shape),
+                )
+            }
+            AppVisualStyle.OBSIDIAN -> {
+                val metallicBorder = com.example.ui.theme.rememberMetallicBorderBrush(
+                    isFocused = isFocused,
+                )
+                val obsidianSheen = com.example.ui.theme.rememberObsidianSurfaceSheenBrush(
+                    elevated = isFocused,
+                )
+                val containerBg by animateColorAsState(
+                    targetValue = if (isFocused) c.surfaceElevated else c.surface,
+                    animationSpec = tokens.motion.colorEffectSpec,
+                    label = "search_obsidian_bg",
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(containerBg, shape)
+                        .background(obsidianSheen, shape)
+                        .border(borderWidth, metallicBorder, shape),
                 )
             }
         }
@@ -330,6 +392,8 @@ fun AdaptiveFilterToggleButton(
         AppVisualStyle.GLASSMORPHISM -> CircleShape
         AppVisualStyle.NEOBRUTALISM -> tokens.shapes.input
         AppVisualStyle.MATERIAL_3 -> CircleShape
+        AppVisualStyle.HOLOGRAPHIC -> tokens.shapes.input
+        AppVisualStyle.OBSIDIAN -> tokens.shapes.input
     }
 
     val pressScale by animateFloatAsState(
@@ -351,8 +415,8 @@ fun AdaptiveFilterToggleButton(
             AppVisualStyle.GLASSMORPHISM -> when {
                 isExpanded -> c.primaryAccent.copy(alpha = if (tokens.isDark) 0.28f else 0.24f)
                 activeFilterCount > 0 -> c.primaryAccent.copy(alpha = if (tokens.isDark) 0.20f else 0.16f)
-                tokens.isDark -> Color(0xFF0F2237).copy(alpha = if (hasRealtimeBlur) 0.34f else 0.78f)
-                else -> Color.White.copy(alpha = if (hasRealtimeBlur) 0.42f else 0.86f)
+                tokens.isDark -> c.floatingGlassTint.copy(alpha = if (hasRealtimeBlur) 0.56f else 0.84f)
+                else -> c.floatingGlassTint.copy(alpha = if (hasRealtimeBlur) 0.62f else 0.90f)
             }
             AppVisualStyle.NEOBRUTALISM -> when {
                 isExpanded -> c.primaryAccent
@@ -364,6 +428,16 @@ fun AdaptiveFilterToggleButton(
                 activeFilterCount > 0 -> c.activePillBg
                 else -> c.surfaceContainerHigh
             }
+            AppVisualStyle.HOLOGRAPHIC -> when {
+                isExpanded -> c.primaryAccent
+                activeFilterCount > 0 -> c.activePillBg
+                else -> c.surface
+            }
+            AppVisualStyle.OBSIDIAN -> when {
+                isExpanded -> c.primaryAccent
+                activeFilterCount > 0 -> c.activePillBg
+                else -> c.surface
+            }
         },
         animationSpec = tokens.motion.colorEffectSpec,
         label = "filter_btn_bg",
@@ -374,6 +448,8 @@ fun AdaptiveFilterToggleButton(
             AppVisualStyle.GLASSMORPHISM -> if (isActive) c.primaryAccent else c.textPrimary
             AppVisualStyle.NEOBRUTALISM -> if (isExpanded) c.onPrimaryAccent else c.textPrimary
             AppVisualStyle.MATERIAL_3 -> if (isExpanded) c.onPrimaryAccent else if (activeFilterCount > 0) c.primaryAccent else c.textPrimary
+            AppVisualStyle.HOLOGRAPHIC -> if (isExpanded) c.onPrimaryAccent else if (activeFilterCount > 0) c.accentText else c.textPrimary
+            AppVisualStyle.OBSIDIAN -> if (isExpanded) c.onPrimaryAccent else if (activeFilterCount > 0) c.accentText else c.textPrimary
         },
         animationSpec = tokens.motion.colorEffectSpec,
         label = "filter_btn_icon_tint",
@@ -401,6 +477,21 @@ fun AdaptiveFilterToggleButton(
                 if (isExpanded) Color.Transparent
                 else if (activeFilterCount > 0) c.primaryAccent.copy(alpha = 0.48f)
                 else c.border.copy(alpha = 0.5f),
+            )
+            AppVisualStyle.HOLOGRAPHIC -> com.example.ui.theme.buildIridescentBorderBrush(
+                primary = c.primaryAccent,
+                secondary = c.secondaryAccent,
+                specular = c.specularTop,
+                isDark = tokens.isDark,
+                emphasized = isActive,
+            )
+            AppVisualStyle.OBSIDIAN -> com.example.ui.theme.buildMetallicBorderBrush(
+                specular = c.specularTop,
+                border = c.border,
+                bottom = c.specularBottom,
+                accent = c.primaryAccent,
+                isDark = tokens.isDark,
+                emphasized = isActive,
             )
         }
     }
@@ -442,6 +533,20 @@ fun AdaptiveFilterToggleButton(
             )
             AppVisualStyle.MATERIAL_3 -> Modifier.shadow(
                 elevation = if (isExpanded) 4.dp else 1.5.dp,
+                shape = shape,
+                ambientColor = c.shadowColor,
+                spotColor = c.shadowColor,
+                clip = false,
+            )
+            AppVisualStyle.HOLOGRAPHIC -> Modifier.shadow(
+                elevation = if (isActive) 10.dp else 5.dp,
+                shape = shape,
+                ambientColor = if (isActive) c.primaryAccent.copy(alpha = 0.34f) else c.shadowColor,
+                spotColor = if (isActive) c.secondaryAccent.copy(alpha = 0.28f) else c.shadowColor,
+                clip = false,
+            )
+            AppVisualStyle.OBSIDIAN -> Modifier.shadow(
+                elevation = if (isActive) 5.dp else 3.dp,
                 shape = shape,
                 ambientColor = c.shadowColor,
                 spotColor = c.shadowColor,
@@ -574,6 +679,8 @@ fun SearchFilterPanelContainer(
         AppVisualStyle.GLASSMORPHISM -> RoundedCornerShape(24.dp)
         AppVisualStyle.NEOBRUTALISM -> tokens.shapes.panel
         AppVisualStyle.MATERIAL_3 -> tokens.shapes.panel
+        AppVisualStyle.HOLOGRAPHIC -> tokens.shapes.panel
+        AppVisualStyle.OBSIDIAN -> tokens.shapes.panel
     }
 
     val neoShadow = 4.dp
@@ -603,6 +710,20 @@ fun SearchFilterPanelContainer(
             spotColor = c.shadowColor,
             clip = false,
         )
+        AppVisualStyle.HOLOGRAPHIC -> modifier.shadow(
+            elevation = 10.dp,
+            shape = shape,
+            ambientColor = c.primaryAccent.copy(alpha = 0.20f),
+            spotColor = c.secondaryAccent.copy(alpha = 0.18f),
+            clip = false,
+        )
+        AppVisualStyle.OBSIDIAN -> modifier.shadow(
+            elevation = 5.dp,
+            shape = shape,
+            ambientColor = c.shadowColor,
+            spotColor = c.shadowColor,
+            clip = false,
+        )
     }
 
     Box(
@@ -622,11 +743,13 @@ fun SearchFilterPanelContainer(
                     backdropLayer = backdropCapture?.layer,
                     rootOriginInWindow = backdropCapture?.rootOriginInWindow ?: Offset.Unspecified,
                     targetOriginInWindow = originInWindow,
-                    tintColor = if (tokens.isDark) {
-                        Color(0xFF0E2034).copy(alpha = if (hasRealtimeBlur) 0.62f else 0.90f)
-                    } else {
-                        Color.White.copy(alpha = if (hasRealtimeBlur) 0.68f else 0.92f)
-                    },
+                    tintColor = c.surfaceElevated.copy(
+                        alpha = if (hasRealtimeBlur) {
+                            if (tokens.isDark) 0.66f else 0.72f
+                        } else {
+                            if (tokens.isDark) 0.92f else 0.94f
+                        },
+                    ),
                     borderBrush = Brush.verticalGradient(
                         colors = listOf(
                             c.floatingGlassBorderTop.copy(alpha = if (tokens.isDark) 0.56f else 0.92f),
@@ -657,6 +780,28 @@ fun SearchFilterPanelContainer(
                         .matchParentSize()
                         .background(c.surfaceElevated, shape)
                         .border(tokens.elevation.borderWidth, c.border.copy(alpha = 0.55f), shape),
+                )
+            }
+            AppVisualStyle.HOLOGRAPHIC -> {
+                val holoBorder = com.example.ui.theme.rememberIridescentBorderBrush(isSelected = true)
+                val holoSheen = com.example.ui.theme.rememberHolographicSheenBrush(subtle = true)
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(c.surfaceElevated.copy(alpha = if (tokens.isDark) 0.94f else 0.96f), shape)
+                        .background(holoSheen, shape)
+                        .border(tokens.elevation.borderWidth, holoBorder, shape),
+                )
+            }
+            AppVisualStyle.OBSIDIAN -> {
+                val metallicBorder = com.example.ui.theme.rememberMetallicBorderBrush(isSelected = false)
+                val obsidianSheen = com.example.ui.theme.rememberObsidianSurfaceSheenBrush(elevated = true)
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(c.surfaceElevated, shape)
+                        .background(obsidianSheen, shape)
+                        .border(tokens.elevation.borderWidth, metallicBorder, shape),
                 )
             }
         }

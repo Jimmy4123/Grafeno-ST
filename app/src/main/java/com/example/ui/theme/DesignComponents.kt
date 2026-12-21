@@ -50,19 +50,35 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * Adapts arbitrary card/container rounded shapes to the active style's geometry
- * while keeping explicit CircleShape intact for avatars and circular icon buttons.
+ * Adapts arbitrary container rounded shapes to the active style's geometry
+ * while preserving explicit token shapes and CircleShape for avatars/icon buttons.
  */
 @Composable
 fun adaptShapeForStyle(shape: Shape): Shape {
     val tokens = LocalAppDesign.current
     if (shape === CircleShape) return CircleShape
+    val s = tokens.shapes
+    // Keep explicit token instances untouched
+    if (
+        shape === s.card ||
+        shape === s.cardCompact ||
+        shape === s.panel ||
+        shape === s.sheet ||
+        shape === s.dialog ||
+        shape === s.notification ||
+        shape === s.dropdown ||
+        shape === s.input ||
+        shape === s.badge ||
+        shape === s.dock ||
+        shape === s.dockItem ||
+        shape === s.pill ||
+        shape === s.button ||
+        shape === s.chip
+    ) {
+        return shape
+    }
     return when (tokens.style) {
-        AppVisualStyle.NEOBRUTALISM -> if (shape is RoundedCornerShape) {
-            tokens.shapes.card
-        } else {
-            shape
-        }
+        AppVisualStyle.NEOBRUTALISM -> if (shape is RoundedCornerShape) s.card else shape
         else -> shape
     }
 }
@@ -73,19 +89,45 @@ fun styleBorderBrush(
     isSelected: Boolean = false,
 ): Brush {
     val tokens = LocalAppDesign.current
-    return when {
-        tokens.elevation.useSpecularBorder -> {
-            val topAlpha = if (isSelected) 0.95f else if (tokens.isDark) 0.55f else 0.96f
-            val bottomAlpha = if (isSelected) 0.40f else if (tokens.isDark) 0.14f else 0.20f
-            Brush.linearGradient(
-                colors = listOf(
-                    if (isSelected) baseColor.copy(alpha = topAlpha) else tokens.colors.specularTop.copy(alpha = topAlpha),
-                    baseColor.copy(alpha = if (isSelected) 0.55f else 0.28f),
-                    tokens.colors.specularBottom.copy(alpha = bottomAlpha),
-                ),
+    return remember(
+        tokens.style,
+        tokens.isDark,
+        tokens.colors.specularTop,
+        tokens.colors.specularBottom,
+        tokens.colors.primaryAccent,
+        tokens.colors.secondaryAccent,
+        baseColor,
+        isSelected,
+    ) {
+        when {
+            tokens.elevation.useIridescentBorder -> buildIridescentBorderBrush(
+                primary = if (isSelected) baseColor else tokens.colors.primaryAccent,
+                secondary = tokens.colors.secondaryAccent,
+                specular = tokens.colors.specularTop,
+                isDark = tokens.isDark,
+                emphasized = isSelected,
             )
+            tokens.elevation.useMetallicMaterial -> buildMetallicBorderBrush(
+                specular = tokens.colors.specularTop,
+                border = baseColor,
+                bottom = tokens.colors.specularBottom,
+                accent = if (isSelected) baseColor else tokens.colors.primaryAccent,
+                isDark = tokens.isDark,
+                emphasized = isSelected,
+            )
+            tokens.elevation.useSpecularBorder -> {
+                val topAlpha = if (isSelected) 0.96f else if (tokens.isDark) 0.58f else 0.96f
+                val bottomAlpha = if (isSelected) 0.42f else if (tokens.isDark) 0.16f else 0.22f
+                Brush.linearGradient(
+                    colors = listOf(
+                        if (isSelected) baseColor.copy(alpha = topAlpha) else tokens.colors.specularTop.copy(alpha = topAlpha),
+                        baseColor.copy(alpha = if (isSelected) 0.58f else 0.30f),
+                        tokens.colors.specularBottom.copy(alpha = bottomAlpha),
+                    ),
+                )
+            }
+            else -> Brush.linearGradient(listOf(baseColor, baseColor))
         }
-        else -> Brush.linearGradient(listOf(baseColor, baseColor))
     }
 }
 
@@ -106,8 +148,7 @@ fun StyledCard(
     val resolvedShape = adaptShapeForStyle(shape)
     val resolvedBg = containerColor ?: tokens.colors.surface
     val resolvedBorder = borderColor ?: when {
-        selected -> tokens.colors.primaryAccent
-        tokens.style == AppVisualStyle.NEOBRUTALISM -> tokens.colors.border
+        selected -> if (tokens.style == AppVisualStyle.NEOBRUTALISM) tokens.colors.border else tokens.colors.primaryAccent
         else -> tokens.colors.border
     }
     val borderWidth = if (selected) tokens.elevation.borderWidthSelected else tokens.elevation.borderWidth
@@ -115,17 +156,17 @@ fun StyledCard(
     val isPressed by interactionSource.collectIsPressedAsState()
 
     val pressScale by animateFloatAsState(
-        targetValue = if (onClick != null && isPressed) tokens.motion.pressScale else 1f,
+        targetValue = if (onClick != null && isPressed && !tokens.reducedMotion) tokens.motion.pressScale else 1f,
         animationSpec = tokens.motion.spatialFastSpec,
         label = "card_press_scale",
     )
     val neoOffsetX by animateDpAsState(
-        targetValue = if (onClick != null && isPressed && useHardShadow) shadowOffset else 0.dp,
+        targetValue = if (onClick != null && isPressed && useHardShadow && !tokens.reducedMotion) shadowOffset else 0.dp,
         animationSpec = tokens.motion.spatialDefaultDpSpec,
         label = "card_neo_x",
     )
     val neoOffsetY by animateDpAsState(
-        targetValue = if (onClick != null && isPressed && useHardShadow) shadowOffset else 0.dp,
+        targetValue = if (onClick != null && isPressed && useHardShadow && !tokens.reducedMotion) shadowOffset else 0.dp,
         animationSpec = tokens.motion.spatialDefaultDpSpec,
         label = "card_neo_y",
     )
@@ -185,6 +226,38 @@ fun StyledCard(
             Modifier
         }
 
+        val specularSheen = remember(
+            tokens.elevation.useSpecularBorder,
+            tokens.elevation.useIridescentBorder,
+            tokens.elevation.useMetallicMaterial,
+            tokens.colors.primaryAccent,
+            tokens.colors.secondaryAccent,
+            tokens.colors.specularTop,
+            tokens.isDark,
+            selected,
+        ) {
+            when {
+                tokens.elevation.useIridescentBorder -> buildHolographicSheenBrush(
+                    primary = tokens.colors.primaryAccent,
+                    secondary = tokens.colors.secondaryAccent,
+                    isDark = tokens.isDark,
+                    subtle = !selected,
+                )
+                tokens.elevation.useMetallicMaterial -> buildObsidianSurfaceSheenBrush(
+                    highlight = tokens.colors.specularTop,
+                    isDark = tokens.isDark,
+                    elevated = selected,
+                )
+                tokens.elevation.useSpecularBorder -> Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = if (tokens.isDark) 0.11f else 0.44f),
+                        Color.Transparent,
+                    ),
+                )
+                else -> null
+            }
+        }
+
         Box(
             modifier = modifier
                 .graphicsLayer {
@@ -195,16 +268,8 @@ fun StyledCard(
                 .clip(resolvedShape)
                 .background(resolvedBg, resolvedShape)
                 .then(
-                    if (tokens.elevation.useSpecularBorder) {
-                        Modifier.background(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = if (tokens.isDark) 0.10f else 0.42f),
-                                    Color.Transparent,
-                                ),
-                            ),
-                            shape = resolvedShape,
-                        )
+                    if (specularSheen != null) {
+                        Modifier.background(brush = specularSheen, shape = resolvedShape)
                     } else {
                         Modifier
                     },
@@ -235,27 +300,29 @@ fun StyledButton(
         if (enabled) it else it.copy(alpha = 0.42f)
     }
     val fg = (contentColor ?: tokens.colors.onPrimaryAccent).let {
-        if (enabled) it else it.copy(alpha = 0.6f)
+        if (enabled) it else it.copy(alpha = 0.65f)
     }
     val resolvedBorder = borderColor ?: when (tokens.style) {
         AppVisualStyle.NEOBRUTALISM -> tokens.colors.border
-        AppVisualStyle.GLASSMORPHISM -> tokens.colors.specularTop.copy(alpha = if (tokens.isDark) 0.45f else 0.8f)
+        AppVisualStyle.GLASSMORPHISM -> tokens.colors.specularTop.copy(alpha = if (tokens.isDark) 0.48f else 0.85f)
         AppVisualStyle.MATERIAL_3 -> Color.Transparent
+        AppVisualStyle.HOLOGRAPHIC -> tokens.colors.specularTop.copy(alpha = if (tokens.isDark) 0.72f else 0.90f)
+        AppVisualStyle.OBSIDIAN -> tokens.colors.specularTop.copy(alpha = if (tokens.isDark) 0.45f else 0.70f)
     }
     val shape = tokens.shapes.button
-    val shadowOff = 3.dp
+    val shadowOff = tokens.elevation.buttonShadowOffset
     val pressScale by animateFloatAsState(
-        targetValue = if (enabled && isPressed) tokens.motion.pressScale else 1f,
+        targetValue = if (enabled && isPressed && !tokens.reducedMotion) tokens.motion.pressScale else 1f,
         animationSpec = tokens.motion.spatialFastSpec,
         label = "btn_scale",
     )
     val neoX by animateDpAsState(
-        targetValue = if (enabled && isPressed && tokens.elevation.useHardShadow) shadowOff else 0.dp,
+        targetValue = if (enabled && isPressed && tokens.elevation.useHardShadow && !tokens.reducedMotion) shadowOff else 0.dp,
         animationSpec = tokens.motion.spatialDefaultDpSpec,
         label = "btn_neo_x",
     )
     val neoY by animateDpAsState(
-        targetValue = if (enabled && isPressed && tokens.elevation.useHardShadow) shadowOff else 0.dp,
+        targetValue = if (enabled && isPressed && tokens.elevation.useHardShadow && !tokens.reducedMotion) shadowOff else 0.dp,
         animationSpec = tokens.motion.spatialDefaultDpSpec,
         label = "btn_neo_y",
     )
@@ -268,7 +335,7 @@ fun StyledButton(
                 .padding(end = shadowOff, bottom = shadowOff)
                 .drawBehind {
                     drawRoundRect(
-                        color = if (enabled) tokens.colors.shadowColor else tokens.colors.shadowColor.copy(alpha = 0.4f),
+                        color = if (enabled) tokens.colors.shadowColor else tokens.colors.shadowColor.copy(alpha = 0.35f),
                         topLeft = Offset(shadowOff.toPx(), shadowOff.toPx()),
                         size = size,
                         cornerRadius = CornerRadius(cornerPx, cornerPx),
@@ -299,6 +366,40 @@ fun StyledButton(
             }
         }
     } else {
+        val specularTop = remember(
+            tokens.style,
+            tokens.isDark,
+            tokens.colors.primaryAccent,
+            tokens.colors.secondaryAccent,
+            tokens.colors.specularTop,
+        ) {
+            when (tokens.style) {
+                AppVisualStyle.GLASSMORPHISM -> Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = if (tokens.isDark) 0.18f else 0.32f),
+                        Color.Transparent,
+                    ),
+                )
+                AppVisualStyle.HOLOGRAPHIC -> buildHolographicSheenBrush(
+                    primary = tokens.colors.primaryAccent,
+                    secondary = tokens.colors.secondaryAccent,
+                    isDark = tokens.isDark,
+                    subtle = false,
+                )
+                AppVisualStyle.OBSIDIAN -> buildObsidianSurfaceSheenBrush(
+                    highlight = tokens.colors.specularTop,
+                    isDark = tokens.isDark,
+                    elevated = true,
+                )
+                else -> null
+            }
+        }
+        val holoBtnBorder = when {
+            borderColor != null -> null
+            tokens.style == AppVisualStyle.HOLOGRAPHIC -> rememberIridescentBorderBrush(isSelected = enabled)
+            tokens.style == AppVisualStyle.OBSIDIAN -> rememberMetallicBorderBrush(isSelected = enabled)
+            else -> null
+        }
         Row(
             modifier = modifier
                 .graphicsLayer {
@@ -309,10 +410,13 @@ fun StyledButton(
                 .clip(shape)
                 .background(bg, shape)
                 .then(
-                    if (resolvedBorder != Color.Transparent) {
-                        Modifier.border(tokens.elevation.borderWidth, resolvedBorder, shape)
-                    } else {
-                        Modifier
+                    if (specularTop != null) Modifier.background(specularTop, shape) else Modifier,
+                )
+                .then(
+                    when {
+                        holoBtnBorder != null -> Modifier.border(tokens.elevation.borderWidth, holoBtnBorder, shape)
+                        resolvedBorder != Color.Transparent -> Modifier.border(tokens.elevation.borderWidth, resolvedBorder, shape)
+                        else -> Modifier
                     },
                 )
                 .clickable(
@@ -348,15 +452,19 @@ fun StyledOutlinedButton(
         modifier = modifier,
         enabled = enabled,
         containerColor = when (tokens.style) {
-            AppVisualStyle.GLASSMORPHISM -> tokens.colors.surfaceElevated.copy(alpha = if (tokens.isDark) 0.55f else 0.72f)
+            AppVisualStyle.GLASSMORPHISM -> tokens.colors.surfaceElevated.copy(alpha = if (tokens.isDark) 0.58f else 0.78f)
             AppVisualStyle.NEOBRUTALISM -> tokens.colors.surface
             AppVisualStyle.MATERIAL_3 -> Color.Transparent
+            AppVisualStyle.HOLOGRAPHIC -> tokens.colors.surfaceElevated.copy(alpha = if (tokens.isDark) 0.76f else 0.90f)
+            AppVisualStyle.OBSIDIAN -> tokens.colors.surfaceElevated
         },
         contentColor = contentColor ?: tokens.colors.textPrimary,
         borderColor = borderColor ?: when (tokens.style) {
             AppVisualStyle.NEOBRUTALISM -> tokens.colors.border
             AppVisualStyle.GLASSMORPHISM -> tokens.colors.borderStrong
             AppVisualStyle.MATERIAL_3 -> tokens.colors.borderStrong
+            AppVisualStyle.HOLOGRAPHIC -> tokens.colors.primaryAccent.copy(alpha = if (tokens.isDark) 0.70f else 0.58f)
+            AppVisualStyle.OBSIDIAN -> tokens.colors.borderStrong
         },
         contentPadding = contentPadding,
         content = content,
@@ -385,8 +493,14 @@ fun StyledPill(
     )
     val fg by animateColorAsState(
         targetValue = when {
-            selected && tokens.style == AppVisualStyle.NEOBRUTALISM -> tokens.colors.onPrimaryAccent
-            selected -> if (tokens.style == AppVisualStyle.GLASSMORPHISM && tokens.isDark) resolvedAccent else resolvedAccent
+            selected && tokens.style == AppVisualStyle.NEOBRUTALISM -> {
+                if (accentColor != null) DesignContrast.bestOnColor(resolvedAccent) else tokens.colors.onPrimaryAccent
+            }
+            selected -> if (accentColor != null) {
+                DesignContrast.ensureReadableAccentOn(accentColor, tokens.colors.surface)
+            } else {
+                tokens.colors.onActivePill
+            }
             else -> tokens.colors.textSecondary
         },
         animationSpec = tokens.motion.colorEffectSpec,
@@ -401,9 +515,18 @@ fun StyledPill(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (onClick != null && isPressed) tokens.motion.pressScale else 1f,
+        targetValue = if (onClick != null && isPressed && !tokens.reducedMotion) tokens.motion.pressScale else 1f,
         animationSpec = tokens.motion.spatialFastSpec,
         label = "pill_scale",
+    )
+    val neoShift by animateDpAsState(
+        targetValue = if (onClick != null && isPressed && tokens.elevation.useHardShadow && selected && !tokens.reducedMotion) {
+            tokens.elevation.pillShadowOffset
+        } else {
+            0.dp
+        },
+        animationSpec = tokens.motion.spatialDefaultDpSpec,
+        label = "pill_neo_shift",
     )
 
     val clickMod = if (onClick != null) {
@@ -416,22 +539,39 @@ fun StyledPill(
         Modifier
     }
 
+    val shadowOff = tokens.elevation.pillShadowOffset
     val shadowMod = if (tokens.elevation.useHardShadow && selected) {
-        Modifier.padding(end = 2.dp, bottom = 2.dp).drawBehind {
-            drawRoundRect(
-                color = tokens.colors.shadowColor,
-                topLeft = Offset(2.dp.toPx(), 2.dp.toPx()),
-                size = size,
-                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
-            )
-        }
+        Modifier
+            .padding(end = shadowOff, bottom = shadowOff)
+            .drawBehind {
+                val r = 4.dp.toPx()
+                drawRoundRect(
+                    color = tokens.colors.shadowColor,
+                    topLeft = Offset(shadowOff.toPx(), shadowOff.toPx()),
+                    size = size,
+                    cornerRadius = CornerRadius(r, r),
+                )
+            }
     } else {
         Modifier
+    }
+
+    val holoPillBorderBrush = when (tokens.style) {
+        AppVisualStyle.HOLOGRAPHIC -> rememberIridescentBorderBrush(
+            isSelected = selected,
+            accentOverride = resolvedAccent,
+        )
+        AppVisualStyle.OBSIDIAN -> rememberMetallicBorderBrush(
+            isSelected = selected,
+            accentOverride = resolvedAccent,
+        )
+        else -> null
     }
 
     Box(modifier = modifier.then(shadowMod)) {
         Box(
             modifier = Modifier
+                .offset(x = neoShift, y = neoShift)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
@@ -439,10 +579,20 @@ fun StyledPill(
                 .then(if (onClick != null) Modifier.heightIn(min = 48.dp) else Modifier.heightIn(min = 32.dp))
                 .clip(shape)
                 .background(bg, shape)
-                .border(
-                    width = if (tokens.style == AppVisualStyle.NEOBRUTALISM) 2.dp else 1.dp,
-                    color = borderColor,
-                    shape = shape,
+                .then(
+                    if (holoPillBorderBrush != null) {
+                        Modifier.border(
+                            width = if (selected) tokens.elevation.borderWidthSelected else 1.dp,
+                            brush = holoPillBorderBrush,
+                            shape = shape,
+                        )
+                    } else {
+                        Modifier.border(
+                            width = if (tokens.style == AppVisualStyle.NEOBRUTALISM) 2.dp else 1.dp,
+                            color = borderColor,
+                            shape = shape,
+                        )
+                    },
                 )
                 .then(clickMod)
                 .padding(horizontal = 14.dp, vertical = 6.dp),
@@ -470,10 +620,14 @@ fun StyledSwitch(
     val tokens = LocalAppDesign.current
     val trackShape = when (tokens.style) {
         AppVisualStyle.NEOBRUTALISM -> RoundedCornerShape(4.dp)
+        AppVisualStyle.HOLOGRAPHIC -> RoundedCornerShape(8.dp)
+        AppVisualStyle.OBSIDIAN -> RoundedCornerShape(6.dp)
         else -> CircleShape
     }
     val thumbShape = when (tokens.style) {
         AppVisualStyle.NEOBRUTALISM -> RoundedCornerShape(2.dp)
+        AppVisualStyle.HOLOGRAPHIC -> RoundedCornerShape(6.dp)
+        AppVisualStyle.OBSIDIAN -> RoundedCornerShape(4.dp)
         else -> CircleShape
     }
     val trackColor by animateColorAsState(
@@ -523,7 +677,7 @@ fun StyledSwitch(
                     color = if (tokens.style == AppVisualStyle.NEOBRUTALISM) {
                         tokens.colors.border
                     } else if (checked) {
-                        tokens.colors.primaryAccent.copy(alpha = 0.7f)
+                        tokens.colors.primaryAccent.copy(alpha = 0.72f)
                     } else {
                         tokens.colors.border
                     },

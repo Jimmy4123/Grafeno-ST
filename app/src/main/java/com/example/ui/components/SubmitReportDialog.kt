@@ -9,10 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Flag
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -21,7 +19,6 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -37,8 +34,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.ReportReason
 import com.example.domain.model.ReportType
+import com.example.ui.theme.AppVisualStyle
 import com.example.ui.theme.KoriPalette
-import com.example.ui.theme.LocalArcticTheme
+import com.example.ui.theme.LocalAppDesign
+import com.example.ui.theme.StyledAlertDialog
+import com.example.ui.theme.styledOutlinedTextFieldColors
 
 data class ReportRequest(
     val reportType: ReportType,
@@ -58,7 +58,7 @@ fun SubmitReportDialog(
     onDismiss: () -> Unit,
     onSubmit: (reason: ReportReason, details: String) -> Unit,
 ) {
-    val preset = LocalArcticTheme.current
+    val design = LocalAppDesign.current
     val reasons = remember(reportType) { ReportReason.forType(reportType) }
     var selectedReason by remember(reportType) { mutableStateOf(reasons.first()) }
     var details by remember(reportType, targetLabel) { mutableStateOf("") }
@@ -70,10 +70,8 @@ fun SubmitReportDialog(
         ReportType.SUPPORT -> "Soporte y reporte"
     }
 
-    AlertDialog(
+    StyledAlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        containerColor = preset.glassSurfaceElevated,
-        shape = RoundedCornerShape(24.dp),
         title = {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -102,7 +100,7 @@ fun SubmitReportDialog(
                     Text(
                         text = targetLabel,
                         style = MaterialTheme.typography.bodySmall,
-                        color = preset.primaryAccent,
+                        color = design.colors.accentText,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -119,25 +117,28 @@ fun SubmitReportDialog(
                 ) {
                     reasons.forEach { reason ->
                         val selected = selectedReason == reason
+                        val isNeo = design.style == AppVisualStyle.NEOBRUTALISM
                         FilterChip(
                             selected = selected,
                             onClick = { if (!busy) selectedReason = reason },
+                            shape = design.shapes.chip,
                             label = {
                                 Text(
                                     text = reason.label,
                                     style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected || isNeo) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1,
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
-                                containerColor = preset.glassSurface.copy(alpha = 0.72f),
+                                containerColor = design.colors.surfaceContainerLow,
                                 labelColor = KoriPalette.TextSecondary,
-                                selectedContainerColor = preset.primaryAccent.copy(alpha = 0.22f),
-                                selectedLabelColor = KoriPalette.TextPrimary,
+                                selectedContainerColor = if (isNeo) design.colors.primaryAccent else design.colors.activePillBg,
+                                selectedLabelColor = if (isNeo) design.colors.onPrimaryAccent else design.colors.onActivePill,
                             ),
                             border = BorderStroke(
-                                1.dp,
-                                if (selected) preset.primaryAccent else preset.glassBorder,
+                                width = if (isNeo) 2.dp else 1.dp,
+                                color = if (isNeo) design.colors.border else if (selected) design.colors.primaryAccent else design.colors.border,
                             ),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
@@ -169,15 +170,8 @@ fun SubmitReportDialog(
                     minLines = 3,
                     maxLines = 5,
                     enabled = !busy,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = preset.primaryAccent,
-                        unfocusedBorderColor = preset.glassBorder,
-                        focusedTextColor = KoriPalette.TextPrimary,
-                        unfocusedTextColor = KoriPalette.TextPrimary,
-                        focusedLabelColor = preset.primaryAccent,
-                        unfocusedLabelColor = KoriPalette.TextSecondary,
-                        cursorColor = preset.primaryAccent,
-                    ),
+                    shape = design.shapes.input,
+                    colors = styledOutlinedTextFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("submit_report_details_input"),
@@ -188,9 +182,10 @@ fun SubmitReportDialog(
             Button(
                 onClick = { onSubmit(selectedReason, details.trim()) },
                 enabled = !busy && (reportType != ReportType.SUPPORT || details.trim().length >= 6),
+                shape = design.shapes.button,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = KoriPalette.ErrorRed,
-                    contentColor = KoriPalette.TextPrimary,
+                    contentColor = KoriPalette.OnError,
                 ),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
@@ -200,7 +195,7 @@ fun SubmitReportDialog(
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = KoriPalette.TextPrimary,
+                        color = KoriPalette.OnError,
                     )
                 } else {
                     Text(
@@ -214,6 +209,7 @@ fun SubmitReportDialog(
             TextButton(
                 onClick = onDismiss,
                 enabled = !busy,
+                shape = design.shapes.button,
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("submit_report_cancel_button"),

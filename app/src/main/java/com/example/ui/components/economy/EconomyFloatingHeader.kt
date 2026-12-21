@@ -101,8 +101,13 @@ fun EconomyFloatingHeader(
 
     val outerBorderBrush = remember(
         tokens.style,
+        tokens.isDark,
         tokens.colors.floatingGlassBorderTop,
         tokens.colors.floatingGlassBorderBottom,
+        tokens.colors.primaryAccent,
+        tokens.colors.secondaryAccent,
+        tokens.colors.specularTop,
+        tokens.colors.specularBottom,
         tokens.colors.border,
     ) {
         when (tokens.style) {
@@ -111,6 +116,21 @@ fun EconomyFloatingHeader(
                     tokens.colors.floatingGlassBorderTop,
                     tokens.colors.floatingGlassBorderBottom,
                 ),
+            )
+            AppVisualStyle.HOLOGRAPHIC -> com.example.ui.theme.buildIridescentBorderBrush(
+                primary = tokens.colors.primaryAccent,
+                secondary = tokens.colors.secondaryAccent,
+                specular = tokens.colors.specularTop,
+                isDark = tokens.isDark,
+                emphasized = false,
+            )
+            AppVisualStyle.OBSIDIAN -> com.example.ui.theme.buildMetallicBorderBrush(
+                specular = tokens.colors.specularTop,
+                border = tokens.colors.border,
+                bottom = tokens.colors.specularBottom,
+                accent = tokens.colors.primaryAccent,
+                isDark = tokens.isDark,
+                emphasized = false,
             )
             AppVisualStyle.NEOBRUTALISM, AppVisualStyle.MATERIAL_3 -> Brush.linearGradient(
                 colors = listOf(tokens.colors.border, tokens.colors.border),
@@ -134,13 +154,19 @@ fun EconomyFloatingHeader(
             )
             AppVisualStyle.NEOBRUTALISM -> tokens.colors.floatingGlassTint
             AppVisualStyle.MATERIAL_3 -> tokens.colors.floatingGlassTint.copy(alpha = 0.92f)
+            AppVisualStyle.HOLOGRAPHIC -> tokens.colors.floatingGlassTint
+            AppVisualStyle.OBSIDIAN -> tokens.colors.floatingGlassTint
         }
     }
 
     val activeBorderBrush = remember(
         tokens.style,
+        tokens.isDark,
         tokens.colors.activePillBorder,
         tokens.colors.primaryAccent,
+        tokens.colors.secondaryAccent,
+        tokens.colors.specularTop,
+        tokens.colors.specularBottom,
         tokens.colors.border,
     ) {
         when (tokens.style) {
@@ -149,6 +175,21 @@ fun EconomyFloatingHeader(
                     tokens.colors.activePillBorder,
                     tokens.colors.primaryAccent.copy(alpha = 0.25f),
                 ),
+            )
+            AppVisualStyle.HOLOGRAPHIC -> com.example.ui.theme.buildIridescentBorderBrush(
+                primary = tokens.colors.primaryAccent,
+                secondary = tokens.colors.secondaryAccent,
+                specular = tokens.colors.specularTop,
+                isDark = tokens.isDark,
+                emphasized = true,
+            )
+            AppVisualStyle.OBSIDIAN -> com.example.ui.theme.buildMetallicBorderBrush(
+                specular = tokens.colors.specularTop,
+                border = tokens.colors.borderStrong,
+                bottom = tokens.colors.specularBottom,
+                accent = tokens.colors.primaryAccent,
+                isDark = tokens.isDark,
+                emphasized = true,
             )
             AppVisualStyle.NEOBRUTALISM -> Brush.linearGradient(
                 colors = listOf(tokens.colors.border, tokens.colors.border),
@@ -230,6 +271,32 @@ fun EconomyFloatingHeader(
                     borderWidth = 1.dp,
                     shape = barShape,
                     extraOverlay = glassSheenBrush,
+                )
+            } else if (tokens.style == AppVisualStyle.HOLOGRAPHIC) {
+                val holoSheen = com.example.ui.theme.rememberHolographicSheenBrush(subtle = true)
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(containerTint, barShape)
+                        .background(holoSheen, barShape)
+                        .border(
+                            width = tokens.elevation.borderWidth,
+                            brush = outerBorderBrush,
+                            shape = barShape,
+                        ),
+                )
+            } else if (tokens.style == AppVisualStyle.OBSIDIAN) {
+                val obsidianSheen = com.example.ui.theme.rememberObsidianSurfaceSheenBrush(elevated = true)
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(containerTint, barShape)
+                        .background(obsidianSheen, barShape)
+                        .border(
+                            width = tokens.elevation.borderWidth,
+                            brush = outerBorderBrush,
+                            shape = barShape,
+                        ),
                 )
             } else {
                 Box(

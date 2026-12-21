@@ -1026,6 +1026,21 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Atomic read-modify-write update inside DataStore's single-writer transaction
+     * so rapid consecutive style, mode, or palette taps never clobber one another.
+     */
+    suspend fun updateThemePresetTransform(transform: (String?) -> String): String {
+        var result = ""
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.THEME_PRESET]
+            result = transform(current)
+            prefs[Keys.THEME_PRESET] = result
+            prefs[Keys.SETTINGS_UPDATED_AT_MS] = System.currentTimeMillis()
+        }
+        return result
+    }
+
     suspend fun updatePreferredAudio(audio: AudioTrackType) {
         context.settingsDataStore.edit {
             it[Keys.PREFERRED_AUDIO] = audio.name

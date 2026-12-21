@@ -100,8 +100,13 @@ fun FloatingBottomDock(
     val itemShape = tokens.shapes.dockItem
     val borderBrush = remember(
         tokens.style,
+        tokens.isDark,
         tokens.colors.floatingGlassBorderTop,
         tokens.colors.floatingGlassBorderBottom,
+        tokens.colors.primaryAccent,
+        tokens.colors.secondaryAccent,
+        tokens.colors.specularTop,
+        tokens.colors.specularBottom,
         tokens.colors.border,
     ) {
         when (tokens.style) {
@@ -110,6 +115,21 @@ fun FloatingBottomDock(
                     tokens.colors.floatingGlassBorderTop,
                     tokens.colors.floatingGlassBorderBottom,
                 ),
+            )
+            AppVisualStyle.HOLOGRAPHIC -> com.example.ui.theme.buildIridescentBorderBrush(
+                primary = tokens.colors.primaryAccent,
+                secondary = tokens.colors.secondaryAccent,
+                specular = tokens.colors.specularTop,
+                isDark = tokens.isDark,
+                emphasized = false,
+            )
+            AppVisualStyle.OBSIDIAN -> com.example.ui.theme.buildMetallicBorderBrush(
+                specular = tokens.colors.specularTop,
+                border = tokens.colors.border,
+                bottom = tokens.colors.specularBottom,
+                accent = tokens.colors.primaryAccent,
+                isDark = tokens.isDark,
+                emphasized = false,
             )
             AppVisualStyle.NEOBRUTALISM, AppVisualStyle.MATERIAL_3 -> Brush.linearGradient(
                 colors = listOf(tokens.colors.border, tokens.colors.border),
@@ -126,8 +146,12 @@ fun FloatingBottomDock(
     }
     val activeItemBorderBrush = remember(
         tokens.style,
+        tokens.isDark,
         tokens.colors.activePillBorder,
         tokens.colors.primaryAccent,
+        tokens.colors.secondaryAccent,
+        tokens.colors.specularTop,
+        tokens.colors.specularBottom,
         tokens.colors.border,
     ) {
         when (tokens.style) {
@@ -136,6 +160,21 @@ fun FloatingBottomDock(
                     tokens.colors.activePillBorder,
                     tokens.colors.primaryAccent.copy(alpha = 0.22f),
                 ),
+            )
+            AppVisualStyle.HOLOGRAPHIC -> com.example.ui.theme.buildIridescentBorderBrush(
+                primary = tokens.colors.primaryAccent,
+                secondary = tokens.colors.secondaryAccent,
+                specular = tokens.colors.specularTop,
+                isDark = tokens.isDark,
+                emphasized = true,
+            )
+            AppVisualStyle.OBSIDIAN -> com.example.ui.theme.buildMetallicBorderBrush(
+                specular = tokens.colors.specularTop,
+                border = tokens.colors.borderStrong,
+                bottom = tokens.colors.specularBottom,
+                accent = tokens.colors.primaryAccent,
+                isDark = tokens.isDark,
+                emphasized = true,
             )
             AppVisualStyle.NEOBRUTALISM -> Brush.linearGradient(
                 colors = listOf(tokens.colors.border, tokens.colors.border),
@@ -204,6 +243,32 @@ fun FloatingBottomDock(
                     shape = dockShape,
                     extraOverlay = extraOverlayBrush,
                 )
+            } else if (tokens.style == AppVisualStyle.HOLOGRAPHIC) {
+                val holoSheen = com.example.ui.theme.rememberHolographicSheenBrush(subtle = true)
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(tokens.colors.floatingGlassTint, dockShape)
+                        .background(holoSheen, dockShape)
+                        .border(
+                            width = tokens.elevation.borderWidth,
+                            brush = borderBrush,
+                            shape = dockShape,
+                        ),
+                )
+            } else if (tokens.style == AppVisualStyle.OBSIDIAN) {
+                val obsidianSheen = com.example.ui.theme.rememberObsidianSurfaceSheenBrush(elevated = true)
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(tokens.colors.floatingGlassTint, dockShape)
+                        .background(obsidianSheen, dockShape)
+                        .border(
+                            width = tokens.elevation.borderWidth,
+                            brush = borderBrush,
+                            shape = dockShape,
+                        ),
+                )
             } else {
                 Box(
                     modifier = Modifier
@@ -231,7 +296,7 @@ fun FloatingBottomDock(
 
                     val targetTint = when {
                         isSelected && tokens.style == AppVisualStyle.NEOBRUTALISM -> tokens.colors.onPrimaryAccent
-                        isSelected -> tokens.colors.primaryAccent
+                        isSelected -> tokens.colors.onActivePill
                         else -> tokens.colors.textSecondary
                     }
                     val tint by animateColorAsState(
@@ -240,12 +305,12 @@ fun FloatingBottomDock(
                         label = "dock_tint",
                     )
                     val pressScale by animateFloatAsState(
-                        targetValue = if (isPressed) tokens.motion.pressScale else 1f,
+                        targetValue = if (isPressed && !tokens.reducedMotion) tokens.motion.pressScale else 1f,
                         animationSpec = tokens.motion.spatialFastSpec,
                         label = "dock_scale",
                     )
                     val neoShift by animateDpAsState(
-                        targetValue = if (isPressed && tokens.style == AppVisualStyle.NEOBRUTALISM) 2.dp else 0.dp,
+                        targetValue = if (isPressed && tokens.style == AppVisualStyle.NEOBRUTALISM && !tokens.reducedMotion) 2.dp else 0.dp,
                         animationSpec = tokens.motion.spatialDefaultDpSpec,
                         label = "dock_neo_shift",
                     )

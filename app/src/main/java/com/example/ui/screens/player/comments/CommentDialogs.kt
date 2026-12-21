@@ -17,7 +17,6 @@ import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,12 +55,8 @@ fun CommentRulesDialog(
 ) {
     val presetTheme = LocalArcticTheme.current
     val design = LocalAppDesign.current
-    AlertDialog(
+    com.example.ui.theme.StyledAlertDialog(
         onDismissRequest = onDismiss,
-        shape = design.shapes.dialog,
-        containerColor = design.colors.surfaceContainerHigh,
-        titleContentColor = KoriPalette.TextPrimary,
-        textContentColor = KoriPalette.TextSecondary,
         title = {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -155,10 +150,8 @@ fun CommentDeleteConfirmDialog(
     val presetTheme = LocalArcticTheme.current
     val design = LocalAppDesign.current
     val keepsThread = !comment.isReply && comment.repliesCount > 0
-    AlertDialog(
+    com.example.ui.theme.StyledAlertDialog(
         onDismissRequest = onDismiss,
-        shape = design.shapes.dialog,
-        containerColor = design.colors.surfaceContainerHigh,
         title = {
             Text(
                 text = "Eliminar comentario",
@@ -189,7 +182,7 @@ fun CommentDeleteConfirmDialog(
                 shape = design.shapes.button,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = KoriPalette.ErrorRed,
-                    contentColor = Color.White,
+                    contentColor = KoriPalette.OnError,
                 ),
                 modifier = Modifier.testTag("comment_delete_confirm_button"),
             ) {
@@ -208,10 +201,8 @@ fun CommentGuestAuthDialog(
 ) {
     val presetTheme = LocalArcticTheme.current
     val design = LocalAppDesign.current
-    AlertDialog(
+    com.example.ui.theme.StyledAlertDialog(
         onDismissRequest = onDismiss,
-        shape = design.shapes.dialog,
-        containerColor = design.colors.surfaceContainerHigh,
         title = {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -294,6 +285,7 @@ fun CommentReportSheet(
         shape = design.shapes.sheet,
         containerColor = design.colors.surfaceContainerHigh,
         contentColor = KoriPalette.TextPrimary,
+        dragHandle = { com.example.ui.theme.StyledSheetDragHandle() },
     ) {
         Column(
             modifier = Modifier

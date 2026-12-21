@@ -36,7 +36,6 @@ import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.WorkspacePremium
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -83,8 +82,10 @@ import com.example.ui.theme.GlassCard
 import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.LocalArcticTheme
+import com.example.ui.theme.StyledAlertDialog
 import com.example.ui.theme.StyledDivider
 import com.example.ui.theme.StyledPill
+import com.example.ui.theme.StyledSheetDragHandle
 import com.example.ui.theme.StyledSwitch
 import com.example.ui.theme.TintedIconBadge
 import com.google.firebase.Firebase
@@ -456,7 +457,7 @@ fun SettingsScreen(
                         icon = Icons.Rounded.Palette,
                         badgeTint = KoriPalette.BadgeCyan,
                         title = "Apariencia y estilos",
-                        subtitle = "${preset.style.displayName} • ${preset.resolvedModeLabel} • ${if (settings.compactGrid) "Compacta" else "Equilibrada"}",
+                        subtitle = "${preset.style.displayName} • ${preset.palette.displayName} • ${preset.resolvedModeLabel}",
                         tag = "settings_appearance",
                         onClick = { onOpenAppearanceStudio?.invoke() },
                     )
@@ -465,7 +466,7 @@ fun SettingsScreen(
                         icon = Icons.Rounded.GridView,
                         badgeTint = KoriPalette.BadgePurple,
                         title = "Diseño y cuadrícula",
-                        subtitle = "Inmersivo • ${if (settings.compactGrid) "3 columnas" else "2 columnas"} • Adaptativo",
+                        subtitle = "Inmersivo • ${if (settings.compactGrid) "Compacta (2 col.)" else "Amplia (2 col.)"} • Adaptativo",
                         tag = "settings_layout",
                         onClick = { activeSheet = SettingsSheetType.LAYOUT },
                     )
@@ -673,7 +674,7 @@ fun SettingsScreen(
 
     if (showDeleteAccountDialog) {
         val isSignedIn = currentUser != null
-        AlertDialog(
+        StyledAlertDialog(
             onDismissRequest = {
                 if (!isDeletingAccount) {
                     viewModel.clearDeleteAccountError()
@@ -681,8 +682,6 @@ fun SettingsScreen(
                 }
             },
             modifier = Modifier.testTag("delete_account_dialog"),
-            shape = design.shapes.dialog,
-            containerColor = design.colors.surfaceContainerHigh,
             icon = {
                 Icon(
                     imageVector = Icons.Rounded.DeleteForever,
@@ -802,6 +801,7 @@ fun SettingsScreen(
             shape = design.shapes.sheet,
             containerColor = design.colors.surfaceContainerHigh,
             contentColor = KoriPalette.TextPrimary,
+            dragHandle = { StyledSheetDragHandle() },
         ) {
             Column(
                 modifier = Modifier

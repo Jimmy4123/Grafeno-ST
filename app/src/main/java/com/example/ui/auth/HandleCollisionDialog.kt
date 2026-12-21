@@ -11,15 +11,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,7 +38,9 @@ import com.example.domain.model.HandleValidator
 import com.example.ui.components.AppNotificationHub
 import com.example.ui.components.NotificationSeverity
 import com.example.ui.theme.KoriPalette
-import com.example.ui.theme.LocalArcticTheme
+import com.example.ui.theme.LocalAppDesign
+import com.example.ui.theme.StyledAlertDialog
+import com.example.ui.theme.styledOutlinedTextFieldColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -60,7 +59,7 @@ fun HandleCollisionDialog(
     syncCoordinator: FirestoreSyncCoordinator,
     notificationHub: AppNotificationHub,
 ) {
-    val presetTheme = LocalArcticTheme.current
+    val presetTheme = LocalAppDesign.current
     val scope = rememberCoroutineScope()
 
     var handleInput by remember(pending.uid, pending.attemptedHandle) {
@@ -110,10 +109,8 @@ fun HandleCollisionDialog(
         )
     }
 
-    AlertDialog(
+    StyledAlertDialog(
         onDismissRequest = {},
-        containerColor = presetTheme.glassSurfaceElevated,
-        shape = RoundedCornerShape(24.dp),
         title = {
             Text(
                 text = "El @${pending.attemptedHandle} ya está en uso",
@@ -146,13 +143,8 @@ fun HandleCollisionDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("handle_collision_input"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = presetTheme.primaryAccent,
-                        unfocusedBorderColor = presetTheme.glassBorder,
-                        focusedTextColor = KoriPalette.TextPrimary,
-                        unfocusedTextColor = KoriPalette.TextPrimary,
-                    ),
+                    shape = presetTheme.shapes.input,
+                    colors = styledOutlinedTextFieldColors(),
                 )
 
                 Row(
@@ -195,13 +187,13 @@ fun HandleCollisionDialog(
                             Surface(
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(presetTheme.shapes.chip)
                                     .clickable { handleInput = suggestion }
                                     .testTag("handle_suggestion_$suggestion"),
-                                shape = RoundedCornerShape(12.dp),
+                                shape = presetTheme.shapes.chip,
                                 color = if (selected) presetTheme.primaryAccent else presetTheme.glassSurface,
                                 border = BorderStroke(
-                                    1.dp,
+                                    presetTheme.elevation.borderWidth,
                                     if (selected) presetTheme.primaryAccent else presetTheme.glassBorder,
                                 ),
                             ) {
@@ -209,7 +201,7 @@ fun HandleCollisionDialog(
                                     text = "@$suggestion",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (selected) presetTheme.onPrimaryAccent else presetTheme.primaryAccent,
+                                    color = if (selected) presetTheme.onPrimaryAccent else presetTheme.colors.accentText,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
                                 )
                             }
@@ -246,7 +238,7 @@ fun HandleCollisionDialog(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("handle_collision_confirm_button"),
-                shape = RoundedCornerShape(12.dp),
+                shape = presetTheme.shapes.button,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = presetTheme.primaryAccent,
                     contentColor = presetTheme.onPrimaryAccent,
@@ -276,8 +268,8 @@ fun HandleCollisionDialog(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("handle_collision_auto_button"),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, presetTheme.glassBorder),
+                shape = presetTheme.shapes.button,
+                border = BorderStroke(presetTheme.elevation.borderWidth, presetTheme.colors.borderStrong),
             ) {
                 Text("Asignar automático", color = KoriPalette.TextSecondary)
             }
