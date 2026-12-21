@@ -62,10 +62,10 @@ class CommunityProfileRepository(
         return state.actorEmail.ifBlank { auth.currentUser?.uid ?: "admin" }
     }
 
-    fun observePublicProfiles(limitCount: Long = 50L): Flow<CommunityLoadState<List<PublicUserProfile>>> = flow {
-        val query = db.collection("public_profiles")
+    fun observePublicProfiles(limitCount: Long? = null): Flow<CommunityLoadState<List<PublicUserProfile>>> = flow {
+        val orderedQuery = db.collection("public_profiles")
             .orderBy("updatedAtMs", Query.Direction.DESCENDING)
-            .limit(limitCount)
+        val query = if (limitCount == null) orderedQuery else orderedQuery.limit(limitCount)
         emitAll(
             query.snapshots()
                 .map<com.google.firebase.firestore.QuerySnapshot, CommunityLoadState<List<PublicUserProfile>>> { snap ->

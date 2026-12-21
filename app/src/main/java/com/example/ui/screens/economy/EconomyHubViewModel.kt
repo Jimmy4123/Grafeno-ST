@@ -142,7 +142,7 @@ class EconomyHubViewModel(
         .flatMapLatest { id -> socialRepo.observeBidsForAuction(id) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val communityProfiles: StateFlow<List<PublicUserProfile>> = communityRepo.observePublicProfiles(limitCount = 120L)
+    val communityProfiles: StateFlow<List<PublicUserProfile>> = communityRepo.observePublicProfiles()
         .map { state -> (state as? CommunityLoadState.Success)?.data ?: emptyList() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 

@@ -200,7 +200,7 @@ class AdminConsoleViewModel(
         .flowOn(AppDispatchers.compute)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val communityUsers: StateFlow<List<PublicUserProfile>> = communityRepo.observePublicProfiles(limitCount = 120L)
+    val communityUsers: StateFlow<List<PublicUserProfile>> = communityRepo.observePublicProfiles()
         .map { (it as? CommunityLoadState.Success)?.data.orEmpty() }
         .flowOn(AppDispatchers.compute)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())

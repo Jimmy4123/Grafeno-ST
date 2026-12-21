@@ -550,7 +550,7 @@ class ProfileViewModel(
 
     val communityUsersState: StateFlow<CommunityLoadState<List<PublicUserProfile>>> =
         combine(
-            communityRepo.observePublicProfiles(limitCount = 60L),
+            communityRepo.observePublicProfiles(),
             _searchQuery,
             _remoteSearchResults,
         ) { loadState, query, remoteSearch ->

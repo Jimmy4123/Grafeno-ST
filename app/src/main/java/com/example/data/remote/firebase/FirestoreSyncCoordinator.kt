@@ -603,9 +603,13 @@ class FirestoreSyncCoordinator(
                         val suggestions = repo.suggestAvailableHandles(requestedHandle, uid)
                             .getOrDefault(HandleValidator.buildCandidates(requestedHandle, uid))
                         // Provision a temporary unique handle immediately while letting the user pick their preferred handle
-                        val fallbackSaved = repo.upsertPublicProfile(
+                        val fallbackResult = repo.upsertPublicProfile(
                             baseNew.copy(handle = "", handleLower = ""),
-                        ).getOrNull() ?: baseNew
+                        )
+                        if (fallbackResult.isFailure) {
+                            Log.w("FirestoreSync", "Public profile provisioning failed for $uid: ${fallbackResult.exceptionOrNull()?.message}")
+                        }
+                        val fallbackSaved = fallbackResult.getOrNull() ?: baseNew
                         preferences.saveLocalProfileFor(uid, fallbackSaved)
                         _pendingHandleCollision.value = PendingHandleCollision(
                             uid = uid,
@@ -615,14 +619,22 @@ class FirestoreSyncCoordinator(
                         )
                         fallbackSaved
                     } else {
-                        val autoSaved = repo.upsertPublicProfile(
+                        val autoResult = repo.upsertPublicProfile(
                             baseNew.copy(handle = "", handleLower = ""),
-                        ).getOrNull() ?: baseNew
+                        )
+                        if (autoResult.isFailure) {
+                            Log.w("FirestoreSync", "Public profile provisioning failed for $uid: ${autoResult.exceptionOrNull()?.message}")
+                        }
+                        val autoSaved = autoResult.getOrNull() ?: baseNew
                         preferences.saveLocalProfileFor(uid, autoSaved)
                         autoSaved
                     }
                 } else {
-                    val autoSaved = repo.upsertPublicProfile(baseNew).getOrNull() ?: baseNew
+                    val autoResult = repo.upsertPublicProfile(baseNew)
+                    if (autoResult.isFailure) {
+                        Log.w("FirestoreSync", "Public profile provisioning failed for $uid: ${autoResult.exceptionOrNull()?.message}")
+                    }
+                    val autoSaved = autoResult.getOrNull() ?: baseNew
                     preferences.saveLocalProfileFor(uid, autoSaved)
                     autoSaved
                 }
