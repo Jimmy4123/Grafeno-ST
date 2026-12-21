@@ -624,19 +624,19 @@ class CommunityProfileRepository(
                 .document(receiptId)
             path = walletRef.path
 
-            val penaltyPoints = (adminGrant?.penaltyPoints ?: 0).coerceAtLeast(0)
-            val summaryBase = PointsEconomySummary.fromClaimsAndEconomy(
-                claims = claimsState,
-                economy = economyConfig,
-                bonusPoints = adminGrant?.bonusPoints ?: 0,
-                spentPoints = 0,
-                redeemedBonusPoints = redeemedBonusPoints,
-                penaltyPoints = penaltyPoints,
-            )
-            val totalEarned = summaryBase.totalEarned
+            val walletDocRef = walletRef
+            val claimsRef = db.collection("users").document(uid).collection("point_claims").document("state")
+            val walletExtRef = db.collection("users").document(uid).collection("economy_wallet_ext").document("state")
+            val grantRef = db.collection("admin_grants").document(uid)
+            val cosmeticRef = db.collection("store_cosmetics").document(sanitizeFirestoreDocId(item.itemId))
 
             val resultWallet = db.runTransaction { tx ->
-                val walletSnap = tx.get(walletRef)
+                val walletSnap = tx.get(walletDocRef)
+                val claimsSnap = tx.get(claimsRef)
+                val walletExtSnap = tx.get(walletExtRef)
+                val grantSnap = tx.get(grantRef)
+                val cosmeticSnap = tx.get(cosmeticRef)
+
                 val currentWallet = if (walletSnap.exists()) {
                     walletSnap.toObject(
                         StoreWalletDoc::class.java,
@@ -648,8 +648,59 @@ class CommunityProfileRepository(
                 if (item.itemId in currentWallet.ownedItemIds) {
                     return@runTransaction currentWallet
                 }
-                val available = totalEarned - currentWallet.spentPoints - penaltyPoints
-                val price = item.pricePoints.coerceAtLeast(0)
+
+                if (cosmeticSnap.exists() && cosmeticSnap.getBoolean("active") == false) {
+                    throw IllegalStateException("Este artículo ya no está disponible en la tienda.")
+                }
+
+                val liveClaims = if (claimsSnap.exists()) {
+                    claimsSnap.toObject(
+                        PointClaimsDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    )?.toDomain() ?: claimsState
+                } else {
+                    claimsState
+                }
+                val liveBonus = if (grantSnap.exists()) {
+                    (grantSnap.getLong("bonusPoints") ?: 0L).toInt().coerceAtLeast(0)
+                } else {
+                    (adminGrant?.bonusPoints ?: 0).coerceAtLeast(0)
+                }
+                val livePenalty = if (grantSnap.exists()) {
+                    (grantSnap.getLong("penaltyPoints") ?: 0L).toInt().coerceAtLeast(0)
+                } else {
+                    (adminGrant?.penaltyPoints ?: 0).coerceAtLeast(0)
+                }
+                val liveExtInflow = if (walletExtSnap.exists()) {
+                    ((walletExtSnap.getLong("extraEarnedPoints") ?: 0L) +
+                        (walletExtSnap.getLong("giftsReceivedPoints") ?: 0L) +
+                        (walletExtSnap.getLong("auctionRefundPoints") ?: 0L) +
+                        (walletExtSnap.getLong("adminEmitPoints") ?: 0L)).toInt()
+                } else {
+                    0
+                }
+                val liveExtOutflow = if (walletExtSnap.exists()) {
+                    ((walletExtSnap.getLong("extraSpentPoints") ?: 0L) +
+                        (walletExtSnap.getLong("giftsSentPoints") ?: 0L) +
+                        (walletExtSnap.getLong("auctionEscrowPoints") ?: 0L) +
+                        (walletExtSnap.getLong("adminBurnPoints") ?: 0L)).toInt()
+                } else {
+                    0
+                }
+                val summaryBase = PointsEconomySummary.fromClaimsAndEconomy(
+                    claims = liveClaims,
+                    economy = economyConfig,
+                    bonusPoints = liveBonus,
+                    spentPoints = currentWallet.spentPoints,
+                    redeemedBonusPoints = redeemedBonusPoints,
+                    penaltyPoints = livePenalty,
+                )
+                val available = (summaryBase.availablePoints + (liveExtInflow - liveExtOutflow)).coerceAtLeast(0)
+                val price = if (cosmeticSnap.exists()) {
+                    (cosmeticSnap.getLong("pricePoints") ?: item.pricePoints.toLong()).toInt().coerceAtLeast(0)
+                } else {
+                    item.pricePoints.coerceAtLeast(0)
+                }
                 if (available < price) {
                     val missing = price - available
                     throw IllegalStateException("Te faltan $missing pts para desbloquear \"${item.title}\".")
@@ -674,9 +725,9 @@ class CommunityProfileRepository(
 
                 tx.set(receiptRef, receiptDoc.toCreateMap(uid))
                 if (walletSnap.exists()) {
-                    tx.update(walletRef, nextDoc.toUpdateMap())
+                    tx.update(walletDocRef, nextDoc.toUpdateMap())
                 } else {
-                    tx.set(walletRef, nextDoc.toCreateMap(uid))
+                    tx.set(walletDocRef, nextDoc.toCreateMap(uid))
                 }
                 nextDoc.toDomain()
             }.await()
@@ -798,14 +849,18 @@ class CommunityProfileRepository(
                 batch.commit().await()
             }
 
-            targetByDocId.entries.forEach { (docId, entity) ->
-                val docRef = colRef.document(docId)
-                val model = PublicLibraryItemDoc.fromSavedEntity(entity, uid)
-                if (docId in existingIds) {
-                    docRef.update(model.toUpdateMap()).await()
-                } else {
-                    docRef.set(model.toCreateMap(uid)).await()
+            targetByDocId.entries.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (docId, entity) ->
+                    val docRef = colRef.document(docId)
+                    val model = PublicLibraryItemDoc.fromSavedEntity(entity, uid)
+                    if (docId in existingIds) {
+                        batch.update(docRef, model.toUpdateMap())
+                    } else {
+                        batch.set(docRef, model.toCreateMap(uid))
+                    }
                 }
+                batch.commit().await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {

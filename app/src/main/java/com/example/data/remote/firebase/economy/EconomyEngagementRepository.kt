@@ -267,6 +267,7 @@ class EconomyEngagementRepository(
         votesToAdd: Int = 1,
         availableBalance: Int,
         seasonId: String,
+        expectedWalletExtNetDelta: Int = Int.MIN_VALUE,
     ): Result<Unit> {
         if (userId.isBlank()) return Result.failure(IllegalArgumentException("Inicia sesión para votar."))
         val safeVotes = votesToAdd.coerceIn(1, poll.maxVotesPerUser)
@@ -291,15 +292,32 @@ class EconomyEngagementRepository(
                 val wSnap = tx.get(wRef)
 
                 val existingVotes = voteSnap.getLong("votesCast")?.toInt() ?: 0
-                if (existingVotes + safeVotes > poll.maxVotesPerUser) {
-                    val left = (poll.maxVotesPerUser - existingVotes).coerceAtLeast(0)
+                val livePoll = if (pollSnap.exists()) {
+                    pollSnap
+                        .toObject(CommunityPollDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.toDomain() ?: poll
+                } else {
+                    poll
+                }
+                if (existingVotes + safeVotes > livePoll.maxVotesPerUser) {
+                    val left = (livePoll.maxVotesPerUser - existingVotes).coerceAtLeast(0)
                     throw IllegalStateException("Límite alcanzado. Te quedan $left votos en esta encuesta.")
+                }
+                val liveCost = safeVotes * livePoll.costPerVote.coerceAtLeast(0)
+                val currentWallet = wSnap
+                    .toObject(EconomyWalletExtDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?.toDomain()
+                    ?: EconomyWalletExt(userId = userId, seasonId = seasonId)
+                val liveAvailable = if (expectedWalletExtNetDelta != Int.MIN_VALUE) {
+                    (availableBalance + (currentWallet.netAvailableDelta - expectedWalletExtNetDelta)).coerceAtLeast(0)
+                } else {
+                    availableBalance
+                }
+                if (liveCost > liveAvailable) {
+                    throw IllegalStateException("Saldo insuficiente ($liveAvailable pts disponibles).")
                 }
 
                 if (pollSnap.exists()) {
-                    val livePoll = pollSnap
-                        .toObject(CommunityPollDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        ?.toDomain() ?: poll
                     val updatedOptions = livePoll.options.map { opt ->
                         mapOf<String, Any>(
                             "optionId" to opt.optionId,
@@ -326,27 +344,23 @@ class EconomyEngagementRepository(
                     "userId" to userId,
                     "optionId" to optionId,
                     "votesCast" to (existingVotes + safeVotes).toLong(),
-                    "pointsSpent" to (existingSpent + totalCost).toLong(),
+                    "pointsSpent" to (existingSpent + liveCost).toLong(),
                     "updatedAtMs" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
                 if (!voteSnap.exists()) {
                     voteMap["createdAt"] = FieldValue.serverTimestamp()
                 }
-                tx.set(voteRef, voteMap)
+                tx.set(voteRef, voteMap, com.google.firebase.firestore.SetOptions.merge())
 
-                val currentWallet = wSnap
-                    .toObject(EconomyWalletExtDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    ?.toDomain()
-                    ?: EconomyWalletExt(userId = userId, seasonId = seasonId)
                 val nextWallet = currentWallet.copy(
                     userId = userId,
-                    extraSpentPoints = currentWallet.extraSpentPoints + totalCost,
+                    extraSpentPoints = currentWallet.extraSpentPoints + liveCost,
                     seasonPoints = currentWallet.seasonPoints + (safeVotes * 10),
                     updatedAtMs = System.currentTimeMillis(),
                 )
                 tx.set(wRef, EconomyWalletExtDoc.toFullMap(nextWallet, includeCreatedAt = !wSnap.exists()))
-                if (totalCost > 0) {
+                if (liveCost > 0) {
                     tx.set(
                         lRef,
                         EconomyLedgerDoc.toCreateMap(
@@ -354,8 +368,8 @@ class EconomyEngagementRepository(
                                 entryId = entryId,
                                 userId = userId,
                                 type = EconomyLedgerType.POLL_VOTE,
-                                amountDelta = -totalCost,
-                                balanceAfter = (availableBalance - totalCost).coerceAtLeast(0),
+                                amountDelta = -liveCost,
+                                balanceAfter = (liveAvailable - liveCost).coerceAtLeast(0),
                                 lifetimeAfter = 0,
                                 referenceId = poll.pollId,
                                 note = "Voto ($safeVotes): ${poll.title}".take(180),
@@ -382,6 +396,7 @@ class EconomyEngagementRepository(
         predictionNote: String,
         availableBalance: Int,
         seasonId: String,
+        expectedWalletExtNetDelta: Int = Int.MIN_VALUE,
     ): Result<Unit> {
         if (userId.isBlank()) return Result.failure(IllegalArgumentException("Inicia sesión para inscribirte."))
         if (userRank.ordinal < event.minRankRequired.ordinal) {
@@ -405,6 +420,23 @@ class EconomyEngagementRepository(
                 }
                 val evtSnap = tx.get(eventRef)
                 val wSnap = tx.get(wRef)
+                val liveCost = if (evtSnap.exists()) {
+                    (evtSnap.getLong("entryCostPoints") ?: cost.toLong()).toInt().coerceAtLeast(0)
+                } else {
+                    cost
+                }
+                val currentWallet = wSnap
+                    .toObject(EconomyWalletExtDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?.toDomain()
+                    ?: EconomyWalletExt(userId = userId, seasonId = seasonId)
+                val liveAvailable = if (expectedWalletExtNetDelta != Int.MIN_VALUE) {
+                    (availableBalance + (currentWallet.netAvailableDelta - expectedWalletExtNetDelta)).coerceAtLeast(0)
+                } else {
+                    availableBalance
+                }
+                if (liveCost > liveAvailable) {
+                    throw IllegalStateException("Saldo insuficiente ($liveAvailable pts disponibles).")
+                }
                 if (evtSnap.exists()) {
                     val liveCount = evtSnap.getLong("participantsCount")?.toInt() ?: event.participantsCount
                     val maxP = evtSnap.getLong("maxParticipants")?.toInt() ?: event.maxParticipants
@@ -427,7 +459,7 @@ class EconomyEngagementRepository(
                         "eventId" to event.eventId,
                         "userId" to userId,
                         "userName" to userName.trim().take(40).ifBlank { "Explorador" },
-                        "entryCostPaid" to cost.toLong(),
+                        "entryCostPaid" to liveCost.toLong(),
                         "rewardClaimed" to false,
                         "predictionNote" to predictionNote.trim().take(200),
                         "createdAtMs" to System.currentTimeMillis(),
@@ -435,18 +467,14 @@ class EconomyEngagementRepository(
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
                 )
-                val currentWallet = wSnap
-                    .toObject(EconomyWalletExtDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    ?.toDomain()
-                    ?: EconomyWalletExt(userId = userId, seasonId = seasonId)
                 val nextWallet = currentWallet.copy(
                     userId = userId,
-                    extraSpentPoints = currentWallet.extraSpentPoints + cost,
+                    extraSpentPoints = currentWallet.extraSpentPoints + liveCost,
                     seasonPoints = currentWallet.seasonPoints + 40,
                     updatedAtMs = System.currentTimeMillis(),
                 )
                 tx.set(wRef, EconomyWalletExtDoc.toFullMap(nextWallet, includeCreatedAt = !wSnap.exists()))
-                if (cost > 0) {
+                if (liveCost > 0) {
                     tx.set(
                         lRef,
                         EconomyLedgerDoc.toCreateMap(
@@ -454,8 +482,8 @@ class EconomyEngagementRepository(
                                 entryId = ledId,
                                 userId = userId,
                                 type = EconomyLedgerType.EVENT_ENTRY,
-                                amountDelta = -cost,
-                                balanceAfter = (availableBalance - cost).coerceAtLeast(0),
+                                amountDelta = -liveCost,
+                                balanceAfter = (liveAvailable - liveCost).coerceAtLeast(0),
                                 lifetimeAfter = 0,
                                 referenceId = event.eventId,
                                 note = "Entrada: ${event.title}".take(180),

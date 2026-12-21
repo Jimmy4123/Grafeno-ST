@@ -306,12 +306,10 @@ fun rememberVideoBannerPoster(
                             else -> null
                         } ?: return@runCatching null
 
-                        if (uri.scheme != "file") {
-                            val host = uri.host ?: return@runCatching null
-                            val addresses = java.net.InetAddress.getAllByName(host)
-                            if (addresses.isEmpty() || addresses.any { !UrlSecurity.isPublicResolvedAddress(it) }) {
-                                return@runCatching null
-                            }
+                        val safeRemoteUrl = if (uri.scheme != "file") {
+                            UrlSecurity.resolvePublicHttpsNoRedirect(uri.toString()) ?: return@runCatching null
+                        } else {
+                            null
                         }
 
                         val retriever = MediaMetadataRetriever()
@@ -319,7 +317,7 @@ fun rememberVideoBannerPoster(
                             if (uri.scheme == "file") {
                                 retriever.setDataSource(uri.path)
                             } else {
-                                retriever.setDataSource(uri.toString(), emptyMap())
+                                retriever.setDataSource(safeRemoteUrl ?: return@runCatching null, emptyMap())
                             }
                             val bmp: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                                 retriever.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 240)
@@ -671,15 +669,17 @@ internal fun applyCenterCropMatrix(
 }
 
 private val videoCacheLock = Any()
+private const val MAX_VIDEO_BASE64_CHARS = 520_000
+private const val MAX_VIDEO_DECODED_BYTES = 380 * 1024
 
 internal fun materializeVideoDataUriToCache(
     context: Context,
     dataUri: String,
 ): Uri? = runCatching {
     val base64Part = dataUri.substringAfter("base64,", "")
-    if (base64Part.isBlank()) return@runCatching null
+    if (base64Part.isBlank() || base64Part.length > MAX_VIDEO_BASE64_CHARS) return@runCatching null
     val bytes = Base64.decode(base64Part, Base64.DEFAULT)
-    if (bytes.isEmpty()) return@runCatching null
+    if (bytes.isEmpty() || bytes.size > MAX_VIDEO_DECODED_BYTES) return@runCatching null
 
     val cacheFolder = File(context.cacheDir, "banner_video").apply { mkdirs() }
     val mime = ProfileMediaFormatUtils.dataUriMimeType(dataUri)

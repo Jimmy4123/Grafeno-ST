@@ -316,32 +316,41 @@ class EpisodeCommentsRepository(
             requireUserId()
             val safeId = sanitizeFirestoreDocId(comment.commentId)
             val commentRef = db.collection("episode_comments").document(safeId)
-            if (!comment.isReply && comment.repliesCount > 0) {
-                // Keep thread structure intact when replies exist
-                commentRef.update(
-                    mapOf(
-                        "body" to "",
-                        "spoiler" to false,
-                        "deleted" to true,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
-            } else {
-                val batch = db.batch()
-                batch.delete(commentRef)
-                if (comment.isReply) {
-                    val parentRef = db.collection("episode_comments")
-                        .document(sanitizeFirestoreDocId(comment.parentCommentId))
-                    batch.update(
-                        parentRef,
+            db.runTransaction { tx ->
+                val snap = tx.get(commentRef)
+                if (!snap.exists()) return@runTransaction
+                val liveParentId = snap.getString("parentCommentId").orEmpty()
+                val liveRepliesCount = (snap.getLong("repliesCount") ?: 0L).coerceAtLeast(0L)
+                if (liveParentId.isBlank() && liveRepliesCount > 0L) {
+                    // Keep thread structure intact when live replies exist
+                    tx.update(
+                        commentRef,
                         mapOf(
-                            "repliesCount" to FieldValue.increment(-1L),
+                            "body" to "",
+                            "spoiler" to false,
+                            "deleted" to true,
                             "updatedAt" to FieldValue.serverTimestamp(),
                         ),
                     )
+                } else {
+                    val parentRef = if (liveParentId.isNotBlank()) {
+                        db.collection("episode_comments").document(sanitizeFirestoreDocId(liveParentId))
+                    } else {
+                        null
+                    }
+                    val parentSnap = parentRef?.let { tx.get(it) }
+                    tx.delete(commentRef)
+                    if (parentRef != null && parentSnap?.exists() == true) {
+                        tx.update(
+                            parentRef,
+                            mapOf(
+                                "repliesCount" to FieldValue.increment(-1L),
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    }
                 }
-                batch.commit().await()
-            }
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -362,34 +371,41 @@ class EpisodeCommentsRepository(
             val commentRef = db.collection("episode_comments").document(safeCommentId)
             val likeRef = commentRef.collection("likes").document(safeUid)
 
-            val batch = db.batch()
-            if (currentlyLiked) {
-                batch.delete(likeRef)
-                batch.update(
-                    commentRef,
-                    mapOf(
-                        "likesCount" to FieldValue.increment(-1L),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-            } else {
-                batch.set(
-                    likeRef,
-                    mapOf(
-                        "userId" to uid,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-                batch.update(
-                    commentRef,
-                    mapOf(
-                        "likesCount" to FieldValue.increment(1L),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-            }
-            batch.commit().await()
-            Result.success(!currentlyLiked)
+            val nextLiked = db.runTransaction { tx ->
+                val commentSnap = tx.get(commentRef)
+                if (!commentSnap.exists()) return@runTransaction currentlyLiked
+                val likeSnap = tx.get(likeRef)
+                val isCurrentlyLiked = likeSnap.exists()
+                val liveLikes = (commentSnap.getLong("likesCount") ?: 0L).coerceAtLeast(0L)
+                if (isCurrentlyLiked) {
+                    tx.delete(likeRef)
+                    tx.update(
+                        commentRef,
+                        mapOf(
+                            "likesCount" to (liveLikes - 1L).coerceAtLeast(0L),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                    false
+                } else {
+                    tx.set(
+                        likeRef,
+                        mapOf(
+                            "userId" to uid,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                    tx.update(
+                        commentRef,
+                        mapOf(
+                            "likesCount" to (liveLikes + 1L),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                    true
+                }
+            }.await()
+            Result.success(nextLiked)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

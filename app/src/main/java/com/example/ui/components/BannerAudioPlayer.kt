@@ -171,15 +171,19 @@ private fun ActiveProfileBannerAudioPlayer(
     }
 }
 
+private val audioCacheLock = Any()
+private const val MAX_AUDIO_BASE64_CHARS = 360_000
+private const val MAX_AUDIO_DECODED_BYTES = 260 * 1024
+
 private fun materializeDataUriToCache(
     context: Context,
     dataUri: String,
     mimeType: String,
 ): Uri? = runCatching {
     val base64Part = dataUri.substringAfter("base64,", "")
-    if (base64Part.isBlank()) return@runCatching null
+    if (base64Part.isBlank() || base64Part.length > MAX_AUDIO_BASE64_CHARS) return@runCatching null
     val bytes = Base64.decode(base64Part, Base64.DEFAULT)
-    if (bytes.isEmpty()) return@runCatching null
+    if (bytes.isEmpty() || bytes.size > MAX_AUDIO_DECODED_BYTES) return@runCatching null
 
     val cacheFolder = File(context.cacheDir, "banner_audio").apply { mkdirs() }
     val ext = when {
@@ -190,10 +194,21 @@ private fun materializeDataUriToCache(
     }
     val hash = sha256ShortHex(bytes)
     val targetFile = File(cacheFolder, "banner_$hash.$ext")
-    if (!targetFile.exists() || targetFile.length() != bytes.size.toLong()) {
-        targetFile.writeBytes(bytes)
+    synchronized(audioCacheLock) {
+        if (!targetFile.exists() || targetFile.length() != bytes.size.toLong()) {
+            val tmpFile = File(cacheFolder, "banner_${hash}_${Thread.currentThread().id}.tmp")
+            try {
+                tmpFile.writeBytes(bytes)
+                if (!tmpFile.renameTo(targetFile)) {
+                    targetFile.writeBytes(bytes)
+                }
+            } finally {
+                if (tmpFile.exists()) tmpFile.delete()
+            }
+        }
+        targetFile.setLastModified(System.currentTimeMillis())
+        trimAudioCache(cacheFolder, maxFiles = 8, keepFile = targetFile)
     }
-    trimAudioCache(cacheFolder, maxFiles = 8, keepFile = targetFile)
     Uri.fromFile(targetFile)
 }.getOrNull()
 

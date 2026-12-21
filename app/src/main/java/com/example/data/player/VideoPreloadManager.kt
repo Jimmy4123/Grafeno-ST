@@ -167,11 +167,18 @@ class VideoPreloadManager(
     fun clearCache() {
         cancelPendingPreloads()
         recentlyPreloadedAt.clear()
-        synchronized(cacheLock) {
-            runCatching { cacheInstance?.release() }
-            cacheInstance = null
-            runCatching {
-                if (cacheDir.exists()) cacheDir.deleteRecursively()
+        val acquired = concurrencyGate.tryAcquire()
+        try {
+            synchronized(cacheLock) {
+                runCatching { cacheInstance?.release() }
+                cacheInstance = null
+                runCatching {
+                    if (cacheDir.exists()) cacheDir.deleteRecursively()
+                }
+            }
+        } finally {
+            if (acquired) {
+                concurrencyGate.release()
             }
         }
     }
@@ -256,8 +263,21 @@ class VideoPreloadManager(
             httpClient.okHttpClient.newCall(request).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body ?: return@use null
-                val bytes = body.bytes()
-                if (bytes.size > MAX_MANIFEST_BYTES) return@use null
+                val contentLength = body.contentLength()
+                if (contentLength > MAX_MANIFEST_BYTES) return@use null
+                val bytes = body.byteStream().use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(8 * 1024)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_MANIFEST_BYTES) return@use null
+                        out.write(buf, 0, read)
+                    }
+                    out.toByteArray()
+                } ?: return@use null
                 val text = String(bytes, Charsets.UTF_8)
                 if (!text.contains("#EXTM3U")) return@use null
                 text

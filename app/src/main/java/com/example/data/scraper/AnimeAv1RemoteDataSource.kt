@@ -17,11 +17,41 @@ import com.example.domain.model.PreparedServerEntry
 import com.example.domain.model.ResolvedPlayback
 import com.example.domain.model.ServerHealthState
 import com.example.domain.model.VideoSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 class AnimeAv1RemoteDataSource(
     private val httpClient: AnimeAv1HttpClient,
 ) {
+    private data class CachedCatalog(val page: CatalogPage, val cachedAtMs: Long)
+    private data class CachedDetail(val detail: AnimeDetail, val cachedAtMs: Long)
+
+    private val catalogCache = ConcurrentHashMap<String, CachedCatalog>()
+    private val detailCache = ConcurrentHashMap<String, CachedDetail>()
+
+    fun getCachedAnimeDetail(slug: String, baseUrl: String? = null): AnimeDetail? {
+        val cleanSlug = UrlSecurity.sanitizeSlug(slug) ?: return null
+        val now = System.currentTimeMillis()
+        if (baseUrl != null) {
+            val cleanBase = UrlSecurity.normalizePublicBaseUrl(baseUrl) ?: return null
+            val key = "$cleanBase|$cleanSlug"
+            val entry = detailCache[key] ?: return null
+            return if (now - entry.cachedAtMs < DETAIL_CACHE_TTL_MS) entry.detail else {
+                detailCache.remove(key, entry)
+                null
+            }
+        }
+        return detailCache.entries.firstOrNull { (k, v) ->
+            k.endsWith("|$cleanSlug") && (now - v.cachedAtMs) < DETAIL_CACHE_TTL_MS
+        }?.value?.detail
+    }
+
+    fun clearMemoryCaches() {
+        catalogCache.clear()
+        detailCache.clear()
+    }
+
     suspend fun fetchCatalog(
         baseUrl: String,
         filter: CatalogFilterQuery,
@@ -30,18 +60,32 @@ class AnimeAv1RemoteDataSource(
         val cleanBase = UrlSecurity.normalizePublicBaseUrl(baseUrl)
             ?: throw ScraperException.Network("Dominio base inválido para catálogo.")
         val url = buildCatalogUrl(cleanBase, filter)
+        if (!bypassCache) {
+            catalogCache[url]?.let { cached ->
+                if (System.currentTimeMillis() - cached.cachedAtMs < CATALOG_CACHE_TTL_MS) {
+                    return cached.page
+                }
+                catalogCache.remove(url, cached)
+            }
+        }
         val result = httpClient.fetchText(
             url = url,
             referer = "$cleanBase/catalogo",
             bypassCache = bypassCache,
         )
-        return withContext(AppDispatchers.compute) {
+        val parsed = withContext(AppDispatchers.compute) {
             NuxtHtmlParser.parseCatalogResults(
                 html = result.body,
                 baseUrl = cleanBase,
                 filterQuery = filter,
             )
         }
+        if (parsed.items.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            catalogCache[url] = CachedCatalog(parsed, now)
+            trimCache(catalogCache, MAX_CATALOG_CACHE_ENTRIES, CATALOG_CACHE_TTL_MS) { it.cachedAtMs }
+        }
+        return parsed
     }
 
     suspend fun fetchCatalog(
@@ -69,6 +113,25 @@ class AnimeAv1RemoteDataSource(
     )
 
     companion object {
+        private const val CATALOG_CACHE_TTL_MS = 5L * 60L * 1000L
+        private const val DETAIL_CACHE_TTL_MS = 15L * 60L * 1000L
+        private const val MAX_CATALOG_CACHE_ENTRIES = 32
+        private const val MAX_DETAIL_CACHE_ENTRIES = 48
+
+        private fun <T> trimCache(
+            map: ConcurrentHashMap<String, T>,
+            maxEntries: Int,
+            ttlMs: Long,
+            timestampOf: (T) -> Long,
+        ) {
+            val now = System.currentTimeMillis()
+            map.entries.removeIf { now - timestampOf(it.value) >= ttlMs }
+            while (map.size > maxEntries) {
+                val oldestKey = map.entries.minByOrNull { timestampOf(it.value) }?.key ?: break
+                map.remove(oldestKey)
+            }
+        }
+
         fun buildCatalogUrl(cleanBase: String, filter: CatalogFilterQuery): String {
             val safeBase = UrlSecurity.normalizePublicBaseUrl(cleanBase) ?: UrlSecurity.DEFAULT_BASE_URL
             val uriBuilder = Uri.parse("$safeBase/catalogo").buildUpon()
@@ -107,15 +170,27 @@ class AnimeAv1RemoteDataSource(
             ?: throw ScraperException.Network("Dominio base inválido.")
         val cleanSlug = UrlSecurity.sanitizeSlug(slug)
             ?: throw ScraperException.NotFound("Identificador de anime inválido.")
+        val cacheKey = "$cleanBase|$cleanSlug"
+        if (!bypassCache) {
+            detailCache[cacheKey]?.let { cached ->
+                if (System.currentTimeMillis() - cached.cachedAtMs < DETAIL_CACHE_TTL_MS) {
+                    return cached.detail
+                }
+                detailCache.remove(cacheKey, cached)
+            }
+        }
         val url = "$cleanBase/media/$cleanSlug"
         val result = httpClient.fetchText(
             url = url,
             referer = "$cleanBase/catalogo",
             bypassCache = bypassCache,
         )
-        return withContext(AppDispatchers.compute) {
+        val parsed = withContext(AppDispatchers.compute) {
             NuxtHtmlParser.parseAnimeDetail(result.body, cleanSlug, cleanBase)
         }
+        detailCache[cacheKey] = CachedDetail(parsed, System.currentTimeMillis())
+        trimCache(detailCache, MAX_DETAIL_CACHE_ENTRIES, DETAIL_CACHE_TTL_MS) { it.cachedAtMs }
+        return parsed
     }
 
     /**
@@ -149,7 +224,7 @@ class AnimeAv1RemoteDataSource(
             if (parsed.hasAnySources) return parsed
         } catch (e: ScraperException.NotFound) {
             // Try media root page (movies / single-episode entries)
-            val rootSources = runCatching {
+            val rootSources = try {
                 val rootRes = httpClient.fetchText(
                     url = "$cleanBase/media/$cleanSlug",
                     referer = "$cleanBase/catalogo",
@@ -158,11 +233,15 @@ class AnimeAv1RemoteDataSource(
                 withContext(AppDispatchers.compute) {
                     NuxtHtmlParser.parseEpisodeSources(rootRes.body)
                 }
-            }.getOrNull()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
             if (rootSources != null && rootSources.hasAnySources) return rootSources
 
             if (episodeNumber == 1) {
-                val epZeroSources = runCatching {
+                val epZeroSources = try {
                     val zeroRes = httpClient.fetchText(
                         url = "$cleanBase/media/$cleanSlug/0",
                         referer = "$cleanBase/media/$cleanSlug",
@@ -171,20 +250,28 @@ class AnimeAv1RemoteDataSource(
                     withContext(AppDispatchers.compute) {
                         NuxtHtmlParser.parseEpisodeSources(zeroRes.body)
                     }
-                }.getOrNull()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
                 if (epZeroSources != null && epZeroSources.hasAnySources) return epZeroSources
             }
             throw e
         }
 
         // Primary URL returned 200 without embeds; try media root once
-        val fallbackRes = runCatching {
+        val fallbackRes = try {
             httpClient.fetchText(
                 url = "$cleanBase/media/$cleanSlug",
                 referer = "$cleanBase/catalogo",
                 bypassCache = bypassCache,
             )
-        }.getOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
         return fallbackRes?.let {
             withContext(AppDispatchers.compute) {
                 NuxtHtmlParser.parseEpisodeSources(it.body)

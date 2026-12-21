@@ -33,6 +33,8 @@ data class DecodedAnimatedWebpInfo(
 object AnimatedWebpEncoder {
 
     private val BITSTREAM_CHUNKS = setOf("ALPH", "VP8 ", "VP8L")
+    private const val MAX_DECODE_SIDE_PX = 2048
+    private const val MAX_DECODE_PIXELS = 2048L * 2048L
 
     fun encode(
         frames: List<AnimatedFrame>,
@@ -175,6 +177,12 @@ object AnimatedWebpEncoder {
         transform: (Bitmap) -> Bitmap,
     ): List<AnimatedFrame> {
         val info = inspect(bytes) ?: return emptyList()
+        if (info.width <= 0 || info.height <= 0 ||
+            info.width > MAX_DECODE_SIDE_PX || info.height > MAX_DECODE_SIDE_PX ||
+            info.width.toLong() * info.height.toLong() > MAX_DECODE_PIXELS
+        ) {
+            return emptyList()
+        }
         val canvas = Bitmap.createBitmap(info.width, info.height, Bitmap.Config.ARGB_8888)
         val canvasDraw = Canvas(canvas)
         val clearPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) }

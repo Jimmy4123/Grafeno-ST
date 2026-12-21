@@ -3,8 +3,11 @@ package com.example.core.network
 import android.content.Context
 import com.example.core.concurrency.AppDispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -13,12 +16,15 @@ import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 sealed class ScraperException(message: String, cause: Throwable? = null) : IOException(message, cause) {
     class Blocked(val statusCode: Int, message: String) : ScraperException(message)
@@ -125,34 +131,54 @@ class AnimeAv1HttpClient(context: Context) {
     @Volatile
     var activeReferer: String = "${UrlSecurity.DEFAULT_BASE_URL}/"
 
+    private data class CachedDnsEntry(
+        val addresses: List<InetAddress>,
+        val cachedAtMs: Long,
+    )
+
+    private val dnsCache = ConcurrentHashMap<String, CachedDnsEntry>()
+    private val dnsCacheTtlMs = 60_000L
+
     private val publicDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             if (!UrlSecurity.isPublicHost(hostname)) {
                 throw UnknownHostException("Host no público bloqueado: $hostname")
+            }
+            val key = hostname.lowercase()
+            val now = System.currentTimeMillis()
+            dnsCache[key]?.let { cached ->
+                if (now - cached.cachedAtMs < dnsCacheTtlMs) {
+                    return cached.addresses
+                }
             }
             val resolved = Dns.SYSTEM.lookup(hostname)
             val safe = resolved.filter { UrlSecurity.isPublicResolvedAddress(it) }
             if (safe.isEmpty()) {
                 throw UnknownHostException("Dirección IP no pública bloqueada para $hostname")
             }
+            if (dnsCache.size >= 64) {
+                dnsCache.entries.removeIf { now - it.value.cachedAtMs >= dnsCacheTtlMs }
+            }
+            dnsCache[key] = CachedDnsEntry(safe, now)
             return safe
         }
     }
 
     val okHttpClient: OkHttpClient by lazy {
         val boundedDispatcher = Dispatcher().apply {
-            maxRequests = 24
-            maxRequestsPerHost = 6
+            maxRequests = 32
+            maxRequestsPerHost = 8
         }
         OkHttpClient.Builder()
             .cache(httpCache)
             .cookieJar(cookieJar)
             .dns(publicDns)
             .dispatcher(boundedDispatcher)
-            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(10, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(false)
             .addInterceptor { chain ->
@@ -236,47 +262,16 @@ class AnimeAv1HttpClient(context: Context) {
             }
 
             try {
-                okHttpClient.newCall(builder.build()).execute().use { response ->
-                    val code = response.code
-                    val contentType = response.header("Content-Type").orEmpty()
-                    val body = readBodyBounded(response.body)
-                    val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
-
-                    when {
-                        code == 404 || code == 410 -> throw ScraperException.NotFound(
-                            "Recurso no encontrado en $url (HTTP $code).",
-                        )
-                        code == 403 || code == 429 || looksLikeBotChallenge(code, body) -> {
-                            throw ScraperException.Blocked(
-                                statusCode = code,
-                                message = "Acceso bloqueado por protección anti-bot/Cloudflare (HTTP $code).",
-                            )
-                        }
-                        code == 408 || code >= 500 -> {
-                            lastError = ScraperException.Network("El servidor respondió HTTP $code.")
-                            if (attempt == 0) {
-                                delay(350L)
-                                return@repeat
-                            }
-                            throw lastError!!
-                        }
-                        !response.isSuccessful -> {
-                            throw ScraperException.Network("Error HTTP $code al consultar $url")
-                        }
-                    }
-
-                    return@withContext HttpFetchResult(
-                        url = url,
-                        finalUrl = response.request.url.toString(),
-                        statusCode = code,
-                        contentType = contentType,
-                        body = body,
-                        latencyMs = elapsed,
-                    )
-                }
+                val call = okHttpClient.newCall(builder.build())
+                val fetchOutcome = call.awaitTextBounded(
+                    url = url,
+                    startedAtMs = started,
+                )
+                return@withContext fetchOutcome
             } catch (e: ScraperException) {
                 throw e
             } catch (e: IOException) {
+
                 lastError = ScraperException.Network(
                     "Error de red: ${e.message ?: "sin conexión"}",
                     e,
@@ -289,6 +284,60 @@ class AnimeAv1HttpClient(context: Context) {
             }
         }
         throw lastError ?: ScraperException.Network("No se pudo completar la petición.")
+    }
+
+    private suspend fun Call.awaitTextBounded(
+        url: String,
+        startedAtMs: Long,
+    ): HttpFetchResult = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { resp ->
+                    try {
+                        val code = resp.code
+                        val contentType = resp.header("Content-Type").orEmpty()
+                        val body = readBodyBounded(resp.body)
+                        val elapsed = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(1L)
+                        when {
+                            code == 404 || code == 410 -> throw ScraperException.NotFound(
+                                "Recurso no encontrado en $url (HTTP $code).",
+                            )
+                            code == 403 || code == 429 || looksLikeBotChallenge(code, body) -> {
+                                throw ScraperException.Blocked(
+                                    statusCode = code,
+                                    message = "Acceso bloqueado por protección anti-bot/Cloudflare (HTTP $code).",
+                                )
+                            }
+                            code == 408 || code >= 500 -> {
+                                throw IOException("El servidor respondió HTTP $code.")
+                            }
+                            !resp.isSuccessful -> {
+                                throw ScraperException.Network("Error HTTP $code al consultar $url")
+                            }
+                        }
+                        if (cont.isActive) {
+                            cont.resume(
+                                HttpFetchResult(
+                                    url = url,
+                                    finalUrl = resp.request.url.toString(),
+                                    statusCode = code,
+                                    contentType = contentType,
+                                    body = body,
+                                    latencyMs = elapsed,
+                                ),
+                            )
+                        }
+                    } catch (t: Throwable) {
+                        if (cont.isActive) cont.resumeWithException(t)
+                    }
+                }
+            }
+        })
     }
 
     suspend fun probeUrl(
@@ -401,5 +450,6 @@ class AnimeAv1HttpClient(context: Context) {
     fun clearCaches() {
         runCatching { httpCache.evictAll() }
         cookieJar.clear()
+        dnsCache.clear()
     }
 }

@@ -64,6 +64,7 @@ class AnimeRepository(
     private val activeScopeProvider: () -> String = { "guest" },
 ) {
     private val persistenceScope = CoroutineScope(SupervisorJob() + AppDispatchers.io)
+    private val accountEpoch = java.util.concurrent.atomic.AtomicLong(0L)
 
     @Volatile
     var activeEconomyConfig: EconomyConfig = EconomyConfig()
@@ -485,7 +486,9 @@ class AnimeRepository(
         positionMs: Long,
         durationMs: Long,
     ) {
+        val epoch = accountEpoch.get()
         persistenceScope.launch {
+            if (accountEpoch.get() != epoch) return@launch
             saveWatchProgress(
                 slug = slug,
                 animeTitle = animeTitle,
@@ -535,7 +538,15 @@ class AnimeRepository(
         )
         dao.upsertWatchHistory(entity)
         cloudSync?.pushWatchHistoryAsync(entity)
-        val completedTitleSlug = syncLibraryStatusAfterProgress(slug, episodeNumber, completed, totalEpisodesHint = 0)
+        val cachedTotalEpisodes = remote.getCachedAnimeDetail(slug)?.let { detail ->
+            detail.episodesCount.coerceAtLeast(detail.episodes.size)
+        } ?: 0
+        val completedTitleSlug = syncLibraryStatusAfterProgress(
+            slug = slug,
+            episodeNumber = episodeNumber,
+            completed = completed,
+            totalEpisodesHint = cachedTotalEpisodes,
+        )
         if (completed) {
             awardPointsIfEligible(
                 episodeKey = key,
@@ -608,7 +619,12 @@ class AnimeRepository(
             onComplete(existingSessionId)
             return
         }
+        val epoch = accountEpoch.get()
         persistenceScope.launch {
+            if (accountEpoch.get() != epoch) {
+                onComplete(null)
+                return@launch
+            }
             val insertedId = runCatching {
                 upsertPlaybackSessionSegment(
                     existingSessionId = existingSessionId,
@@ -623,7 +639,7 @@ class AnimeRepository(
                     playbackSpeed = playbackSpeed,
                 )
             }.getOrNull()
-            if (syncToCloud) {
+            if (syncToCloud && insertedId != null && insertedId > 0L && accountEpoch.get() == epoch) {
                 val resolvedCategoryId = dao.getSavedEntry(slug)?.categoryId ?: categoryId
                 val cal = Calendar.getInstance().apply { timeInMillis = startedAtMs }
                 val dayKey = cal.get(Calendar.YEAR) * 10000 +
@@ -632,7 +648,7 @@ class AnimeRepository(
                 val hourOfDay = cal.get(Calendar.HOUR_OF_DAY)
                 cloudSync?.pushPlaybackSessionAsync(
                     PlaybackSessionEntity(
-                        id = insertedId ?: 0L,
+                        id = insertedId,
                         slug = slug,
                         animeTitle = animeTitle,
                         posterUrl = posterUrl,
@@ -665,6 +681,7 @@ class AnimeRepository(
     }
 
     suspend fun prepareForSignOut() {
+        accountEpoch.incrementAndGet()
         cloudSync?.prepareForSignOut()
     }
 
@@ -744,42 +761,46 @@ class AnimeRepository(
             val baseDaily = if (current.dailyDateKey == today) current.dailyEarnedPoints else 0
             val remainingCap = (eco.dailyEarnedCap - baseDaily).coerceAtLeast(0)
 
-            var rawGain = 0
-            val nextEpisodes = if (!episodeKey.isNullOrBlank() && episodeKey !in current.claimedEpisodeKeys) {
-                rawGain += eco.pointsPerEpisode
-                changed = true
-                current.claimedEpisodeKeys + episodeKey
-            } else {
-                current.claimedEpisodeKeys
-            }
-            val nextCompleted = if (!completedSlug.isNullOrBlank() && completedSlug !in current.claimedCompletedSlugs) {
-                rawGain += eco.pointsPerCompletedTitle
-                changed = true
-                current.claimedCompletedSlugs + completedSlug
-            } else {
-                current.claimedCompletedSlugs
-            }
-            val nextSaved = if (!savedSlug.isNullOrBlank() && savedSlug !in current.claimedSavedSlugs) {
-                rawGain += eco.pointsPerSavedTitle
-                changed = true
-                current.claimedSavedSlugs + savedSlug
-            } else {
-                current.claimedSavedSlugs
-            }
-
-            if (!changed) {
+            if (remainingCap <= 0) {
                 current
             } else {
-                awardedNow = rawGain.coerceAtMost(remainingCap)
-                current.copy(
-                    claimedEpisodeKeys = nextEpisodes,
-                    claimedCompletedSlugs = nextCompleted,
-                    claimedSavedSlugs = nextSaved,
-                    dailyDateKey = today,
-                    dailyEarnedPoints = baseDaily + awardedNow,
-                    lifetimeEarnedPoints = current.lifetimeEarnedPoints + awardedNow,
-                    updatedAtMs = System.currentTimeMillis(),
-                )
+                var rawGain = 0
+                val nextEpisodes = if (!episodeKey.isNullOrBlank() && episodeKey !in current.claimedEpisodeKeys) {
+                    rawGain += eco.pointsPerEpisode
+                    changed = true
+                    current.claimedEpisodeKeys + episodeKey
+                } else {
+                    current.claimedEpisodeKeys
+                }
+                val nextCompleted = if (!completedSlug.isNullOrBlank() && completedSlug !in current.claimedCompletedSlugs) {
+                    rawGain += eco.pointsPerCompletedTitle
+                    changed = true
+                    current.claimedCompletedSlugs + completedSlug
+                } else {
+                    current.claimedCompletedSlugs
+                }
+                val nextSaved = if (!savedSlug.isNullOrBlank() && savedSlug !in current.claimedSavedSlugs) {
+                    rawGain += eco.pointsPerSavedTitle
+                    changed = true
+                    current.claimedSavedSlugs + savedSlug
+                } else {
+                    current.claimedSavedSlugs
+                }
+
+                if (!changed) {
+                    current
+                } else {
+                    awardedNow = rawGain.coerceAtMost(remainingCap)
+                    current.copy(
+                        claimedEpisodeKeys = nextEpisodes,
+                        claimedCompletedSlugs = nextCompleted,
+                        claimedSavedSlugs = nextSaved,
+                        dailyDateKey = today,
+                        dailyEarnedPoints = baseDaily + awardedNow,
+                        lifetimeEarnedPoints = current.lifetimeEarnedPoints + awardedNow,
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                }
             }
         }
 
@@ -886,6 +907,7 @@ class AnimeRepository(
     @OptIn(ExperimentalCoilApi::class)
     suspend fun clearAllCache() = withContext(AppDispatchers.io) {
         httpClient.clearCaches()
+        remote.clearMemoryCaches()
         prewarmEngine.clearMemoryCaches()
         videoPreloadManager.clearCache()
         com.example.ui.components.clearCosmeticCaches()

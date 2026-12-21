@@ -279,6 +279,14 @@ object BannerMediaCache {
 
     fun savePosterToDisk(context: Context, mediaKeySource: String, bitmap: Bitmap) {
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return
+        val encodedBytes = runCatching {
+            val out = java.io.ByteArrayOutputStream()
+            if (bitmap.compress(Bitmap.CompressFormat.JPEG, POSTER_JPEG_QUALITY, out)) {
+                out.toByteArray()
+            } else {
+                null
+            }
+        }.getOrNull() ?: return
         val appContext = context.applicationContext
         val key = canonicalCacheKey(mediaKeySource)
         scope.launch {
@@ -289,10 +297,10 @@ object BannerMediaCache {
                     val tmp = File(dir, "p_${key}_${Thread.currentThread().id}.tmp")
                     try {
                         FileOutputStream(tmp).use { out ->
-                            bitmap.compress(Bitmap.CompressFormat.JPEG, POSTER_JPEG_QUALITY, out)
+                            out.write(encodedBytes)
                         }
                         if (!tmp.renameTo(target)) {
-                            target.writeBytes(tmp.readBytes())
+                            target.writeBytes(encodedBytes)
                         }
                     } finally {
                         if (tmp.exists()) tmp.delete()

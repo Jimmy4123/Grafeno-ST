@@ -61,13 +61,17 @@ service cloud.firestore {
              banData.get('blockStoreAccess', false) == false;
     }
 
+    function isBanFlagActiveFromData(banData, flag) {
+      return isBanDocActive(banData) &&
+             (
+               banData.get(flag, false) == true ||
+               isLegacyFullBan(banData)
+             );
+    }
+
     function isBanFlagActive(uid, flag) {
       return exists(/databases/$(database)/documents/user_bans/$(uid)) &&
-             isBanDocActive(get(/databases/$(database)/documents/user_bans/$(uid)).data) &&
-             (
-               get(/databases/$(database)/documents/user_bans/$(uid)).data.get(flag, false) == true ||
-               isLegacyFullBan(get(/databases/$(database)/documents/user_bans/$(uid)).data)
-             );
+             isBanFlagActiveFromData(get(/databases/$(database)/documents/user_bans/$(uid)).data, flag);
     }
 
     function isAppBlocked(uid) {
@@ -94,19 +98,36 @@ service cloud.firestore {
       return isAppBlocked(uid);
     }
 
+    function isCommentActionBlocked(uid) {
+      let banPath = /databases/$(database)/documents/user_bans/$(uid);
+      let banDoc = exists(banPath) ? get(banPath).data : null;
+      return banDoc != null &&
+             isBanDocActive(banDoc) &&
+             (
+               banDoc.get('blockAppAccess', false) == true ||
+               banDoc.get('blockComments', false) == true ||
+               isLegacyFullBan(banDoc)
+             );
+    }
+
     function hasDelegatedRole(uid) {
       return exists(/databases/$(database)/documents/admin_roles/$(uid)) &&
              get(/databases/$(database)/documents/admin_roles/$(uid)).data.active == true;
     }
 
+    function staffRoleLevelFromRoleData(roleData) {
+      return roleData.active == true ? roleData.get('roleLevel', 50) : -1;
+    }
+
+    function staffRoleLevelFallback(uid) {
+      let profilePath = /databases/$(database)/documents/public_profiles/$(uid);
+      return (exists(profilePath) && isProtectedStaffProfile(get(profilePath).data)) ? 100 : 0;
+    }
+
     function staffRoleLevel(uid) {
-      return (exists(/databases/$(database)/documents/admin_roles/$(uid)) &&
-              get(/databases/$(database)/documents/admin_roles/$(uid)).data.active == true)
-        ? get(/databases/$(database)/documents/admin_roles/$(uid)).data.get('roleLevel', 50)
-        : (exists(/databases/$(database)/documents/public_profiles/$(uid)) &&
-           isProtectedStaffProfile(get(/databases/$(database)/documents/public_profiles/$(uid)).data)
-            ? 100
-            : 0);
+      let rolePath = /databases/$(database)/documents/admin_roles/$(uid);
+      let roleLevel = exists(rolePath) ? staffRoleLevelFromRoleData(get(rolePath).data) : -1;
+      return roleLevel >= 0 ? roleLevel : staffRoleLevelFallback(uid);
     }
 
     function actorRoleLevel() {
@@ -446,7 +467,7 @@ service cloud.firestore {
                  )
                : (request.auth.uid == userId
                    ? (
-                       !isBanned(request.auth.uid) &&
+                       !isAppBlocked(request.auth.uid) &&
                        isValidPublicProfileScalars(d, userId) &&
                        (!changed.hasAny(['activeFrame']) || isValidModularFrame(d.activeFrame)) &&
                        (!changed.hasAny(['activeEffect']) || isValidModularEffect(d.activeEffect)) &&
@@ -948,6 +969,7 @@ service cloud.firestore {
     function isValidEpisodeCommentUpdate(commentId, d, prev) {
       let changed = d.diff(prev).affectedKeys();
       let uid = request.auth.uid;
+      let canComment = !isCommentActionBlocked(uid);
       return d.commentId == prev.commentId &&
              d.episodeKey == prev.episodeKey &&
              d.slug == prev.slug &&
@@ -962,17 +984,17 @@ service cloud.firestore {
                  prev.authorId == uid &&
                  prev.deleted == false &&
                  d.edited == true &&
-                 !isAppBlocked(uid) && !isCommentBlocked(uid)
+                 canComment
                ) || (
                  changed.hasOnly(['body', 'spoiler', 'deleted', 'updatedAt']) &&
                  prev.deleted == false &&
                  d.deleted == true &&
                  d.spoiler == false &&
                  d.body == '' &&
-                 ((prev.authorId == uid && !isAppBlocked(uid) && !isCommentBlocked(uid)) || hasAdminCap('canModerateUsers') || hasAdminCap('canManageReports'))
+                 ((prev.authorId == uid && canComment) || hasAdminCap('canModerateUsers') || hasAdminCap('canManageReports'))
                ) || (
                  changed.hasOnly(['likesCount', 'updatedAt']) &&
-                 !isAppBlocked(uid) && !isCommentBlocked(uid) &&
+                 canComment &&
                  (
                    (
                      d.likesCount == prev.likesCount + 1 &&
@@ -992,7 +1014,7 @@ service cloud.firestore {
                    d.repliesCount == prev.repliesCount + 1 ||
                    (prev.repliesCount > 0 && d.repliesCount == prev.repliesCount - 1)
                  ) &&
-                 ((!isAppBlocked(uid) && !isCommentBlocked(uid)) || hasAdminCap('canModerateUsers'))
+                 (canComment || hasAdminCap('canModerateUsers'))
                )
              ) &&
              isValidEpisodeComment(d, commentId);
@@ -1297,8 +1319,28 @@ service cloud.firestore {
                          incoming().userId == userId &&
                          (
                            (isOwner(userId) && !isAppBlocked(request.auth.uid)) ||
-                           (incoming().type == 'GIFT_RECEIVED' && incoming().amountDelta > 0 && !isAppBlocked(request.auth.uid)) ||
-                           (incoming().type == 'AUCTION_REFUND' && incoming().amountDelta > 0 && !isAppBlocked(request.auth.uid)) ||
+                           (
+                             incoming().type == 'GIFT_RECEIVED' &&
+                             incoming().amountDelta > 0 &&
+                             !isAppBlocked(request.auth.uid) &&
+                             incoming().referenceId is string &&
+                             isValidId(incoming().referenceId) &&
+                             existsAfter(/databases/$(database)/documents/point_gifts/$(incoming().referenceId)) &&
+                             getAfter(/databases/$(database)/documents/point_gifts/$(incoming().referenceId)).data.senderId == request.auth.uid &&
+                             getAfter(/databases/$(database)/documents/point_gifts/$(incoming().referenceId)).data.receiverId == userId &&
+                             getAfter(/databases/$(database)/documents/point_gifts/$(incoming().referenceId)).data.amountPoints == incoming().amountDelta
+                           ) ||
+                           (
+                             incoming().type == 'AUCTION_REFUND' &&
+                             incoming().amountDelta > 0 &&
+                             !isAppBlocked(request.auth.uid) &&
+                             incoming().referenceId is string &&
+                             isValidId(incoming().referenceId) &&
+                             exists(/databases/$(database)/documents/auctions/$(incoming().referenceId)) &&
+                             get(/databases/$(database)/documents/auctions/$(incoming().referenceId)).data.highestBidderId == userId &&
+                             get(/databases/$(database)/documents/auctions/$(incoming().referenceId)).data.currentBid == incoming().amountDelta &&
+                             getAfter(/databases/$(database)/documents/auctions/$(incoming().referenceId)).data.highestBidderId == request.auth.uid
+                           ) ||
                            ((hasAdminCap('canManageEconomy') || hasAdminCap('canGrantRewards')) && incoming().type in ['ADMIN_EMIT', 'ADMIN_BURN', 'EVENT_REWARD', 'AUCTION_REFUND'])
                          );
 
@@ -1721,6 +1763,32 @@ service cloud.firestore {
       allow delete: if isValidId(eventId) && hasAdminCap('canManageEvents');
     }
 
+    // Helper for admin_grants write authorization (keeps expression count low)
+    function canWriteAdminGrantCreate(userId, d) {
+      return isSuperAdmin() || (
+        canModerateTarget(userId) && (
+          (hasAdminCap('canGrantRewards') && d.bonusPoints <= delegatedGiftCap()) ||
+          (hasAdminCap('canModerateUsers') && d.bonusPoints == 0 && d.giftedItemIds.size() == 0)
+        )
+      );
+    }
+
+    function canWriteAdminGrantUpdate(userId, d, prev) {
+      let changed = d.diff(prev).affectedKeys();
+      let fullKeys = changed.hasOnly([
+        'bonusPoints', 'penaltyPoints', 'giftedItemIds', 'lastGiftNote',
+        'updatedBy', 'updatedAtMs', 'updatedAt'
+      ]);
+      return (isSuperAdmin() && fullKeys) || (
+        canModerateTarget(userId) && (
+          (hasAdminCap('canGrantRewards') && (d.bonusPoints - prev.bonusPoints) <= delegatedGiftCap() && fullKeys) ||
+          (hasAdminCap('canModerateUsers') && changed.hasOnly([
+            'penaltyPoints', 'lastGiftNote', 'updatedBy', 'updatedAtMs', 'updatedAt'
+          ]))
+        )
+      );
+    }
+
     // Collection: /admin_grants/{userId}
     match /admin_grants/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || hasAdminCap('canGrantRewards') || hasAdminCap('canModerateUsers'));
@@ -1736,48 +1804,13 @@ service cloud.firestore {
                          'userId', 'bonusPoints', 'penaltyPoints', 'giftedItemIds', 'lastGiftNote',
                          'updatedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
-                       (
-                         isSuperAdmin() ||
-                         (
-                           hasAdminCap('canGrantRewards') &&
-                           canModerateTarget(userId) &&
-                           incoming().bonusPoints <= delegatedGiftCap()
-                         ) ||
-                         (
-                           hasAdminCap('canModerateUsers') &&
-                           canModerateTarget(userId) &&
-                           incoming().bonusPoints == 0 &&
-                           incoming().giftedItemIds.size() == 0
-                         )
-                       );
+                       canWriteAdminGrantCreate(userId, incoming());
 
       allow update: if isValidId(userId) &&
                        isValidAdminGrant(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       (
-                         (
-                           isSuperAdmin() &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'bonusPoints', 'penaltyPoints', 'giftedItemIds', 'lastGiftNote',
-                             'updatedBy', 'updatedAtMs', 'updatedAt'
-                           ])
-                         ) || (
-                           hasAdminCap('canGrantRewards') &&
-                           canModerateTarget(userId) &&
-                           (incoming().bonusPoints - existing().bonusPoints) <= delegatedGiftCap() &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'bonusPoints', 'penaltyPoints', 'giftedItemIds', 'lastGiftNote',
-                             'updatedBy', 'updatedAtMs', 'updatedAt'
-                           ])
-                         ) || (
-                           hasAdminCap('canModerateUsers') &&
-                           canModerateTarget(userId) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'penaltyPoints', 'lastGiftNote', 'updatedBy', 'updatedAtMs', 'updatedAt'
-                           ])
-                         )
-                       );
+                       canWriteAdminGrantUpdate(userId, incoming(), existing());
 
       allow delete: if isValidId(userId) && isSuperAdmin();
     }
@@ -1919,7 +1952,7 @@ service cloud.firestore {
       allow delete: if isValidId(commentId) &&
                        isSignedIn() &&
                        (
-                         (existing().authorId == request.auth.uid && !isAppBlocked(request.auth.uid) && !isCommentBlocked(request.auth.uid)) ||
+                         (existing().authorId == request.auth.uid && !isCommentActionBlocked(request.auth.uid)) ||
                          hasAdminCap('canModerateUsers') || hasAdminCap('canManageReports')
                        );
 
@@ -2251,10 +2284,7 @@ service cloud.firestore {
                        (
                          isOwner(userId) ||
                          hasAdminCap('canManageEconomy') ||
-                         hasAdminCap('canGrantRewards') ||
-                         (!isAppBlocked(request.auth.uid) &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['receivedGiftsCount', 'availableBalance', 'publicBalanceSort', 'updatedAtMs', 'updatedAt']) &&
-                          incoming().receivedGiftsCount == existing().receivedGiftsCount + 1)
+                         hasAdminCap('canGrantRewards')
                        );
       allow delete: if isValidId(userId) && (isOwner(userId) || isSuperAdmin());
     }
@@ -2286,7 +2316,8 @@ service cloud.firestore {
     match /point_gifts/{giftId} {
       allow get: if isValidId(giftId) && isSignedIn() &&
                     (resource.data.senderId == request.auth.uid || resource.data.receiverId == request.auth.uid || hasAdminCap('canViewAuditLogs') || hasAdminCap('canManageEconomy'));
-      allow list: if isSignedIn();
+      allow list: if isSignedIn() &&
+                     (resource.data.senderId == request.auth.uid || resource.data.receiverId == request.auth.uid || hasAdminCap('canViewAuditLogs') || hasAdminCap('canManageEconomy'));
       allow create: if isValidId(giftId) &&
                        isSignedIn() &&
                        incoming().keys().hasOnly([
@@ -2320,6 +2351,9 @@ service cloud.firestore {
                          hasAdminCap('canManageEconomy') ||
                          (!isAppBlocked(request.auth.uid) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['options', 'totalVotes', 'updatedAtMs', 'updatedAt']) &&
+                          incoming().options is list &&
+                          incoming().options.size() == existing().options.size() &&
+                          incoming().totalVotes is int &&
                           incoming().totalVotes > existing().totalVotes &&
                           (incoming().totalVotes - existing().totalVotes) <= existing().maxVotesPerUser)
                        );
@@ -2330,7 +2364,8 @@ service cloud.firestore {
     match /poll_votes/{voteId} {
       allow get: if isValidId(voteId) && isSignedIn() &&
                     (resource.data.userId == request.auth.uid || hasAdminCap('canManageEconomy') || hasAdminCap('canViewAuditLogs'));
-      allow list: if isSignedIn();
+      allow list: if isSignedIn() &&
+                     (resource.data.userId == request.auth.uid || hasAdminCap('canManageEconomy') || hasAdminCap('canViewAuditLogs'));
       allow create: if isValidId(voteId) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
                        incoming().voteId == voteId &&
                        incoming().userId == request.auth.uid &&
@@ -2368,7 +2403,8 @@ service cloud.firestore {
     match /event_entries/{entryId} {
       allow get: if isValidId(entryId) && isSignedIn() &&
                     (resource.data.userId == request.auth.uid || hasAdminCap('canManageEconomy') || hasAdminCap('canManageEvents') || hasAdminCap('canViewAuditLogs'));
-      allow list: if isSignedIn();
+      allow list: if isSignedIn() &&
+                     (resource.data.userId == request.auth.uid || hasAdminCap('canManageEconomy') || hasAdminCap('canManageEvents') || hasAdminCap('canViewAuditLogs'));
       allow create: if isValidId(entryId) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
                        incoming().entryId == entryId &&
                        incoming().userId == request.auth.uid &&
@@ -2396,7 +2432,15 @@ service cloud.firestore {
                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'badgeLabel', 'accentColorHex', 'internalEventNote', 'maxMembers', 'updatedAtMs', 'updatedAt']) &&
                           incoming().maxMembers >= existing().maxMembers && incoming().maxMembers <= 500) ||
                          (incoming().diff(existing()).affectedKeys().hasOnly(['membersCount', 'updatedAtMs', 'updatedAt']) &&
-                          (incoming().membersCount == existing().membersCount + 1 || (existing().membersCount > 1 && incoming().membersCount == existing().membersCount - 1)))
+                          (
+                            (incoming().membersCount == existing().membersCount + 1 &&
+                             !exists(/databases/$(database)/documents/club_memberships/$(clubId + '__' + request.auth.uid)) &&
+                             existsAfter(/databases/$(database)/documents/club_memberships/$(clubId + '__' + request.auth.uid))) ||
+                            (existing().membersCount > 1 &&
+                             incoming().membersCount == existing().membersCount - 1 &&
+                             exists(/databases/$(database)/documents/club_memberships/$(clubId + '__' + request.auth.uid)) &&
+                             !existsAfter(/databases/$(database)/documents/club_memberships/$(clubId + '__' + request.auth.uid)))
+                          ))
                        );
       allow delete: if isValidId(clubId) && (hasAdminCap('canManageEconomy') || hasAdminCap('canModerateUsers') || (isSignedIn() && existing().ownerId == request.auth.uid));
     }
@@ -2408,7 +2452,12 @@ service cloud.firestore {
                        incoming().membershipId == membershipId &&
                        incoming().userId == request.auth.uid &&
                        membershipId == incoming().clubId + '__' + request.auth.uid &&
-                       incoming().role in ['OWNER', 'MODERATOR', 'MEMBER'] &&
+                       (
+                         incoming().role == 'MEMBER' ||
+                         (incoming().role == 'OWNER' &&
+                          existsAfter(/databases/$(database)/documents/community_clubs/$(incoming().clubId)) &&
+                          getAfter(/databases/$(database)/documents/community_clubs/$(incoming().clubId)).data.ownerId == request.auth.uid)
+                       ) &&
                        isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
       allow update: if false;
       allow delete: if isValidId(membershipId) && isSignedIn() && (existing().userId == request.auth.uid || hasAdminCap('canModerateUsers'));
@@ -2428,7 +2477,10 @@ service cloud.firestore {
                          (!isAppBlocked(request.auth.uid) &&
                           existing().status == 'ACTIVE' &&
                           incoming().status == 'ACTIVE' &&
+                          (!('endsAtMs' in existing()) || existing().endsAtMs == 0 || request.time.toMillis() < existing().endsAtMs) &&
                           incoming().highestBidderId == request.auth.uid &&
+                          incoming().highestBidderName is string && incoming().highestBidderName.size() <= 40 &&
+                          incoming().currentBid is int && incoming().currentBid <= 500000 &&
                           incoming().bidsCount == existing().bidsCount + 1 &&
                           ((existing().bidsCount == 0 && incoming().currentBid >= existing().startingBid) ||
                            (existing().bidsCount > 0 && incoming().currentBid >= existing().currentBid + existing().minIncrement)) &&
@@ -2443,7 +2495,11 @@ service cloud.firestore {
       allow create: if isValidId(bidId) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
                        incoming().bidId == bidId &&
                        incoming().bidderId == request.auth.uid &&
+                       incoming().auctionId is string && isValidId(incoming().auctionId) &&
                        incoming().amount is int && incoming().amount >= 1 && incoming().amount <= 500000 &&
+                       existsAfter(/databases/$(database)/documents/auctions/$(incoming().auctionId)) &&
+                       getAfter(/databases/$(database)/documents/auctions/$(incoming().auctionId)).data.highestBidderId == request.auth.uid &&
+                       getAfter(/databases/$(database)/documents/auctions/$(incoming().auctionId)).data.currentBid == incoming().amount &&
                        isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
       allow update, delete: if false;
     }

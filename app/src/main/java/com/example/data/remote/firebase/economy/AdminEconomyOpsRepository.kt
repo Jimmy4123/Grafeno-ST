@@ -217,7 +217,7 @@ class AdminEconomyOpsRepository(
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
             if (!exists) map["createdAt"] = FieldValue.serverTimestamp()
-            ref.set(map).await()
+            ref.set(map, com.google.firebase.firestore.SetOptions.merge()).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -248,7 +248,7 @@ class AdminEconomyOpsRepository(
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
             if (!exists) map["createdAt"] = FieldValue.serverTimestamp()
-            ref.set(map).await()
+            ref.set(map, com.google.firebase.firestore.SetOptions.merge()).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -257,9 +257,14 @@ class AdminEconomyOpsRepository(
         }
     }
 
-    suspend fun deleteMission(missionId: String): Result<Unit> = runCatching {
+    suspend fun deleteMission(missionId: String): Result<Unit> = try {
         db.collection(EconomyDocKeys.MISSIONS).document(missionId).delete().await()
-    }.map { }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
 
     suspend fun savePoll(poll: CommunityPoll, actorEmail: String): Result<Unit> {
         val docId = EconomyDocKeys.safeId(poll.pollId.ifBlank { "poll_${UUID.randomUUID().toString().take(8)}" }, 64)
@@ -291,7 +296,7 @@ class AdminEconomyOpsRepository(
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
             if (!exists) map["createdAt"] = FieldValue.serverTimestamp()
-            ref.set(map).await()
+            ref.set(map, com.google.firebase.firestore.SetOptions.merge()).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -300,9 +305,14 @@ class AdminEconomyOpsRepository(
         }
     }
 
-    suspend fun deletePoll(pollId: String): Result<Unit> = runCatching {
+    suspend fun deletePoll(pollId: String): Result<Unit> = try {
         db.collection(EconomyDocKeys.POLLS).document(pollId).delete().await()
-    }.map { }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
 
     suspend fun saveEvent(event: ExclusiveEvent, actorEmail: String): Result<Unit> {
         val docId = EconomyDocKeys.safeId(event.eventId.ifBlank { "evt_${UUID.randomUUID().toString().take(8)}" }, 64)
@@ -329,7 +339,7 @@ class AdminEconomyOpsRepository(
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
             if (!exists) map["createdAt"] = FieldValue.serverTimestamp()
-            ref.set(map).await()
+            ref.set(map, com.google.firebase.firestore.SetOptions.merge()).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -338,9 +348,14 @@ class AdminEconomyOpsRepository(
         }
     }
 
-    suspend fun deleteEvent(eventId: String): Result<Unit> = runCatching {
+    suspend fun deleteEvent(eventId: String): Result<Unit> = try {
         db.collection(EconomyDocKeys.EVENTS).document(eventId).delete().await()
-    }.map { }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
 
     suspend fun saveAuction(auction: AuctionListing, actorEmail: String): Result<Unit> {
         val docId = EconomyDocKeys.safeId(auction.auctionId.ifBlank { "auc_${UUID.randomUUID().toString().take(8)}" }, 64)
@@ -356,7 +371,7 @@ class AdminEconomyOpsRepository(
                 "rarityLabel" to auction.rarityLabel.take(30),
                 "accentColorHex" to normalizeHexColor(auction.accentColorHex, "#A78BFA"),
                 "startingBid" to auction.startingBid.toLong().coerceIn(1L, 500_000L),
-                "currentBid" to auction.currentBid.toLong().coerceIn(1L, 500_000L),
+                "currentBid" to auction.currentBid.toLong().coerceIn(0L, 500_000L),
                 "minIncrement" to auction.minIncrement.toLong().coerceIn(1L, 50_000L),
                 "highestBidderId" to auction.highestBidderId,
                 "highestBidderName" to auction.highestBidderName,
@@ -370,7 +385,7 @@ class AdminEconomyOpsRepository(
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
             if (!exists) map["createdAt"] = FieldValue.serverTimestamp()
-            ref.set(map).await()
+            ref.set(map, com.google.firebase.firestore.SetOptions.merge()).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -463,7 +478,12 @@ class AdminEconomyOpsRepository(
         }
     }
 
-    suspend fun deleteClubAsAdmin(clubId: String): Result<Unit> = runCatching {
+    suspend fun deleteClubAsAdmin(clubId: String): Result<Unit> = try {
         db.collection(EconomyDocKeys.CLUBS).document(clubId).delete().await()
-    }.map { }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
 }

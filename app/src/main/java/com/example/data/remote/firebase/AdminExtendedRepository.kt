@@ -541,18 +541,43 @@ class AdminExtendedRepository(
             return AccountPointsBreakdown(userId = uid, errorMessage = "Cuenta sin UID sincronizado.")
         }
         return try {
-            val walletSnap = runCatching {
+            val readErrors = mutableListOf<String>()
+            val walletSnap = try {
                 db.collection("users").document(uid).collection("store_wallet").document("state").get().await()
-            }.getOrNull()
-            val claimsSnap = runCatching {
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                readErrors.add("billetera")
+                Log.w(TAG, "Breakdown wallet read failed for $uid: ${e.message}")
+                null
+            }
+            val claimsSnap = try {
                 db.collection("users").document(uid).collection("point_claims").document("state").get().await()
-            }.getOrNull()
-            val grantSnap = runCatching {
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                readErrors.add("actividad")
+                Log.w(TAG, "Breakdown claims read failed for $uid: ${e.message}")
+                null
+            }
+            val grantSnap = try {
                 db.collection("admin_grants").document(uid).get().await()
-            }.getOrNull()
-            val redemptionsSnap = runCatching {
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                readErrors.add("ajustes admin")
+                Log.w(TAG, "Breakdown grants read failed for $uid: ${e.message}")
+                null
+            }
+            val redemptionsSnap = try {
                 db.collection("code_redemptions").whereEqualTo("userId", uid).get().await()
-            }.getOrNull()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                readErrors.add("códigos")
+                Log.w(TAG, "Breakdown redemptions read failed for $uid: ${e.message}")
+                null
+            }
 
             val spent = walletSnap?.getLong("spentPoints")?.toInt()?.coerceAtLeast(0) ?: 0
             @Suppress("UNCHECKED_CAST")
@@ -578,6 +603,12 @@ class AdminExtendedRepository(
                 (it.getLong("bonusPoints") ?: 0L).coerceAtLeast(0L)
             }?.toInt() ?: 0
 
+            val partialWarning = if (readErrors.isNotEmpty()) {
+                "Lectura incompleta (${readErrors.joinToString(", ")})."
+            } else {
+                null
+            }
+
             AccountPointsBreakdown(
                 userId = uid,
                 welcomeBonus = economyConfig.welcomeBonus.coerceAtLeast(0),
@@ -589,6 +620,7 @@ class AdminExtendedRepository(
                 ownedItemsCount = ownedCount,
                 giftedItemIds = gifted,
                 isLoading = false,
+                errorMessage = partialWarning,
             )
         } catch (ce: CancellationException) {
             throw ce

@@ -64,6 +64,8 @@ data class EncodedAnimatedMedia(
 object AnimatedMediaProcessor {
 
     private const val MAX_INPUT_BYTES = 18 * 1024 * 1024 // 18 MB safety cap
+    private const val MAX_DECODE_SIDE_PX = 2048
+    private const val MAX_DECODE_PIXELS = 2048L * 2048L
 
     private data class CompressionStep(
         val sidePx: Int,
@@ -435,6 +437,9 @@ object AnimatedMediaProcessor {
         val movie = Movie.decodeByteArray(gifBytes, 0, gifBytes.size) ?: return emptyList()
         val mw = movie.width().coerceAtLeast(1)
         val mh = movie.height().coerceAtLeast(1)
+        if (mw > MAX_DECODE_SIDE_PX || mh > MAX_DECODE_SIDE_PX || mw.toLong() * mh.toLong() > MAX_DECODE_PIXELS) {
+            return emptyList()
+        }
         val totalDur = movie.duration().takeIf { it > 0 } ?: durationMs.coerceAtLeast(1000)
         val windowDur = min(durationMs, totalDur).coerceAtLeast(200)
         val perFrameMs = (windowDur.toFloat() / targetFrameCount.toFloat()).roundToInt().coerceAtLeast(50)

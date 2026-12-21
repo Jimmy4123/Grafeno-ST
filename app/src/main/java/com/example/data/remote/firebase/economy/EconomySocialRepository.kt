@@ -135,6 +135,7 @@ class EconomySocialRepository(
         senderIsSanctioned: Boolean,
         policy: GiftLimitPolicy,
         seasonId: String,
+        expectedWalletExtNetDelta: Int = Int.MIN_VALUE,
     ): Result<Boolean> {
         val nowMs = System.currentTimeMillis()
         val dayKey = EconomyDocKeys.todayKeyUtc(nowMs)
@@ -153,14 +154,25 @@ class EconomySocialRepository(
             db.runTransaction { tx ->
                 val sLimitSnap = tx.get(sLimitRef)
                 val rLimitSnap = tx.get(rLimitRef)
+                val sWalletSnap = tx.get(sWalletRef)
+                val rWalletSnap = tx.get(rWalletRef)
                 val sLimit = sLimitSnap.toObject(GiftDailyLimitDoc::class.java)?.toDomain()
                 val rLimit = rLimitSnap.toObject(GiftDailyLimitDoc::class.java)?.toDomain()
+                val sWallet = sWalletSnap.toObject(EconomyWalletExtDoc::class.java)?.toDomain()
+                    ?: EconomyWalletExt(userId = senderId, seasonId = seasonId)
+                val rWallet = rWalletSnap.toObject(EconomyWalletExtDoc::class.java)?.toDomain()
+                    ?: EconomyWalletExt(userId = receiverId, seasonId = seasonId)
+                val liveSenderBalance = if (expectedWalletExtNetDelta != Int.MIN_VALUE) {
+                    (senderAvailableBalance + (sWallet.netAvailableDelta - expectedWalletExtNetDelta)).coerceAtLeast(0)
+                } else {
+                    senderAvailableBalance
+                }
 
                 when (val check = GiftAntiFraudValidator.validate(
                     senderId = senderId,
                     receiverId = receiverId,
                     amountPoints = amountPoints,
-                    senderAvailableBalance = senderAvailableBalance,
+                    senderAvailableBalance = liveSenderBalance,
                     senderIsSanctioned = senderIsSanctioned,
                     senderLimitState = sLimit,
                     receiverLimitState = rLimit,
@@ -174,13 +186,6 @@ class EconomySocialRepository(
                         anomalyReason = check.anomalyReason
                     }
                 }
-
-                val sWalletSnap = tx.get(sWalletRef)
-                val rWalletSnap = tx.get(rWalletRef)
-                val sWallet = sWalletSnap.toObject(EconomyWalletExtDoc::class.java)?.toDomain()
-                    ?: EconomyWalletExt(userId = senderId, seasonId = seasonId)
-                val rWallet = rWalletSnap.toObject(EconomyWalletExtDoc::class.java)?.toDomain()
-                    ?: EconomyWalletExt(userId = receiverId, seasonId = seasonId)
 
                 tx.set(
                     giftRef,
@@ -242,7 +247,7 @@ class EconomySocialRepository(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
                 if (!sLimitSnap.exists()) sLimitMap["createdAt"] = FieldValue.serverTimestamp()
-                tx.set(sLimitRef, sLimitMap)
+                tx.set(sLimitRef, sLimitMap, com.google.firebase.firestore.SetOptions.merge())
 
                 if (rLimitSnap.exists()) {
                     tx.update(
@@ -278,7 +283,7 @@ class EconomySocialRepository(
                             userId = senderId,
                             type = EconomyLedgerType.GIFT_SENT,
                             amountDelta = -amountPoints,
-                            balanceAfter = (senderAvailableBalance - amountPoints).coerceAtLeast(0),
+                            balanceAfter = (liveSenderBalance - amountPoints).coerceAtLeast(0),
                             lifetimeAfter = 0,
                             referenceId = giftId,
                             note = "${badgeType.label} para $receiverName".take(180),
@@ -307,7 +312,7 @@ class EconomySocialRepository(
             }.await()
 
             if (anomalyFlagged) {
-                runCatching {
+                try {
                     val alertId = EconomyDocKeys.safeId("alert_gift_${UUID.randomUUID().toString().take(12)}")
                     db.collection(EconomyDocKeys.SECURITY_ALERTS).document(alertId).set(
                         mapOf(
@@ -324,6 +329,10 @@ class EconomySocialRepository(
                             "updatedAt" to FieldValue.serverTimestamp(),
                         ),
                     ).await()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    // Alert emission is best-effort after gift commit.
                 }
             }
             Result.success(anomalyFlagged)
@@ -384,6 +393,7 @@ class EconomySocialRepository(
         createCost: Int,
         availableBalance: Int,
         seasonId: String,
+        expectedWalletExtNetDelta: Int = Int.MIN_VALUE,
     ): Result<String> {
         if (ownerId.isBlank()) return Result.failure(IllegalArgumentException("Inicia sesión para crear un club."))
         val cleanName = name.trim()
@@ -405,6 +415,14 @@ class EconomySocialRepository(
                 val wSnap = tx.get(wRef)
                 val wallet = wSnap.toObject(EconomyWalletExtDoc::class.java)?.toDomain()
                     ?: EconomyWalletExt(userId = ownerId, seasonId = seasonId)
+                val liveAvailable = if (expectedWalletExtNetDelta != Int.MIN_VALUE) {
+                    (availableBalance + (wallet.netAvailableDelta - expectedWalletExtNetDelta)).coerceAtLeast(0)
+                } else {
+                    availableBalance
+                }
+                if (safeCost > liveAvailable) {
+                    throw IllegalStateException("Saldo insuficiente ($liveAvailable pts disponibles).")
+                }
                 val cleanBadge = badgeLabel.trim().uppercase().take(4).ifBlank { cleanName.take(2).uppercase() }
 
                 tx.set(
@@ -460,7 +478,7 @@ class EconomySocialRepository(
                                 userId = ownerId,
                                 type = EconomyLedgerType.CLUB_CREATE,
                                 amountDelta = -safeCost,
-                                balanceAfter = (availableBalance - safeCost).coerceAtLeast(0),
+                                balanceAfter = (liveAvailable - safeCost).coerceAtLeast(0),
                                 lifetimeAfter = 0,
                                 referenceId = clubId,
                                 note = "Creación: $cleanName".take(180),
@@ -546,11 +564,13 @@ class EconomySocialRepository(
         val membershipId = ClubMembership.docId(club.clubId, userId)
         val memRef = db.collection(EconomyDocKeys.CLUB_MEMBERSHIPS).document(membershipId)
         val clubRef = db.collection(EconomyDocKeys.CLUBS).document(club.clubId)
+        val wRef = walletExtRef(userId)
         val nowMs = System.currentTimeMillis()
         return try {
             db.runTransaction { tx ->
                 if (!tx.get(memRef).exists()) return@runTransaction
                 val cSnap = tx.get(clubRef)
+                val wSnap = tx.get(wRef)
                 if (cSnap.exists()) {
                     val count = cSnap.getLong("membersCount")?.toInt() ?: 1
                     if (count > 1) {
@@ -563,6 +583,18 @@ class EconomySocialRepository(
                             ),
                         )
                     }
+                }
+                if (wSnap.exists() && wSnap.getString("activeClubId") == club.clubId) {
+                    tx.update(
+                        wRef,
+                        mapOf(
+                            "activeClubId" to "",
+                            "activeClubName" to "",
+                            "activeClubBadge" to "",
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
                 }
                 tx.delete(memRef)
             }.await()
@@ -581,6 +613,7 @@ class EconomySocialRepository(
         addedSlots: Int = 15,
         availableBalance: Int,
         seasonId: String,
+        expectedWalletExtNetDelta: Int = Int.MIN_VALUE,
     ): Result<Unit> {
         if (cost > availableBalance) {
             return Result.failure(IllegalStateException("Saldo insuficiente ($availableBalance pts disponibles)."))
@@ -594,6 +627,16 @@ class EconomySocialRepository(
                 val cSnap = tx.get(clubRef)
                 val wSnap = tx.get(wRef)
                 if (!cSnap.exists()) throw IllegalStateException("Club no encontrado.")
+                val wallet = wSnap.toObject(EconomyWalletExtDoc::class.java)?.toDomain()
+                    ?: EconomyWalletExt(userId = ownerId, seasonId = seasonId)
+                val liveAvailable = if (expectedWalletExtNetDelta != Int.MIN_VALUE) {
+                    (availableBalance + (wallet.netAvailableDelta - expectedWalletExtNetDelta)).coerceAtLeast(0)
+                } else {
+                    availableBalance
+                }
+                if (cost > liveAvailable) {
+                    throw IllegalStateException("Saldo insuficiente ($liveAvailable pts disponibles).")
+                }
                 val max = (cSnap.getLong("maxMembers")?.toInt() ?: club.maxMembers) + addedSlots
                 tx.update(
                     clubRef,
@@ -603,8 +646,6 @@ class EconomySocialRepository(
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
                 )
-                val wallet = wSnap.toObject(EconomyWalletExtDoc::class.java)?.toDomain()
-                    ?: EconomyWalletExt(userId = ownerId, seasonId = seasonId)
                 tx.set(
                     wRef,
                     EconomyWalletExtDoc.toFullMap(
@@ -620,7 +661,7 @@ class EconomySocialRepository(
                             userId = ownerId,
                             type = EconomyLedgerType.CLUB_EXPAND,
                             amountDelta = -cost,
-                            balanceAfter = (availableBalance - cost).coerceAtLeast(0),
+                            balanceAfter = (liveAvailable - cost).coerceAtLeast(0),
                             lifetimeAfter = 0,
                             referenceId = club.clubId,
                             note = "Expansión +$addedSlots cupos: ${club.name}".take(180),
@@ -688,6 +729,7 @@ class EconomySocialRepository(
         isSanctioned: Boolean,
         minIncrementPercent: Float,
         seasonId: String,
+        expectedWalletExtNetDelta: Int = Int.MIN_VALUE,
     ): Result<Unit> {
         val aRef = db.collection(EconomyDocKeys.AUCTIONS).document(auctionId)
         val bidId = EconomyDocKeys.safeId("bid_${UUID.randomUUID().toString().take(14)}")
@@ -703,11 +745,20 @@ class EconomySocialRepository(
                 val listing = aSnap.toObject(AuctionListingDoc::class.java)?.toDomain()
                     ?: throw IllegalStateException("No se pudo leer la subasta.")
 
+                val myWalletSnap = tx.get(myWalletRef)
+                val myWallet = myWalletSnap.toObject(EconomyWalletExtDoc::class.java)?.toDomain()
+                    ?: EconomyWalletExt(userId = bidderId, seasonId = seasonId)
+                val liveBidderBalance = if (expectedWalletExtNetDelta != Int.MIN_VALUE) {
+                    (availableBalance + (myWallet.netAvailableDelta - expectedWalletExtNetDelta)).coerceAtLeast(0)
+                } else {
+                    availableBalance
+                }
+
                 val valid = when (val check = AuctionBidValidator.validate(
                     listing = listing,
                     bidderId = bidderId,
                     bidAmount = bidAmount,
-                    bidderAvailableBalance = availableBalance,
+                    bidderAvailableBalance = liveBidderBalance,
                     isSanctioned = isSanctioned,
                     nowMs = nowMs,
                     minIncrementPercent = minIncrementPercent,
@@ -715,10 +766,6 @@ class EconomySocialRepository(
                     is AuctionBidValidationResult.Rejected -> throw IllegalStateException(check.message)
                     is AuctionBidValidationResult.Valid -> check
                 }
-
-                val myWalletSnap = tx.get(myWalletRef)
-                val myWallet = myWalletSnap.toObject(EconomyWalletExtDoc::class.java)?.toDomain()
-                    ?: EconomyWalletExt(userId = bidderId, seasonId = seasonId)
 
                 val prevSnap = if (valid.displacedBidderId.isNotBlank() && valid.refundAmount > 0) {
                     tx.get(walletExtRef(valid.displacedBidderId))
@@ -769,7 +816,7 @@ class EconomySocialRepository(
                             userId = bidderId,
                             type = EconomyLedgerType.AUCTION_BID,
                             amountDelta = -valid.amount,
-                            balanceAfter = (availableBalance - valid.amount).coerceAtLeast(0),
+                            balanceAfter = (liveBidderBalance - valid.amount).coerceAtLeast(0),
                             lifetimeAfter = 0,
                             referenceId = auctionId,
                             note = "Oferta en subasta: ${listing.title}".take(180),

@@ -250,6 +250,7 @@ class EconomyHubViewModel(
                 votesToAdd = votes,
                 availableBalance = snapshot.availablePoints,
                 seasonId = activeSeason.value.seasonId,
+                expectedWalletExtNetDelta = snapshot.walletExt.netAvailableDelta,
             )
         }
     }
@@ -270,6 +271,7 @@ class EconomyHubViewModel(
                 predictionNote = predictionNote,
                 availableBalance = snapshot.availablePoints,
                 seasonId = activeSeason.value.seasonId,
+                expectedWalletExtNetDelta = snapshot.walletExt.netAvailableDelta,
             )
         }
     }
@@ -299,6 +301,7 @@ class EconomyHubViewModel(
                 senderIsSanctioned = isSanctioned,
                 policy = economyConfig.value.toGiftLimitPolicy(),
                 seasonId = activeSeason.value.seasonId,
+                expectedWalletExtNetDelta = snapshot.walletExt.netAvailableDelta,
             ).map { Unit }
         }
     }
@@ -324,6 +327,7 @@ class EconomyHubViewModel(
                 createCost = cost,
                 availableBalance = snapshot.availablePoints,
                 seasonId = activeSeason.value.seasonId,
+                expectedWalletExtNetDelta = snapshot.walletExt.netAvailableDelta,
             ).map { Unit }
         }
     }
@@ -352,6 +356,7 @@ class EconomyHubViewModel(
                 cost = cost,
                 availableBalance = snapshot.availablePoints,
                 seasonId = activeSeason.value.seasonId,
+                expectedWalletExtNetDelta = snapshot.walletExt.netAvailableDelta,
             )
         }
     }
@@ -374,6 +379,7 @@ class EconomyHubViewModel(
                 isSanctioned = isSanctioned,
                 minIncrementPercent = economyConfig.value.auctionMinIncrementPercent,
                 seasonId = activeSeason.value.seasonId,
+                expectedWalletExtNetDelta = snapshot.walletExt.netAvailableDelta,
             )
         }
     }

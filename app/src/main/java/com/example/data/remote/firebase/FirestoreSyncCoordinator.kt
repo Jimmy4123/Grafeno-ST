@@ -194,6 +194,18 @@ class FirestoreSyncCoordinator(
         }
     }
 
+    fun stopSessionListenersAsync(expectedUserId: String? = null) {
+        scope.launch {
+            sessionMutex.withLock {
+                if (expectedUserId != null && activeUid != expectedUserId) {
+                    return@withLock
+                }
+                stopListenersLocked()
+                activeUid = null
+            }
+        }
+    }
+
     suspend fun deleteAccountData(userId: String): Result<Unit> =
         sessionMutex.withLock {
             stopListenersLocked()

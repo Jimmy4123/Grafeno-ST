@@ -122,17 +122,10 @@ object RemoteMediaDurationProbe {
     }
 
     private fun readRemoteDurationMs(url: String): Long? = runCatching {
-        val safeUrl = UrlSecurity.validatePublicHttpsUrl(url) ?: return@runCatching null
-        val host = java.net.URI(safeUrl).host ?: return@runCatching null
-        val addresses = InetAddress.getAllByName(host)
-        if (addresses.isEmpty() || addresses.any { !UrlSecurity.isPublicResolvedAddress(it) }) {
-            return@runCatching null
-        }
+        val cleanFetchUrl = UrlSecurity.resolvePublicHttpsNoRedirect(url) ?: return@runCatching null
 
         val retriever = MediaMetadataRetriever()
         try {
-            // Strip client-only #video hint fragment before passing to native media retriever
-            val cleanFetchUrl = safeUrl.substringBefore('#')
             retriever.setDataSource(cleanFetchUrl, emptyMap())
             retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
         } finally {

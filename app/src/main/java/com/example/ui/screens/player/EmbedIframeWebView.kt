@@ -412,7 +412,17 @@ fun EmbedIframeWebView(
                     )
                     if (!didTriggerError && shouldFail) {
                         didTriggerError = true
-                        currentOnEmbedFailed("Error de red en servidor (${desc.ifBlank { error?.errorCode }})", 408)
+                        val mappedStatus = when (error?.errorCode) {
+                            WebViewClient.ERROR_TIMEOUT -> 408
+                            WebViewClient.ERROR_HOST_LOOKUP -> 502
+                            WebViewClient.ERROR_CONNECT,
+                            WebViewClient.ERROR_IO,
+                            -> 503
+                            WebViewClient.ERROR_FAILED_SSL_HANDSHAKE -> 495
+                            WebViewClient.ERROR_FILE_NOT_FOUND -> 404
+                            else -> 500
+                        }
+                        currentOnEmbedFailed("Error de red en servidor (${desc.ifBlank { error?.errorCode }})", mappedStatus)
                     }
                 }
 

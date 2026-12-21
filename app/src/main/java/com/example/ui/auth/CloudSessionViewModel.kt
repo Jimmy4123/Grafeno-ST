@@ -29,9 +29,7 @@ class CloudSessionViewModel(
     }
 
     override fun onCleared() {
-        viewModelScope.launch {
-            syncCoordinator.stopSessionListeners()
-        }
+        syncCoordinator.stopSessionListenersAsync(expectedUserId = currentUserId)
         super.onCleared()
     }
 

@@ -540,7 +540,7 @@ class FirestoreSyncRepository(
                 runCatching { publicProfileRef.delete().await() }
             }
 
-            // 3. Best-effort cleanup of user-authored community presets & episode comments
+            // 3. Best-effort cleanup of user-authored community presets, episode comments, club memberships & owned clubs
             currentPath = "community_cosmetics"
             runCatching {
                 val cosmeticDocs = db.collection("community_cosmetics")
@@ -569,21 +569,60 @@ class FirestoreSyncRepository(
                 }
             }
 
-            // 4. Atomic teardown batch: delete protected subcollections alongside users/{uid}
+            currentPath = "club_memberships"
+            runCatching {
+                val membershipDocs = db.collection("club_memberships")
+                    .whereEqualTo("userId", uid)
+                    .get()
+                    .await()
+                    .documents
+                membershipDocs.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
+
+            currentPath = "community_clubs"
+            runCatching {
+                val ownedClubDocs = db.collection("community_clubs")
+                    .whereEqualTo("ownerId", uid)
+                    .get()
+                    .await()
+                    .documents
+                ownedClubDocs.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
+
+            // 4. Atomic teardown batch: delete protected subcollections alongside users/{uid}.
+            // Do not swallow read failures here: deleting users/{uid} while protected docs remain
+            // leaves those docs permanently undeletable under the current security rules.
             currentPath = "users/$uid"
             val userSnap = userDocRef.get().await()
             if (userSnap.exists()) {
-                val walletDocs = runCatching { userDocRef.collection("store_wallet").get().await().documents }.getOrDefault(emptyList())
-                val claimDocs = runCatching { userDocRef.collection("point_claims").get().await().documents }.getOrDefault(emptyList())
-                val receiptDocs = runCatching { userDocRef.collection("purchase_receipts").get().await().documents }.getOrDefault(emptyList())
-                val economyLedgerDocs = runCatching { userDocRef.collection("economy_ledger").get().await().documents }.getOrDefault(emptyList())
-                val economyWalletDocs = runCatching { userDocRef.collection("economy_wallet_ext").get().await().documents }.getOrDefault(emptyList())
-                val missionClaimDocs = runCatching { userDocRef.collection("mission_claims").get().await().documents }.getOrDefault(emptyList())
-                val giftLimitDocs = runCatching { userDocRef.collection("gift_limits").get().await().documents }.getOrDefault(emptyList())
+                currentPath = "users/$uid/store_wallet"
+                val walletDocs = userDocRef.collection("store_wallet").get().await().documents
+                currentPath = "users/$uid/point_claims"
+                val claimDocs = userDocRef.collection("point_claims").get().await().documents
+                currentPath = "users/$uid/purchase_receipts"
+                val receiptDocs = userDocRef.collection("purchase_receipts").get().await().documents
+                currentPath = "users/$uid/economy_ledger"
+                val economyLedgerDocs = userDocRef.collection("economy_ledger").get().await().documents
+                currentPath = "users/$uid/economy_wallet_ext"
+                val economyWalletDocs = userDocRef.collection("economy_wallet_ext").get().await().documents
+                currentPath = "users/$uid/mission_claims"
+                val missionClaimDocs = userDocRef.collection("mission_claims").get().await().documents
+                currentPath = "users/$uid/gift_limits"
+                val giftLimitDocs = userDocRef.collection("gift_limits").get().await().documents
+                currentPath = "comment_rate_limits/$uid"
                 val rateLimitRef = db.collection("comment_rate_limits").document(uid)
-                val rateLimitExists = runCatching { rateLimitRef.get().await().exists() }.getOrDefault(false)
+                val rateLimitExists = rateLimitRef.get().await().exists()
+                currentPath = "economy_leaderboards/$uid"
                 val economyLeaderboardRef = db.collection("economy_leaderboards").document(uid)
-                val economyLeaderboardExists = runCatching { economyLeaderboardRef.get().await().exists() }.getOrDefault(false)
+                val economyLeaderboardExists = economyLeaderboardRef.get().await().exists()
 
                 val refsToDelete = buildList {
                     walletDocs.forEach { add(it.reference) }
@@ -595,8 +634,16 @@ class FirestoreSyncRepository(
                     giftLimitDocs.forEach { add(it.reference) }
                     if (rateLimitExists) add(rateLimitRef)
                     if (economyLeaderboardExists) add(economyLeaderboardRef)
-                }.take(490)
+                }
 
+                // Firestore batches allow at most 500 writes including users/{uid}.
+                if (refsToDelete.size >= 500) {
+                    throw IllegalStateException(
+                        "La cuenta tiene demasiados registros protegidos (${refsToDelete.size}) para borrarse en un solo lote atómico. Requiere limpieza desde servidor."
+                    )
+                }
+
+                currentPath = "users/$uid"
                 val finalBatch = db.batch()
                 refsToDelete.forEach { finalBatch.delete(it) }
                 finalBatch.delete(userDocRef)

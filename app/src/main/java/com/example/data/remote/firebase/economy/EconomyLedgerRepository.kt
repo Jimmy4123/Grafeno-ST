@@ -143,7 +143,10 @@ class EconomyLedgerRepository(
         return try {
             val ref = leaderboardRef(entry.userId)
             val exists = ref.get().await().exists()
-            ref.set(EconomyLeaderboardDoc.toMap(entry, includeCreatedAt = !exists)).await()
+            ref.set(
+                EconomyLeaderboardDoc.toMap(entry, includeCreatedAt = !exists),
+                com.google.firebase.firestore.SetOptions.merge(),
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

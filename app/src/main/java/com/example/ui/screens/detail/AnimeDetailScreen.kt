@@ -126,7 +126,7 @@ fun AnimeDetailScreen(
                 ) {
                     CircularProgressIndicator(color = preset.primaryAccent)
                     Text(
-                        text = "Extrayendo ficha desde animeav1.com…",
+                        text = "Cargando ficha…",
                         style = MaterialTheme.typography.bodyMedium,
                         color = KoriPalette.TextSecondary,
                     )

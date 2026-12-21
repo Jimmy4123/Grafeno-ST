@@ -1,6 +1,7 @@
 package com.example.data.remote.firebase
 
 import android.content.Context
+import android.util.Log
 import com.example.R
 import com.example.domain.model.AdminAccessPolicy
 import com.example.domain.model.AdminAccessState
@@ -58,9 +59,14 @@ internal suspend fun resolveAdminAccessState(
             actorEmail = email,
         )
     }
-    val roleSnap = runCatching {
+    val roleSnap = try {
         db.collection("admin_roles").document(sanitizeFirestoreDocId(user.uid)).get().await()
-    }.getOrNull()
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (e: Exception) {
+        Log.w("AdminAccess", "Failed to read admin role for ${user.uid}: ${e.message}")
+        null
+    }
     val role = if (roleSnap?.exists() == true) {
         roleSnap.toObject(
             AdminRoleDoc::class.java,
@@ -96,8 +102,12 @@ internal suspend fun writeAdminAuditLog(
         summary = summary.take(240),
         createdAtMs = now,
     )
-    runCatching {
+    try {
         db.collection("admin_audit_logs").document(docId).set(entry.toCreateMap(docId)).await()
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (e: Exception) {
+        Log.w("AdminAudit", "Failed to write audit log ($action): ${e.message}")
     }
 }
 
@@ -125,8 +135,12 @@ internal suspend fun writeSecurityAlert(
         acknowledged = false,
         createdAtMs = now,
     )
-    runCatching {
+    try {
         db.collection("admin_security_alerts").document(docId).set(doc.toCreateMap()).await()
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (e: Exception) {
+        Log.w("AdminAlerts", "Failed to write security alert (${category.name}): ${e.message}")
     }
 }
 
@@ -783,6 +797,7 @@ class AdminControlRepository(
             }
             val bounded = allUids.take(safeLimit)
             var succeeded = 0
+            var failed = 0
             bounded.forEach { uid ->
                 val res = grantUserCoinsAndItems(
                     targetUserId = uid,
@@ -790,14 +805,23 @@ class AdminControlRepository(
                     addItemIds = addItemIds,
                     note = note,
                 )
-                if (res.isSuccess) succeeded++
+                if (res.isSuccess) {
+                    succeeded++
+                } else {
+                    failed++
+                    Log.w(TAG, "Mass grant failed for $uid: ${res.exceptionOrNull()?.message}")
+                }
             }
+            if (succeeded == 0) {
+                return Result.failure(IllegalStateException("No se pudo enviar la recompensa a ninguna cuenta ($failed fallos)."))
+            }
+            val failNote = if (failed > 0) ", $failed fallos" else ""
             writeAdminAuditLog(
                 db = db,
                 auth = auth,
                 action = "GIFT_BATCH",
                 targetId = if (targetUidsOverride != null) "segmented_users" else "community_batch",
-                summary = "Recompensa enviada a $succeeded/${bounded.size} cuentas (delta=$pointsDelta pts, +${addItemIds.size} ítems).",
+                summary = "Recompensa enviada a $succeeded/${bounded.size} cuentas (delta=$pointsDelta pts, +${addItemIds.size} ítems$failNote).",
             )
             if (succeeded >= 5 || pointsDelta * succeeded >= 2500) {
                 writeSecurityAlert(
@@ -916,9 +940,13 @@ class AdminControlRepository(
         if (targetUid == auth.currentUser?.uid) {
             throw SecurityException("No puedes $actionVerb tu propia cuenta.")
         }
-        val targetRoleSnap = runCatching {
+        val targetRoleSnap = try {
             db.collection("admin_roles").document(targetUid).get().await()
-        }.getOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            throw IllegalStateException("No se pudo verificar el rango del usuario objetivo.", e)
+        }
         val targetRole = if (targetRoleSnap?.exists() == true) {
             targetRoleSnap.toObject(AdminRoleDoc::class.java)?.copy(userId = targetRoleSnap.id)?.toDomain()
         } else {
@@ -961,7 +989,6 @@ class AdminControlRepository(
             verifyHierarchy(access, uid, "sancionar o levantar restricciones a")
 
             val effectivePenalty = if (banned) penaltyPointsDelta.coerceIn(0, 10_000_000) else 0
-            val snap = docRef.get().await()
             val cleanReason = if (banned) {
                 reason.trim().ifBlank { "Sanción ${sanctionLevel.label} aplicada por moderación." }.take(240)
             } else {
@@ -985,19 +1012,28 @@ class AdminControlRepository(
                 expiresAtMs = expiresAtMs,
                 updatedAtMs = now,
             )
-            if (snap.exists()) {
-                docRef.update(doc.toUpdateMap(adminEmail)).await()
-            } else {
-                docRef.set(doc.toCreateMap(uid, adminEmail)).await()
-            }
+            db.runTransaction { tx ->
+                val bSnap = tx.get(docRef)
+                val gSnap = if (banned && effectivePenalty > 0) tx.get(grantRef) else null
 
-            if (banned && effectivePenalty > 0) {
-                val note = "Penalización (${sanctionLevel.label}): -$effectivePenalty pts"
-                db.runTransaction { tx ->
-                    val gSnap = tx.get(grantRef)
+                val previousAppliedPenalty = if (bSnap.exists() && bSnap.getBoolean("banned") == true) {
+                    (bSnap.getLong("penaltyPoints") ?: 0L).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                val penaltyDelta = (effectivePenalty.toLong() - previousAppliedPenalty).coerceAtLeast(0L)
+
+                if (bSnap.exists()) {
+                    tx.update(docRef, doc.toUpdateMap(adminEmail))
+                } else {
+                    tx.set(docRef, doc.toCreateMap(uid, adminEmail))
+                }
+
+                if (banned && penaltyDelta > 0L && gSnap != null) {
+                    val note = "Penalización (${sanctionLevel.label}): -$penaltyDelta pts"
                     if (gSnap.exists()) {
                         val existingPenalty = (gSnap.getLong("penaltyPoints") ?: 0L).coerceAtLeast(0L)
-                        val nextPenalty = (existingPenalty + effectivePenalty.toLong()).coerceIn(0L, 10_000_000L)
+                        val nextPenalty = (existingPenalty + penaltyDelta).coerceIn(0L, 10_000_000L)
                         tx.update(
                             grantRef,
                             mapOf(
@@ -1012,7 +1048,7 @@ class AdminControlRepository(
                         val newGrant = UserAdminGrantDoc(
                             userId = uid,
                             bonusPoints = 0L,
-                            penaltyPoints = effectivePenalty.toLong(),
+                            penaltyPoints = penaltyDelta,
                             giftedItemIds = emptyList(),
                             lastGiftNote = note,
                             updatedBy = adminEmail,
@@ -1020,8 +1056,8 @@ class AdminControlRepository(
                         )
                         tx.set(grantRef, newGrant.toCreateMap(uid, adminEmail))
                     }
-                }.await()
-            }
+                }
+            }.await()
 
             if (banned && hidePublicProfile && purgePublicProfile) {
                 val publicRef = db.collection("public_profiles").document(uid)
@@ -1040,7 +1076,14 @@ class AdminControlRepository(
                     publicRef.delete().await()
                     if (oldHandle.isNotBlank()) {
                         val handleRef = db.collection("usernames").document(oldHandle)
-                        val handleSnap = runCatching { handleRef.get().await() }.getOrNull()
+                        val handleSnap = try {
+                            handleRef.get().await()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Failed to read handle $oldHandle: ${e.message}")
+                            null
+                        }
                         if (handleSnap?.exists() == true && handleSnap.getString("userId") == uid) {
                             handleRef.delete().await()
                         }
@@ -1160,6 +1203,7 @@ class AdminControlRepository(
     }
 
     companion object {
+        private const val TAG = "AdminControlRepo"
         const val MAX_MASS_GIFT_BATCH = 200
     }
 }

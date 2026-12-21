@@ -82,18 +82,25 @@ object NuxtHtmlParser {
         val resultsArray = extractCatalogArrayFromScript(html, allowLatestFallback)
         var parsedFromStructuredPayload = false
 
-        val rawItems = if (resultsArray != null) {
-            parsedFromStructuredPayload = true
-            splitTopLevelObjects(resultsArray).mapNotNull { objLiteral ->
+        var rawItems = if (resultsArray != null) {
+            val fromScript = splitTopLevelObjects(resultsArray).mapNotNull { objLiteral ->
                 parseAnimeSummaryObject(objLiteral, baseUrl)
             }
+            if (fromScript.isNotEmpty()) {
+                parsedFromStructuredPayload = true
+            }
+            fromScript
         } else {
+            emptyList()
+        }
+
+        if (rawItems.isEmpty()) {
             val nuxtItems = parseCatalogFromNuxtDataJson(html, baseUrl, allowLatestFallback)
             if (nuxtItems.isNotEmpty()) {
                 parsedFromStructuredPayload = true
-                nuxtItems
+                rawItems = nuxtItems
             } else {
-                parseCatalogFromScopedHtml(html, baseUrl)
+                rawItems = parseCatalogFromScopedHtml(html, baseUrl)
             }
         }
 

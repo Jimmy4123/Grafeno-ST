@@ -184,6 +184,53 @@ object UrlSecurity {
         return isPublicResolvedAddress(address)
     }
 
+    /**
+     * Resolves up to [maxRedirects] HTTP redirects manually, enforcing strict public HTTPS
+     * and public DNS resolution on every hop so native players/retrievers (like
+     * MediaMetadataRetriever) never follow redirects to private, loopback, or metadata IPs.
+     * Returns null if any hop is invalid, unsafe, or still redirects after [maxRedirects].
+     */
+    fun resolvePublicHttpsNoRedirect(
+        rawUrl: String?,
+        maxRedirects: Int = 5,
+        timeoutMs: Int = 3_500,
+    ): String? {
+        var current = validatePublicHttpsUrl(rawUrl)?.substringBefore('#') ?: return null
+        repeat(maxRedirects + 1) { hop ->
+            val parsed = current.toHttpUrlOrNull() ?: return null
+            if (!isAllowedHttpUrl(parsed)) return null
+            val addresses = runCatching { InetAddress.getAllByName(parsed.host) }.getOrNull() ?: return null
+            if (addresses.isEmpty() || addresses.any { !isPublicResolvedAddress(it) }) return null
+
+            val conn = runCatching {
+                (java.net.URL(current).openConnection() as? java.net.HttpURLConnection)?.apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = timeoutMs
+                    readTimeout = timeoutMs
+                    requestMethod = "HEAD"
+                }
+            }.getOrNull() ?: return null
+
+            val status = try {
+                conn.responseCode
+            } catch (_: Exception) {
+                return null
+            }
+            val location = conn.getHeaderField("Location")
+            runCatching { conn.disconnect() }
+
+            if (status in 300..399 && !location.isNullOrBlank()) {
+                if (hop >= maxRedirects) return null
+                val next = parsed.resolve(location.trim()) ?: return null
+                if (!isAllowedHttpUrl(next)) return null
+                current = next.toString().substringBefore('#')
+            } else {
+                return current
+            }
+        }
+        return null
+    }
+
     fun openExternalHttpsUrl(context: Context, rawUrl: String?): Boolean {
         val safeUrl = validatePublicHttpsUrl(rawUrl) ?: return false
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {

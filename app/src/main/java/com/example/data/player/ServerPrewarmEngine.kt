@@ -117,18 +117,28 @@ class ServerPrewarmEngine(
             if (existing != null) {
                 existing
             } else {
+                val createdRef = java.util.concurrent.atomic.AtomicReference<Deferred<EpisodeSources>?>(null)
                 val created = fetchScope.async {
-                    remote.fetchEpisodeSources(
-                        baseUrl = baseUrl,
-                        slug = slug,
-                        episodeNumber = episodeNumber,
-                        bypassCache = bypassCache,
-                    ).also { fetched ->
-                        sourcesCache[key] = CachedSources(fetched, System.currentTimeMillis())
-                        trimSourcesCache()
+                    try {
+                        remote.fetchEpisodeSources(
+                            baseUrl = baseUrl,
+                            slug = slug,
+                            episodeNumber = episodeNumber,
+                            bypassCache = bypassCache,
+                        ).also { fetched ->
+                            sourcesCache[key] = CachedSources(fetched, System.currentTimeMillis())
+                            trimSourcesCache()
+                        }
+                    } finally {
+                        createdRef.get()?.let { self ->
+                            inFlightSources.remove(key, self)
+                        }
                     }
                 }
-                inFlightSources[key] = created
+                createdRef.set(created)
+                if (!created.isCompleted) {
+                    inFlightSources[key] = created
+                }
                 created
             }
         }
@@ -137,13 +147,7 @@ class ServerPrewarmEngine(
         val activeDeferred = deferred ?: return sourcesCache[key]?.sources
             ?: remote.fetchEpisodeSources(baseUrl, slug, episodeNumber, bypassCache)
 
-        return try {
-            activeDeferred.await()
-        } catch (e: CancellationException) {
-            throw e
-        } finally {
-            inFlightSources.remove(key, activeDeferred)
-        }
+        return activeDeferred.await()
     }
 
     fun getCachedPrepared(
