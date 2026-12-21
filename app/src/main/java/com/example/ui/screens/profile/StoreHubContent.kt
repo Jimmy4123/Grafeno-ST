@@ -322,7 +322,94 @@ private fun StoreCatalogGridCard(
                 val shouldPlayBannerVideo = isVideoBannerItem &&
                     (activeVideoSlots == null || item.itemId in activeVideoSlots)
 
-                if (isCommentBanner) {
+                val isIdentityFlair = item.category == StoreCategory.TITLE ||
+                    item.category == StoreCategory.NAME_COLOR ||
+                    item.category == StoreCategory.CARD_STYLE ||
+                    item.category == StoreCategory.BADGE
+                if (isIdentityFlair) {
+                    val accentColor = if (item.category == StoreCategory.NAME_COLOR && item.mediaValue.startsWith("#")) {
+                        parseHexColorOrFallback(item.mediaValue, rarityColor)
+                    } else {
+                        rarityColor
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(
+                                        accentColor.copy(alpha = 0.24f),
+                                        presetTheme.bgBottom.copy(alpha = 0.88f),
+                                    ),
+                                ),
+                            )
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            when (item.category) {
+                                StoreCategory.TITLE -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = accentColor.copy(alpha = 0.18f),
+                                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.65f)),
+                                    ) {
+                                        Text(
+                                            text = item.mediaValue.ifBlank { item.title },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = accentColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                                StoreCategory.NAME_COLOR -> {
+                                    Text(
+                                        text = ownProfile.displayIdentity.ifBlank { "Usuario" },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = accentColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                StoreCategory.CARD_STYLE -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.78f)
+                                            .height(42.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(presetTheme.glassSurfaceElevated.copy(alpha = 0.72f))
+                                            .border(1.5.dp, accentColor.copy(alpha = 0.75f), RoundedCornerShape(10.dp)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = KoriPalette.TextPrimary,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                StoreCategory.BADGE -> {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Stars,
+                                        contentDescription = item.title,
+                                        tint = accentColor,
+                                        modifier = Modifier.size(34.dp),
+                                    )
+                                }
+                                else -> Unit
+                            }
+                        }
+                    }
+                } else if (isCommentBanner) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()

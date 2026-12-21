@@ -1127,6 +1127,9 @@ fun GlobalCommentIdentityHeader(
     compactCommentMode: Boolean = false,
     isKnownAdmin: Boolean = false,
     identityOverride: com.example.domain.model.AdminIdentityStyle? = null,
+    rankBadge: com.example.domain.model.economy.EconomicRank? = null,
+    rankLabel: String = "",
+    nameColorOverrideHex: String = "",
     onAuthorClick: (() -> Unit)? = null,
 ) {
     val presetTheme = LocalArcticTheme.current
@@ -1244,36 +1247,65 @@ fun GlobalCommentIdentityHeader(
                 frameMediaValue = profile.frameMediaValue,
                 animate = animate,
             )
-            if (compactCommentMode) {
-                VerifiedIdentityName(
-                    text = handleText,
-                    profile = profile,
-                    styleOverride = identity,
-                    isKnownAdmin = isKnownAdmin,
-                    textStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
-                    defaultColor = KoriPalette.TextPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    badgeSize = 14.dp,
-                    animateBadge = animate,
-                    showPresenceDot = false,
-                    modifier = Modifier.weight(1f),
-                )
+            val effectiveNameDefaultColor = if (nameColorOverrideHex.isNotBlank()) {
+                parseHexColorOrFallback(nameColorOverrideHex, KoriPalette.TextPrimary)
             } else {
-                Column(
+                KoriPalette.TextPrimary
+            }
+            if (compactCommentMode) {
+                Row(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     VerifiedIdentityName(
                         text = handleText,
                         profile = profile,
                         styleOverride = identity,
                         isKnownAdmin = isKnownAdmin,
-                        textStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                        defaultColor = KoriPalette.TextPrimary,
+                        textStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
+                        defaultColor = effectiveNameDefaultColor,
                         fontWeight = FontWeight.SemiBold,
                         badgeSize = 14.dp,
                         animateBadge = animate,
+                        showPresenceDot = false,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
+                    if (rankBadge != null) {
+                        com.example.ui.components.economy.CompactRankChip(
+                            rank = rankBadge,
+                            rankLabel = rankLabel.ifBlank { rankBadge.displayName },
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        VerifiedIdentityName(
+                            text = handleText,
+                            profile = profile,
+                            styleOverride = identity,
+                            isKnownAdmin = isKnownAdmin,
+                            textStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                            defaultColor = effectiveNameDefaultColor,
+                            fontWeight = FontWeight.SemiBold,
+                            badgeSize = 14.dp,
+                            animateBadge = animate,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (rankBadge != null) {
+                            com.example.ui.components.economy.CompactRankChip(
+                                rank = rankBadge,
+                                rankLabel = rankLabel.ifBlank { rankBadge.displayName },
+                            )
+                        }
+                    }
                     if (subtitle.isNotBlank()) {
                         Text(
                             text = subtitle,

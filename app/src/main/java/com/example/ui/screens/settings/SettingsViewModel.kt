@@ -17,6 +17,7 @@ import com.example.domain.model.AppSettings
 import com.example.domain.model.AudioTrackType
 import com.example.domain.model.UserAgentProfile
 import com.example.domain.model.WatchStats
+import com.example.domain.model.economy.EconomyUserSettings
 import com.example.ui.auth.reauthenticateWithGoogle
 import com.example.ui.components.AppNotificationHub
 import com.example.ui.components.NotificationSeverity
@@ -52,6 +53,9 @@ class SettingsViewModel(
 
     val serverHealth: StateFlow<List<ServerHealthEntity>> = repository.serverHealthFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val economySettings: StateFlow<EconomyUserSettings> = repository.preferences.economyUserSettingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), EconomyUserSettings())
 
     private val _cacheSizeMb = MutableStateFlow(0.0)
     val cacheSizeMb: StateFlow<Double> = _cacheSizeMb.asStateFlow()
@@ -260,6 +264,27 @@ class SettingsViewModel(
                 if (compact) "Cuadrícula compacta activada." else "Cuadrícula equilibrada activada.",
                 NotificationSeverity.SUCCESS,
                 dedupKey = "settings_grid",
+            )
+        }
+    }
+
+    fun updateEconomySettings(
+        showBalancePublicly: Boolean? = null,
+        notifyGiftReceived: Boolean? = null,
+        notifyAuctionOutbid: Boolean? = null,
+        notifyMissionComplete: Boolean? = null,
+        reduceMotionOverride: Boolean? = null,
+    ) {
+        viewModelScope.launch {
+            val current = economySettings.value
+            repository.preferences.updateEconomyUserSettings(
+                current.copy(
+                    showBalancePublicly = showBalancePublicly ?: current.showBalancePublicly,
+                    notifyGiftReceived = notifyGiftReceived ?: current.notifyGiftReceived,
+                    notifyAuctionOutbid = notifyAuctionOutbid ?: current.notifyAuctionOutbid,
+                    notifyMissionComplete = notifyMissionComplete ?: current.notifyMissionComplete,
+                    reduceMotionOverride = reduceMotionOverride ?: current.reduceMotionOverride,
+                ),
             )
         }
     }

@@ -1290,6 +1290,57 @@
     "/admin_security_alerts/{alertId}": {
       "schema": { "$ref": "#/entities/AdminSecurityAlert" },
       "description": "Internal security and anomaly alerts for audit administrators."
+    },
+    "/users/{userId}/economy_ledger/{entryId}": {
+      "description": "Immutable per-user economy movement ledger (inflows, outflows, refunds, admin adjustments)."
+    },
+    "/users/{userId}/economy_wallet_ext/{docId}": {
+      "description": "Extended atomic wallet counters (missions, gifts, auctions, clubs, season, equipped flair)."
+    },
+    "/users/{userId}/mission_claims/{claimId}": {
+      "description": "Idempotent deterministic mission reward claim receipts."
+    },
+    "/users/{userId}/gift_limits/{dayKey}": {
+      "description": "Per-day P2P gift send/receive anti-fraud counters and cooldown state."
+    },
+    "/economy_leaderboards/{userId}": {
+      "description": "Public PII-free economy prestige, rank, balance privacy flag, and Hall of Fame counters."
+    },
+    "/economy_seasons/{seasonId}": {
+      "description": "Seasonal economy cycles managed by administrators."
+    },
+    "/economy_missions/{missionId}": {
+      "description": "Missions and contracts managed by administrators (excludes comment spam triggers)."
+    },
+    "/point_gifts/{giftId}": {
+      "description": "Immutable user-to-user gift and recognition transfer records."
+    },
+    "/community_polls/{pollId}": {
+      "description": "Community votings with per-user vote limits and optional point cost."
+    },
+    "/poll_votes/{voteId}": {
+      "description": "Deterministic per-user poll vote records enforcing vote caps."
+    },
+    "/exclusive_events/{eventId}": {
+      "description": "Exclusive seasonal, collector, prediction, and anniversary events."
+    },
+    "/event_entries/{entryId}": {
+      "description": "Deterministic per-user exclusive event registrations."
+    },
+    "/community_clubs/{clubId}": {
+      "description": "User-created community clubs with customizable badge/accent and expandable capacity."
+    },
+    "/club_memberships/{membershipId}": {
+      "description": "Deterministic per-user club membership records."
+    },
+    "/auctions/{auctionId}": {
+      "description": "Auction listings for limited cosmetics and collectibles."
+    },
+    "/auction_bids/{bidId}": {
+      "description": "Immutable auction bid history with displaced bidder refund metadata."
+    },
+    "/economy_adjustments/{adjustmentId}": {
+      "description": "Immutable manual admin emit/burn adjustment ledger entries."
     }
   }
 }

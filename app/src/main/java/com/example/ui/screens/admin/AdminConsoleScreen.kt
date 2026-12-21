@@ -173,6 +173,15 @@ fun AdminConsoleScreen(
     val allGrants by viewModel.allGrants.collectAsStateWithLifecycle()
     val allBans by viewModel.allBans.collectAsStateWithLifecycle()
     val economyConfig by viewModel.economyConfig.collectAsStateWithLifecycle()
+    val economyInflationMetrics by viewModel.economyInflationMetrics.collectAsStateWithLifecycle()
+    val flaggedGifts by viewModel.flaggedGifts.collectAsStateWithLifecycle()
+    val economyAdjustments by viewModel.economyAdjustments.collectAsStateWithLifecycle()
+    val economySeasons by viewModel.economySeasons.collectAsStateWithLifecycle()
+    val economyMissions by viewModel.economyMissions.collectAsStateWithLifecycle()
+    val economyPolls by viewModel.economyPolls.collectAsStateWithLifecycle()
+    val economyEvents by viewModel.economyEvents.collectAsStateWithLifecycle()
+    val economyClubs by viewModel.economyClubs.collectAsStateWithLifecycle()
+    val economyAuctions by viewModel.economyAuctions.collectAsStateWithLifecycle()
     val allAdminRoles by viewModel.allAdminRoles.collectAsStateWithLifecycle()
     val roleTemplates by viewModel.roleTemplates.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
@@ -201,6 +210,7 @@ fun AdminConsoleScreen(
     var editingEvent by remember { mutableStateOf<GlobalEventAnnouncement?>(null) }
     var reportsFilter by remember { mutableStateOf(AdminReportsFilterState()) }
     var giftsSubTab by remember { mutableStateOf(GiftsSubTab.GIFTS) }
+    var economySubTab by remember { mutableStateOf(AdminEconomySubTab.PARAMS) }
     var pendingGiftUid by remember { mutableStateOf("") }
     var pendingInspectUid by remember { mutableStateOf("") }
 
@@ -426,7 +436,31 @@ fun AdminConsoleScreen(
                                 adminEconomyTabItems(
                                     economyConfig = economyConfig,
                                     busy = busy,
+                                    selectedSubTab = economySubTab,
+                                    onSelectSubTab = { economySubTab = it },
+                                    inflationMetrics = economyInflationMetrics,
+                                    flaggedGifts = flaggedGifts,
+                                    adjustments = economyAdjustments,
+                                    users = communityUsers,
+                                    canAdjust = adminAccess.canManageEconomy || adminAccess.canGrantRewards || adminAccess.isSuperAdmin,
+                                    seasons = economySeasons,
+                                    missions = economyMissions,
+                                    polls = economyPolls,
+                                    events = economyEvents,
+                                    clubs = economyClubs,
+                                    auctions = economyAuctions,
                                     onSaveEconomy = viewModel::saveEconomyConfig,
+                                    onSubmitAdjustment = viewModel::applyManualEconomyAdjustment,
+                                    onSaveSeason = viewModel::saveEconomySeason,
+                                    onSaveMission = viewModel::saveEconomyMission,
+                                    onDeleteMission = viewModel::deleteEconomyMission,
+                                    onSavePoll = viewModel::saveEconomyPoll,
+                                    onDeletePoll = viewModel::deleteEconomyPoll,
+                                    onSaveEvent = viewModel::saveEconomyEvent,
+                                    onDeleteEvent = viewModel::deleteEconomyEvent,
+                                    onDeleteClub = viewModel::deleteClubAsAdmin,
+                                    onSaveAuction = viewModel::saveEconomyAuction,
+                                    onSetAuctionStatus = viewModel::setAuctionStatus,
                                 )
                             }
 

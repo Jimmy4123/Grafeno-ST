@@ -360,6 +360,7 @@ fun EpisodeCommentsSection(
                                     CommentThreadCard(
                                         thread = thread,
                                         profilesByUserId = state.profilesByUserId,
+                                        economyStatsByUserId = state.economyStatsByUserId,
                                         likedCommentIds = state.likedCommentIds,
                                         revealedSpoilerIds = state.revealedSpoilerIds,
                                         isRepliesExpanded = thread.root.commentId in state.expandedReplyParentIds,

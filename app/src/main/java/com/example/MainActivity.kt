@@ -50,6 +50,7 @@ import com.example.ui.navigation.AdminConsoleRoute
 import com.example.ui.navigation.AnimeDetailRoute
 import com.example.ui.navigation.AppearanceStudioRoute
 import com.example.ui.navigation.CollectionRoute
+import com.example.ui.navigation.EconomyHubRoute
 import com.example.ui.navigation.FloatingBottomDock
 import com.example.ui.navigation.HomeRoute
 import com.example.ui.navigation.PlayerRoute
@@ -65,6 +66,8 @@ import com.example.ui.screens.collection.CollectionScreen
 import com.example.ui.screens.collection.CollectionViewModel
 import com.example.ui.screens.detail.AnimeDetailScreen
 import com.example.ui.screens.detail.AnimeDetailViewModel
+import com.example.ui.screens.economy.EconomyHubScreen
+import com.example.ui.screens.economy.EconomyHubViewModel
 import com.example.ui.screens.home.HomeScreen
 import com.example.ui.screens.home.HomeViewModel
 import com.example.ui.screens.player.PlayerScreen
@@ -220,6 +223,7 @@ private fun KoriAnimeRoot(
             adminExtRepo = app.container.adminExtendedRepository,
             notificationHub = app.container.notificationHub,
             currentUserId = currentUserId,
+            economyLedgerRepo = app.container.economyLedgerRepository,
         ),
     )
     val ownProfile by profileViewModel.ownProfile.collectAsStateWithLifecycle()
@@ -408,8 +412,51 @@ private fun KoriAnimeRoot(
                         onOpenPublicProfile = { uid -> navController.navigate(PublicProfileRoute(uid)) },
                         onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
                         onOpenStats = { navigateTopTab(StatsRoute) },
+                        onOpenEconomyHub = { tab ->
+                            navController.navigate(EconomyHubRoute(initialTab = tab)) {
+                                launchSingleTop = true
+                            }
+                        },
                         onEventCtaClick = handleEventCta,
                         contentBottomPadding = dockReservedPadding,
+                    )
+                }
+
+                composable<EconomyHubRoute> { entry ->
+                    val route = entry.toRoute<EconomyHubRoute>()
+                    val economySummary by profileViewModel.economySummary.collectAsStateWithLifecycle()
+                    val walletState by profileViewModel.walletState.collectAsStateWithLifecycle()
+                    val ownBan by profileViewModel.ownBanRecord.collectAsStateWithLifecycle()
+                    val isSanctioned = ownBan?.takeIf { it.isActiveAt() }?.blocksPointEarning == true &&
+                        !adminAccess.isSuperAdmin
+                    val economyVm: EconomyHubViewModel = viewModel(
+                        key = "economy_${currentUserId}_${route.initialTab}",
+                        factory = EconomyHubViewModel.factory(
+                            ledgerRepo = app.container.economyLedgerRepository,
+                            engagementRepo = app.container.economyEngagementRepository,
+                            socialRepo = app.container.economySocialRepository,
+                            communityRepo = app.container.communityProfileRepository,
+                            adminRepo = app.container.adminControlRepository,
+                            preferences = app.container.preferencesRepository,
+                            notificationHub = app.container.notificationHub,
+                            currentUserId = currentUserId,
+                        ),
+                    )
+                    EconomyHubScreen(
+                        viewModel = economyVm,
+                        ownProfile = ownProfile,
+                        baseEconomySummary = economySummary,
+                        ownedItemsCount = walletState.ownedItemIds.size,
+                        isSanctioned = isSanctioned,
+                        initialTabKey = route.initialTab,
+                        onOpenPublicProfile = { uid ->
+                            if (uid.isNotBlank() && uid != "guest") {
+                                navController.navigate(PublicProfileRoute(uid)) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        },
+                        onBack = { navController.popBackStack() },
                     )
                 }
 
@@ -424,6 +471,10 @@ private fun KoriAnimeRoot(
                             notificationHub = app.container.notificationHub,
                             currentUserId = currentUserId,
                             preferences = app.container.preferencesRepository,
+                            adminEconomyOpsRepo = app.container.adminEconomyOpsRepository,
+                            economyEngagementRepo = app.container.economyEngagementRepository,
+                            economySocialRepo = app.container.economySocialRepository,
+                            economyLedgerRepo = app.container.economyLedgerRepository,
                         ),
                     )
                     AdminConsoleScreen(
@@ -451,6 +502,11 @@ private fun KoriAnimeRoot(
                                     targetUserId = targetProfile.userId,
                                 ),
                             )
+                        },
+                        onSendGiftClick = {
+                            navController.navigate(EconomyHubRoute(initialTab = "GIFTS")) {
+                                launchSingleTop = true
+                            }
                         },
                     )
                 }
@@ -494,6 +550,11 @@ private fun KoriAnimeRoot(
                                     targetUserId = currentUserId,
                                 ),
                             )
+                        },
+                        onOpenEconomyHub = {
+                            navController.navigate(EconomyHubRoute(initialTab = "OVERVIEW")) {
+                                launchSingleTop = true
+                            }
                         },
                     )
                 }
@@ -556,6 +617,7 @@ private fun KoriAnimeRoot(
                             commentsRepo = app.container.episodeCommentsRepository,
                             communityRepo = app.container.communityProfileRepository,
                             notificationHub = app.container.notificationHub,
+                            economyLedgerRepo = app.container.economyLedgerRepository,
                         ),
                     )
                     PlayerScreen(

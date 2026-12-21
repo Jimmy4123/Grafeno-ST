@@ -46,23 +46,136 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.FilterChip
 import com.example.domain.model.EconomyConfig
+import com.example.domain.model.PublicUserProfile
+import com.example.domain.model.economy.AuctionListing
+import com.example.domain.model.economy.AuctionStatus
+import com.example.domain.model.economy.CommunityClub
+import com.example.domain.model.economy.CommunityPoll
+import com.example.domain.model.economy.EconomyAdjustmentAction
+import com.example.domain.model.economy.EconomyAdjustmentRecord
+import com.example.domain.model.economy.EconomyInflationMetrics
+import com.example.domain.model.economy.EconomySeason
+import com.example.domain.model.economy.ExclusiveEvent
+import com.example.domain.model.economy.MissionDefinition
+import com.example.domain.model.economy.PointGiftRecord
+import com.example.ui.screens.admin.economy.AdminEconomyAdjustSection
+import com.example.ui.screens.admin.economy.AdminEconomyContentSection
+import com.example.ui.screens.admin.economy.AdminEconomyMetricsSection
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalArcticTheme
 import java.util.Locale
+import kotlin.math.roundToInt
+
+enum class AdminEconomySubTab(val label: String) {
+    PARAMS("Parámetros"),
+    HEALTH("Inflación"),
+    ADJUST("Ajustes"),
+    CONTENT("Contenido"),
+}
 
 fun LazyListScope.adminEconomyTabItems(
     economyConfig: EconomyConfig,
     busy: Boolean,
+    selectedSubTab: AdminEconomySubTab = AdminEconomySubTab.PARAMS,
+    onSelectSubTab: (AdminEconomySubTab) -> Unit = {},
+    inflationMetrics: EconomyInflationMetrics = EconomyInflationMetrics(),
+    flaggedGifts: List<PointGiftRecord> = emptyList(),
+    adjustments: List<EconomyAdjustmentRecord> = emptyList(),
+    users: List<PublicUserProfile> = emptyList(),
+    canAdjust: Boolean = false,
+    seasons: List<EconomySeason> = emptyList(),
+    missions: List<MissionDefinition> = emptyList(),
+    polls: List<CommunityPoll> = emptyList(),
+    events: List<ExclusiveEvent> = emptyList(),
+    clubs: List<CommunityClub> = emptyList(),
+    auctions: List<AuctionListing> = emptyList(),
     onSaveEconomy: (EconomyConfig) -> Unit,
+    onSubmitAdjustment: (String, String, EconomyAdjustmentAction, Int, String) -> Unit = { _, _, _, _, _ -> },
+    onSaveSeason: (EconomySeason) -> Unit = {},
+    onSaveMission: (MissionDefinition) -> Unit = {},
+    onDeleteMission: (String) -> Unit = {},
+    onSavePoll: (CommunityPoll) -> Unit = {},
+    onDeletePoll: (String) -> Unit = {},
+    onSaveEvent: (ExclusiveEvent) -> Unit = {},
+    onDeleteEvent: (String) -> Unit = {},
+    onDeleteClub: (String) -> Unit = {},
+    onSaveAuction: (AuctionListing) -> Unit = {},
+    onSetAuctionStatus: (AuctionListing, AuctionStatus) -> Unit = { _, _ -> },
 ) {
-    item(key = "admin_economy_card") {
-        AdminEconomyConfigCard(
-            currentConfig = economyConfig,
-            busy = busy,
-            onSaveEconomy = onSaveEconomy,
-        )
+    item(key = "admin_economy_subtabs") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AdminEconomySubTab.entries.forEach { tab ->
+                FilterChip(
+                    selected = selectedSubTab == tab,
+                    onClick = { onSelectSubTab(tab) },
+                    label = { Text(tab.label) },
+                    modifier = Modifier.testTag("admin_econ_subtab_${tab.name.lowercase()}"),
+                )
+            }
+        }
+    }
+
+    when (selectedSubTab) {
+        AdminEconomySubTab.PARAMS -> {
+            item(key = "admin_economy_card") {
+                AdminEconomyConfigCard(
+                    currentConfig = economyConfig,
+                    busy = busy,
+                    onSaveEconomy = onSaveEconomy,
+                )
+            }
+        }
+        AdminEconomySubTab.HEALTH -> {
+            item(key = "admin_economy_health") {
+                AdminEconomyMetricsSection(
+                    metrics = inflationMetrics,
+                    flaggedGifts = flaggedGifts,
+                    adjustments = adjustments,
+                )
+            }
+        }
+        AdminEconomySubTab.ADJUST -> {
+            item(key = "admin_economy_adjust") {
+                AdminEconomyAdjustSection(
+                    users = users,
+                    busy = busy,
+                    canAdjust = canAdjust,
+                    onSubmitAdjustment = onSubmitAdjustment,
+                )
+            }
+        }
+        AdminEconomySubTab.CONTENT -> {
+            item(key = "admin_economy_content") {
+                AdminEconomyContentSection(
+                    seasons = seasons,
+                    missions = missions,
+                    polls = polls,
+                    events = events,
+                    clubs = clubs,
+                    auctions = auctions,
+                    activeSeasonId = economyConfig.activeSeasonId,
+                    busy = busy,
+                    onSaveSeason = onSaveSeason,
+                    onSaveMission = onSaveMission,
+                    onDeleteMission = onDeleteMission,
+                    onSavePoll = onSavePoll,
+                    onDeletePoll = onDeletePoll,
+                    onSaveEvent = onSaveEvent,
+                    onDeleteEvent = onDeleteEvent,
+                    onDeleteClub = onDeleteClub,
+                    onSaveAuction = onSaveAuction,
+                    onSetAuctionStatus = onSetAuctionStatus,
+                )
+            }
+        }
     }
 }
 
@@ -85,6 +198,18 @@ private fun AdminEconomyConfigCard(
     var minWatchMinutesText by remember(currentConfig.updatedAtMs) { mutableStateOf(currentConfig.minWatchMinutesForReward.toString()) }
     var handleCostText by remember(currentConfig.updatedAtMs) { mutableStateOf(currentConfig.handleChangeCost.toString()) }
     var delegatedGiftCapText by remember(currentConfig.updatedAtMs) { mutableStateOf(currentConfig.delegatedMaxSingleGift.toString()) }
+    var giftMaxSingleText by remember(currentConfig.updatedAtMs) { mutableStateOf(currentConfig.giftMaxSingleAmount.toString()) }
+    var giftDailySendText by remember(currentConfig.updatedAtMs) { mutableStateOf(currentConfig.giftDailySendCap.toString()) }
+    var giftDailyReceiveText by remember(currentConfig.updatedAtMs) { mutableStateOf(currentConfig.giftDailyReceiveCap.toString()) }
+    var giftCooldownText by remember(currentConfig.updatedAtMs) { mutableStateOf(currentConfig.giftCooldownSeconds.toString()) }
+    var giftAnomalyText by remember(currentConfig.updatedAtMs) { mutableStateOf(currentConfig.giftAnomalyThreshold.toString()) }
+    var pollMaxVotesText by remember(currentConfig.updatedAtMs) { mutableStateOf(currentConfig.pollDefaultMaxVotes.toString()) }
+    var clubCreateCostText by remember(currentConfig.updatedAtMs) { mutableStateOf(currentConfig.clubCreateCost.toString()) }
+    var clubExpandCostText by remember(currentConfig.updatedAtMs) { mutableStateOf(currentConfig.clubExpandSlotCost.toString()) }
+    var auctionIncPctText by remember(currentConfig.updatedAtMs) {
+        mutableStateOf((currentConfig.auctionMinIncrementPercent * 100f).roundToInt().coerceIn(1, 50).toString())
+    }
+    var activeSeasonIdText by remember(currentConfig.updatedAtMs) { mutableStateOf(currentConfig.activeSeasonId) }
     var multiplierActive by remember(currentConfig.updatedAtMs) { mutableStateOf(currentConfig.multiplierActive) }
     var multiplierValue by remember(currentConfig.updatedAtMs) { mutableFloatStateOf(currentConfig.globalMultiplier.coerceIn(1.0f, 3.0f)) }
     var simEpisodesPerDay by remember { mutableFloatStateOf(3f) }
@@ -94,6 +219,9 @@ private fun AdminEconomyConfigCard(
         welcomeText, episodeText, completedText, savedText, dailyCapText,
         commentPtsText, commentCapText, streak3Text, streak7Text,
         minWatchMinutesText, handleCostText, delegatedGiftCapText,
+        giftMaxSingleText, giftDailySendText, giftDailyReceiveText,
+        giftCooldownText, giftAnomalyText, pollMaxVotesText,
+        clubCreateCostText, clubExpandCostText, auctionIncPctText, activeSeasonIdText,
         multiplierActive, multiplierValue,
     ) {
         EconomyConfig(
@@ -111,6 +239,16 @@ private fun AdminEconomyConfigCard(
             minWatchMinutesForReward = minWatchMinutesText.toIntOrNull()?.coerceIn(1, 60) ?: currentConfig.minWatchMinutesForReward,
             handleChangeCost = handleCostText.toIntOrNull()?.coerceIn(0, 5_000) ?: currentConfig.handleChangeCost,
             delegatedMaxSingleGift = delegatedGiftCapText.toIntOrNull()?.coerceIn(0, 50_000) ?: currentConfig.delegatedMaxSingleGift,
+            giftMaxSingleAmount = giftMaxSingleText.toIntOrNull()?.coerceIn(10, 10_000) ?: currentConfig.giftMaxSingleAmount,
+            giftDailySendCap = giftDailySendText.toIntOrNull()?.coerceIn(10, 25_000) ?: currentConfig.giftDailySendCap,
+            giftDailyReceiveCap = giftDailyReceiveText.toIntOrNull()?.coerceIn(10, 50_000) ?: currentConfig.giftDailyReceiveCap,
+            giftCooldownSeconds = giftCooldownText.toIntOrNull()?.coerceIn(0, 3_600) ?: currentConfig.giftCooldownSeconds,
+            giftAnomalyThreshold = giftAnomalyText.toIntOrNull()?.coerceIn(50, 50_000) ?: currentConfig.giftAnomalyThreshold,
+            pollDefaultMaxVotes = pollMaxVotesText.toIntOrNull()?.coerceIn(1, 20) ?: currentConfig.pollDefaultMaxVotes,
+            clubCreateCost = clubCreateCostText.toIntOrNull()?.coerceIn(0, 50_000) ?: currentConfig.clubCreateCost,
+            clubExpandSlotCost = clubExpandCostText.toIntOrNull()?.coerceIn(0, 20_000) ?: currentConfig.clubExpandSlotCost,
+            auctionMinIncrementPercent = auctionIncPctText.toIntOrNull()?.let { (it / 100f).coerceIn(0.01f, 0.50f) } ?: currentConfig.auctionMinIncrementPercent,
+            activeSeasonId = activeSeasonIdText.trim().ifBlank { currentConfig.activeSeasonId },
         )
     }
 
@@ -236,6 +374,38 @@ private fun AdminEconomyConfigCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NumericInput("Costo cambio @", handleCostText, { if (it.length <= 4) handleCostText = it }, Modifier.weight(1f))
                     NumericInput("Tope regalo delegado", delegatedGiftCapText, { if (it.length <= 5) delegatedGiftCapText = it }, Modifier.weight(1f).testTag("admin_econ_delegated_cap_input"))
+                }
+
+                SectionLabel("Regalos P2P y antifraude")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumericInput("Máx. por regalo", giftMaxSingleText, { if (it.length <= 5) giftMaxSingleText = it }, Modifier.weight(1f))
+                    NumericInput("Envío diario", giftDailySendText, { if (it.length <= 5) giftDailySendText = it }, Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumericInput("Recepción diaria", giftDailyReceiveText, { if (it.length <= 5) giftDailyReceiveText = it }, Modifier.weight(1f))
+                    NumericInput("Cooldown (seg)", giftCooldownText, { if (it.length <= 4) giftCooldownText = it }, Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumericInput("Umbral anomalía", giftAnomalyText, { if (it.length <= 5) giftAnomalyText = it }, Modifier.weight(1f))
+                    NumericInput("Votos/usuario", pollMaxVotesText, { if (it.length <= 2) pollMaxVotesText = it }, Modifier.weight(1f))
+                }
+
+                SectionLabel("Clubes, subastas y temporada")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumericInput("Crear club", clubCreateCostText, { if (it.length <= 5) clubCreateCostText = it }, Modifier.weight(1f))
+                    NumericInput("Ampliar cupo", clubExpandCostText, { if (it.length <= 5) clubExpandCostText = it }, Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumericInput("Inc. subasta (%)", auctionIncPctText, { if (it.length <= 2) auctionIncPctText = it }, Modifier.weight(1f))
+                    OutlinedTextField(
+                        value = activeSeasonIdText,
+                        onValueChange = { if (it.length <= 48) activeSeasonIdText = it },
+                        label = { Text("ID Temporada") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1.2f),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = adminInputColors(),
+                    )
                 }
 
                 Surface(

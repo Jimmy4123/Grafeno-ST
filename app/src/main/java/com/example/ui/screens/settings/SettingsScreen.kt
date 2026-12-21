@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -114,8 +115,10 @@ fun SettingsScreen(
     onOpenAppearanceStudio: (() -> Unit)? = null,
     onOpenRedeemCode: (() -> Unit)? = null,
     onOpenSupportReport: (() -> Unit)? = null,
+    onOpenEconomyHub: (() -> Unit)? = null,
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val economySettings by viewModel.economySettings.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
     val serverHealth by viewModel.serverHealth.collectAsStateWithLifecycle()
     val cacheSizeMb by viewModel.cacheSizeMb.collectAsStateWithLifecycle()
@@ -531,6 +534,68 @@ fun SettingsScreen(
                             onClick = onOpenSupportReport,
                         )
                     }
+                }
+            }
+        }
+
+        // Economy & Prestige Preferences
+        item {
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = design.shapes.card,
+                contentPadding = PaddingValues(vertical = 8.dp),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (onOpenEconomyHub != null) {
+                        SettingsMenuRow(
+                            icon = Icons.Rounded.WorkspacePremium,
+                            badgeTint = KoriPalette.BadgePurple,
+                            title = "Economía y prestigio",
+                            subtitle = "Rangos, misiones, regalos, votaciones, clubes y subastas",
+                            tag = "settings_economy_hub",
+                            onClick = onOpenEconomyHub,
+                        )
+                        SettingsRowDivider()
+                    }
+                    EconomySettingSwitchRow(
+                        title = "Mostrar saldo en perfil público",
+                        subtitle = "Otros usuarios verán tus puntos disponibles",
+                        checked = economySettings.showBalancePublicly,
+                        testTag = "settings_econ_show_balance",
+                        onCheckedChange = { viewModel.updateEconomySettings(showBalancePublicly = it) },
+                    )
+                    SettingsRowDivider()
+                    EconomySettingSwitchRow(
+                        title = "Avisos de regalos recibidos",
+                        subtitle = "Muestra avisos cuando recibas puntos o insignias",
+                        checked = economySettings.notifyGiftReceived,
+                        testTag = "settings_econ_notify_gift",
+                        onCheckedChange = { viewModel.updateEconomySettings(notifyGiftReceived = it) },
+                    )
+                    SettingsRowDivider()
+                    EconomySettingSwitchRow(
+                        title = "Avisos de subastas",
+                        subtitle = "Notifica cuando superen tu oferta activa",
+                        checked = economySettings.notifyAuctionOutbid,
+                        testTag = "settings_econ_notify_auction",
+                        onCheckedChange = { viewModel.updateEconomySettings(notifyAuctionOutbid = it) },
+                    )
+                    SettingsRowDivider()
+                    EconomySettingSwitchRow(
+                        title = "Avisos de misiones",
+                        subtitle = "Avisa cuando puedas reclamar una recompensa",
+                        checked = economySettings.notifyMissionComplete,
+                        testTag = "settings_econ_notify_mission",
+                        onCheckedChange = { viewModel.updateEconomySettings(notifyMissionComplete = it) },
+                    )
+                    SettingsRowDivider()
+                    EconomySettingSwitchRow(
+                        title = "Reducir movimiento en economía",
+                        subtitle = "Minimiza animaciones en tarjetas y contadores",
+                        checked = economySettings.reduceMotionOverride,
+                        testTag = "settings_econ_reduce_motion",
+                        onCheckedChange = { viewModel.updateEconomySettings(reduceMotionOverride = it) },
+                    )
                 }
             }
         }
@@ -1224,3 +1289,48 @@ private fun SelectableChip(
         modifier = modifier,
     )
 }
+
+@Composable
+private fun EconomySettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .testTag(testTag),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = KoriPalette.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = KoriPalette.TextSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        StyledSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+        )
+    }
+}
+

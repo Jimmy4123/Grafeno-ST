@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.remote.firebase.CommunityLoadState
 import com.example.data.remote.firebase.CommunityProfileRepository
 import com.example.data.remote.firebase.EpisodeCommentsRepository
+import com.example.data.remote.firebase.economy.EconomyLedgerRepository
+import com.example.domain.model.economy.EconomyLeaderboardEntry
 import com.example.domain.model.CommentReportReason
 import com.example.domain.model.CommentSanitizer
 import com.example.domain.model.CommentSortMode
@@ -37,6 +39,7 @@ data class EpisodeCommentsUiState(
     val hasMoreRoots: Boolean = false,
     val sortMode: CommentSortMode = CommentSortMode.RECENT,
     val profilesByUserId: Map<String, PublicUserProfile> = emptyMap(),
+    val economyStatsByUserId: Map<String, EconomyLeaderboardEntry> = emptyMap(),
     val likedCommentIds: Set<String> = emptySet(),
     val revealedSpoilerIds: Set<String> = emptySet(),
     val expandedReplyParentIds: Set<String> = emptySet(),
@@ -69,6 +72,7 @@ class EpisodeCommentsViewModel(
     private val commentsRepo: EpisodeCommentsRepository,
     private val communityRepo: CommunityProfileRepository,
     private val notificationHub: AppNotificationHub,
+    private val economyLedgerRepo: EconomyLedgerRepository? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -83,6 +87,13 @@ class EpisodeCommentsViewModel(
     private var activeEpisodeKey: String = ""
 
     init {
+        if (economyLedgerRepo != null) {
+            viewModelScope.launch {
+                economyLedgerRepo.observeAllLeaderboardsMap(limit = 120L).collect { statsMap ->
+                    _uiState.update { it.copy(economyStatsByUserId = statsMap) }
+                }
+            }
+        }
         if (currentUserId.isNotBlank() && currentUserId != "guest") {
             viewModelScope.launch {
                 val restriction = commentsRepo.getActiveCommentRestriction(currentUserId)
@@ -640,6 +651,7 @@ class EpisodeCommentsViewModel(
             commentsRepo: EpisodeCommentsRepository,
             communityRepo: CommunityProfileRepository,
             notificationHub: AppNotificationHub,
+            economyLedgerRepo: EconomyLedgerRepository? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -648,6 +660,7 @@ class EpisodeCommentsViewModel(
                     commentsRepo = commentsRepo,
                     communityRepo = communityRepo,
                     notificationHub = notificationHub,
+                    economyLedgerRepo = economyLedgerRepo,
                 ) as T
             }
         }

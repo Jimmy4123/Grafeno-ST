@@ -29,7 +29,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CardGiftcard
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -75,8 +78,11 @@ import com.example.ui.components.PublicLibraryBrowserSheet
 import com.example.ui.components.PublicLibraryCarouselRow
 import com.example.ui.components.PublicLibraryViewAllButton
 import com.example.ui.components.toPublicLibraryEntry
+import com.example.domain.model.economy.RankCalculator
+import com.example.ui.components.economy.ThreeDimensionEconomyCard
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.KoriPalette
+import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.LocalArcticTheme
 
 @Composable
@@ -87,12 +93,16 @@ fun PublicProfileScreen(
     onOpenAnime: (String) -> Unit,
     isOwnProfile: Boolean = false,
     onReportProfile: ((PublicUserProfile) -> Unit)? = null,
+    onSendGiftClick: ((PublicUserProfile) -> Unit)? = null,
 ) {
     val presetTheme = LocalArcticTheme.current
+    val design = LocalAppDesign.current
     val profileFlow = remember(userId) { viewModel.observePublicUser(userId) }
     val libraryFlow = remember(userId) { viewModel.observePublicLibrary(userId) }
+    val economyFlow = remember(userId) { viewModel.observeUserEconomyStats(userId) }
     val profileState by profileFlow.collectAsStateWithLifecycle(initialValue = CommunityLoadState.Loading)
     val libraryState by libraryFlow.collectAsStateWithLifecycle(initialValue = CommunityLoadState.Loading)
+    val economyStats by economyFlow.collectAsStateWithLifecycle(initialValue = null)
     var selectedStatus by remember { mutableStateOf<WatchStatus?>(null) }
     var showLibrarySheet by remember { mutableStateOf(false) }
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -185,6 +195,93 @@ fun PublicProfileScreen(
                                 profile = user,
                                 modifier = Modifier.padding(horizontal = 16.dp),
                             )
+                        }
+
+                        // 2b. Economy Prestige, Club & Gift Action
+                        if (economyStats != null || (!isOwnProfile && onSendGiftClick != null && !viewModel.isGuest)) {
+                            item(key = "public_economy_prestige") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    economyStats?.let { stats ->
+                                        val rankProg = remember(stats) {
+                                            RankCalculator.computeProgress(
+                                                lifetimePoints = stats.lifetimeEarned,
+                                                collectiblesCount = stats.collectiblesCount,
+                                                badgesCount = stats.receivedGiftsCount,
+                                                seasonPoints = stats.seasonPoints,
+                                                giftedPointsTotal = stats.giftedPointsTotal,
+                                            )
+                                        }
+                                        ThreeDimensionEconomyCard(
+                                            availablePoints = stats.availableBalance,
+                                            rankProgress = rankProg,
+                                            showBalance = stats.showBalancePublicly,
+                                        )
+                                        if (stats.equippedTitle.isNotBlank() || stats.activeClubName.isNotBlank() || stats.giftedPointsTotal > 0) {
+                                            GlassCard(contentPadding = PaddingValues(12.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    if (stats.activeClubName.isNotBlank()) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Groups,
+                                                                contentDescription = "Club activo",
+                                                                tint = design.colors.primaryAccent,
+                                                                modifier = Modifier.size(16.dp),
+                                                            )
+                                                            Text(
+                                                                text = stats.activeClubName,
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                color = design.colors.textPrimary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                    }
+                                                    if (stats.equippedTitle.isNotBlank()) {
+                                                        Text(
+                                                            text = "«${stats.equippedTitle}»",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = design.colors.textSecondary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (!isOwnProfile && onSendGiftClick != null && !viewModel.isGuest) {
+                                        Button(
+                                            onClick = { onSendGiftClick(user) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("public_profile_send_gift_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CardGiftcard,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Text(
+                                                text = "  Enviar regalo",
+                                                style = MaterialTheme.typography.labelLarge,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         // 3. Pinned Top Favorites

@@ -56,6 +56,11 @@ class UserPreferencesRepository(private val context: Context) {
         fun walletKey(scopeKey: String) = stringPreferencesKey("local_wallet_json_$scopeKey")
         fun pointClaimsKey(scopeKey: String) = stringPreferencesKey("point_claims_json_$scopeKey")
         fun giftBannerAckKey(scopeKey: String) = stringPreferencesKey("gift_banner_ack_json_$scopeKey")
+        val ECONOMY_SHOW_BALANCE_PUBLICLY = booleanPreferencesKey("economy_show_balance_publicly")
+        val ECONOMY_NOTIFY_GIFT_RECEIVED = booleanPreferencesKey("economy_notify_gift_received")
+        val ECONOMY_NOTIFY_AUCTION_OUTBID = booleanPreferencesKey("economy_notify_auction_outbid")
+        val ECONOMY_NOTIFY_MISSION_COMPLETE = booleanPreferencesKey("economy_notify_mission_complete")
+        val ECONOMY_REDUCE_MOTION_OVERRIDE = booleanPreferencesKey("economy_reduce_motion_override")
     }
 
     private fun isHeavyProfileKeyName(name: String): Boolean =
@@ -113,6 +118,29 @@ class UserPreferencesRepository(private val context: Context) {
 
     val profileBannerAudioMutedFlow: Flow<Boolean> = context.settingsDataStore.data.map { prefs ->
         prefs[Keys.PROFILE_BANNER_AUDIO_MUTED] ?: false
+    }
+
+    val economyUserSettingsFlow: Flow<com.example.domain.model.economy.EconomyUserSettings> =
+        context.settingsDataStore.data.map { prefs ->
+            com.example.domain.model.economy.EconomyUserSettings(
+                showBalancePublicly = prefs[Keys.ECONOMY_SHOW_BALANCE_PUBLICLY] ?: true,
+                notifyGiftReceived = prefs[Keys.ECONOMY_NOTIFY_GIFT_RECEIVED] ?: true,
+                notifyAuctionOutbid = prefs[Keys.ECONOMY_NOTIFY_AUCTION_OUTBID] ?: true,
+                notifyMissionComplete = prefs[Keys.ECONOMY_NOTIFY_MISSION_COMPLETE] ?: true,
+                reduceMotionOverride = prefs[Keys.ECONOMY_REDUCE_MOTION_OVERRIDE] ?: false,
+            )
+        }
+
+    suspend fun updateEconomyUserSettings(
+        settings: com.example.domain.model.economy.EconomyUserSettings,
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.ECONOMY_SHOW_BALANCE_PUBLICLY] = settings.showBalancePublicly
+            prefs[Keys.ECONOMY_NOTIFY_GIFT_RECEIVED] = settings.notifyGiftReceived
+            prefs[Keys.ECONOMY_NOTIFY_AUCTION_OUTBID] = settings.notifyAuctionOutbid
+            prefs[Keys.ECONOMY_NOTIFY_MISSION_COMPLETE] = settings.notifyMissionComplete
+            prefs[Keys.ECONOMY_REDUCE_MOTION_OVERRIDE] = settings.reduceMotionOverride
+        }
     }
 
     suspend fun toggleProfileBannerAudioMuted(): Boolean {

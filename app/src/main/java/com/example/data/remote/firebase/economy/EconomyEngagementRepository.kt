@@ -1,0 +1,476 @@
+package com.example.data.remote.firebase.economy
+
+import com.example.data.remote.firebase.FirestoreErrorHandler
+import com.example.domain.model.economy.CommunityPoll
+import com.example.domain.model.economy.EconomicRank
+import com.example.domain.model.economy.EconomyLedgerEntry
+import com.example.domain.model.economy.EconomyLedgerType
+import com.example.domain.model.economy.EconomySeason
+import com.example.domain.model.economy.EconomyWalletExt
+import com.example.domain.model.economy.EventEntryRecord
+import com.example.domain.model.economy.ExclusiveEvent
+import com.example.domain.model.economy.MissionClaimRecord
+import com.example.domain.model.economy.MissionDefinition
+import com.example.domain.model.economy.MissionEvaluator
+import com.example.domain.model.economy.PollVoteRecord
+import com.example.domain.model.economy.StarterEconomyCatalog
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.tasks.await
+import java.util.UUID
+
+/**
+ * Handles seasons, missions with idempotent claiming, capped community polls,
+ * and exclusive event registrations.
+ */
+class EconomyEngagementRepository(
+    private val db: FirebaseFirestore,
+) {
+    private fun walletExtRef(userId: String) =
+        db.collection(EconomyDocKeys.USERS)
+            .document(userId)
+            .collection(EconomyDocKeys.WALLET_EXT)
+            .document(EconomyWalletExt.DOC_ID)
+
+    private fun ledgerRef(userId: String, entryId: String) =
+        db.collection(EconomyDocKeys.USERS)
+            .document(userId)
+            .collection(EconomyDocKeys.LEDGER)
+            .document(entryId)
+
+    fun observeSeasons(): Flow<List<EconomySeason>> = callbackFlow {
+        val listener = db.collection(EconomyDocKeys.SEASONS)
+            .limit(30)
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    trySend(listOf(StarterEconomyCatalog.starterSeason))
+                    return@addSnapshotListener
+                }
+                val rows = snap?.documents.orEmpty().mapNotNull { doc ->
+                    doc.toObject(EconomySeasonDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.toDomain()
+                }
+                trySend(rows.ifEmpty { listOf(StarterEconomyCatalog.starterSeason) })
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun observeMissions(): Flow<List<MissionDefinition>> = callbackFlow {
+        val listener = db.collection(EconomyDocKeys.MISSIONS)
+            .limit(60)
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    trySend(StarterEconomyCatalog.starterMissions)
+                    return@addSnapshotListener
+                }
+                val rows = snap?.documents.orEmpty().mapNotNull { doc ->
+                    doc.toObject(MissionDefinitionDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.toDomain()
+                }
+                trySend(rows.ifEmpty { StarterEconomyCatalog.starterMissions })
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun observeMissionClaims(userId: String): Flow<List<MissionClaimRecord>> = callbackFlow {
+        if (userId.isBlank()) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
+        val listener = db.collection(EconomyDocKeys.USERS)
+            .document(userId)
+            .collection(EconomyDocKeys.MISSION_CLAIMS)
+            .limit(150)
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    trySend(emptyList())
+                    return@addSnapshotListener
+                }
+                val rows = snap?.documents.orEmpty().mapNotNull { doc ->
+                    doc.toObject(MissionClaimDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.toDomain()
+                }
+                trySend(rows)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun observePolls(): Flow<List<CommunityPoll>> = callbackFlow {
+        val listener = db.collection(EconomyDocKeys.POLLS)
+            .limit(30)
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    trySend(StarterEconomyCatalog.starterPolls)
+                    return@addSnapshotListener
+                }
+                val rows = snap?.documents.orEmpty().mapNotNull { doc ->
+                    doc.toObject(CommunityPollDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.toDomain()
+                }
+                trySend(rows.ifEmpty { StarterEconomyCatalog.starterPolls })
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun observeUserVotes(userId: String): Flow<Map<String, PollVoteRecord>> = callbackFlow {
+        if (userId.isBlank()) {
+            trySend(emptyMap())
+            close()
+            return@callbackFlow
+        }
+        val listener = db.collection(EconomyDocKeys.POLL_VOTES)
+            .whereEqualTo("userId", userId)
+            .limit(60)
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    trySend(emptyMap())
+                    return@addSnapshotListener
+                }
+                val map = snap?.documents.orEmpty().mapNotNull { doc ->
+                    doc.toObject(PollVoteDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.toDomain()
+                }.associateBy { it.pollId }
+                trySend(map)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun observeEvents(): Flow<List<ExclusiveEvent>> = callbackFlow {
+        val listener = db.collection(EconomyDocKeys.EVENTS)
+            .limit(40)
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    trySend(StarterEconomyCatalog.starterEvents)
+                    return@addSnapshotListener
+                }
+                val rows = snap?.documents.orEmpty().mapNotNull { doc ->
+                    doc.toObject(ExclusiveEventDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.toDomain()
+                }
+                trySend(rows.ifEmpty { StarterEconomyCatalog.starterEvents })
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun observeUserEventEntries(userId: String): Flow<Map<String, EventEntryRecord>> = callbackFlow {
+        if (userId.isBlank()) {
+            trySend(emptyMap())
+            close()
+            return@callbackFlow
+        }
+        val listener = db.collection(EconomyDocKeys.EVENT_ENTRIES)
+            .whereEqualTo("userId", userId)
+            .limit(60)
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    trySend(emptyMap())
+                    return@addSnapshotListener
+                }
+                val map = snap?.documents.orEmpty().mapNotNull { doc ->
+                    doc.toObject(EventEntryDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.toDomain()
+                }.associateBy { it.eventId }
+                trySend(map)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun claimMission(
+        userId: String,
+        mission: MissionDefinition,
+        periodKey: String,
+        currentAvailableBalance: Int,
+        currentLifetimePoints: Int,
+    ): Result<Unit> {
+        if (userId.isBlank()) return Result.failure(IllegalArgumentException("Inicia sesión para reclamar misiones."))
+        val claimId = MissionEvaluator.claimDocId(mission.missionId, periodKey)
+        val claimRef = db.collection(EconomyDocKeys.USERS)
+            .document(userId)
+            .collection(EconomyDocKeys.MISSION_CLAIMS)
+            .document(claimId)
+        val wRef = walletExtRef(userId)
+        val entryId = EconomyDocKeys.safeId("led_mis_${UUID.randomUUID().toString().take(12)}")
+        val lRef = ledgerRef(userId, entryId)
+
+        return try {
+            db.runTransaction { tx ->
+                if (tx.get(claimRef).exists()) {
+                    throw IllegalStateException("Ya reclamaste esta misión en este período.")
+                }
+                val wSnap = tx.get(wRef)
+                val current = wSnap
+                    .toObject(EconomyWalletExtDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?.toDomain()
+                    ?: EconomyWalletExt(userId = userId, seasonId = mission.seasonId)
+
+                val reward = mission.rewardPoints.coerceIn(0, 5_000)
+                val seasonReward = mission.seasonPointsReward.coerceIn(0, 5_000)
+                val nextWallet = current.copy(
+                    userId = userId,
+                    extraEarnedPoints = current.extraEarnedPoints + reward,
+                    lifetimeFromMissionsEvents = current.lifetimeFromMissionsEvents + reward,
+                    seasonId = mission.seasonId.ifBlank { current.seasonId },
+                    seasonPoints = current.seasonPoints + seasonReward,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+                tx.set(
+                    claimRef,
+                    mapOf(
+                        "claimId" to claimId,
+                        "userId" to userId,
+                        "missionId" to mission.missionId,
+                        "periodKey" to periodKey,
+                        "rewardPoints" to reward.toLong(),
+                        "seasonPointsReward" to seasonReward.toLong(),
+                        "createdAtMs" to System.currentTimeMillis(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+                tx.set(wRef, EconomyWalletExtDoc.toFullMap(nextWallet, includeCreatedAt = !wSnap.exists()))
+                tx.set(
+                    lRef,
+                    EconomyLedgerDoc.toCreateMap(
+                        EconomyLedgerEntry(
+                            entryId = entryId,
+                            userId = userId,
+                            type = EconomyLedgerType.MISSION_REWARD,
+                            amountDelta = reward,
+                            balanceAfter = (currentAvailableBalance + reward).coerceAtLeast(0),
+                            lifetimeAfter = (currentLifetimePoints + reward).coerceAtLeast(0),
+                            referenceId = mission.missionId,
+                            note = "Misión: ${mission.title}".take(180),
+                            seasonId = mission.seasonId,
+                            createdAtMs = System.currentTimeMillis(),
+                        ),
+                    ),
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(Exception(FirestoreErrorHandler.toUserMessage(e), e))
+        }
+    }
+
+    suspend fun votePoll(
+        userId: String,
+        poll: CommunityPoll,
+        optionId: String,
+        votesToAdd: Int = 1,
+        availableBalance: Int,
+        seasonId: String,
+    ): Result<Unit> {
+        if (userId.isBlank()) return Result.failure(IllegalArgumentException("Inicia sesión para votar."))
+        val safeVotes = votesToAdd.coerceIn(1, poll.maxVotesPerUser)
+        val totalCost = safeVotes * poll.costPerVote.coerceAtLeast(0)
+        if (totalCost > availableBalance) {
+            return Result.failure(IllegalStateException("Saldo insuficiente ($availableBalance pts disponibles)."))
+        }
+        if (!poll.isOpenAt(System.currentTimeMillis())) {
+            return Result.failure(IllegalStateException("Esta votación está cerrada."))
+        }
+        val voteId = PollVoteRecord.docId(poll.pollId, userId)
+        val pollRef = db.collection(EconomyDocKeys.POLLS).document(poll.pollId)
+        val voteRef = db.collection(EconomyDocKeys.POLL_VOTES).document(voteId)
+        val wRef = walletExtRef(userId)
+        val entryId = EconomyDocKeys.safeId("led_vote_${UUID.randomUUID().toString().take(12)}")
+        val lRef = ledgerRef(userId, entryId)
+
+        return try {
+            db.runTransaction { tx ->
+                val pollSnap = tx.get(pollRef)
+                val voteSnap = tx.get(voteRef)
+                val wSnap = tx.get(wRef)
+
+                val existingVotes = voteSnap.getLong("votesCast")?.toInt() ?: 0
+                if (existingVotes + safeVotes > poll.maxVotesPerUser) {
+                    val left = (poll.maxVotesPerUser - existingVotes).coerceAtLeast(0)
+                    throw IllegalStateException("Límite alcanzado. Te quedan $left votos en esta encuesta.")
+                }
+
+                if (pollSnap.exists()) {
+                    val livePoll = pollSnap
+                        .toObject(CommunityPollDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.toDomain() ?: poll
+                    val updatedOptions = livePoll.options.map { opt ->
+                        mapOf<String, Any>(
+                            "optionId" to opt.optionId,
+                            "label" to opt.label,
+                            "description" to opt.description,
+                            "votesCount" to (opt.votesCount + if (opt.optionId == optionId) safeVotes else 0).toLong(),
+                        )
+                    }
+                    tx.update(
+                        pollRef,
+                        mapOf(
+                            "options" to updatedOptions,
+                            "totalVotes" to (livePoll.totalVotes + safeVotes).toLong(),
+                            "updatedAtMs" to System.currentTimeMillis(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }
+
+                val existingSpent = voteSnap.getLong("pointsSpent")?.toInt() ?: 0
+                val voteMap = mutableMapOf<String, Any>(
+                    "voteId" to voteId,
+                    "pollId" to poll.pollId,
+                    "userId" to userId,
+                    "optionId" to optionId,
+                    "votesCast" to (existingVotes + safeVotes).toLong(),
+                    "pointsSpent" to (existingSpent + totalCost).toLong(),
+                    "updatedAtMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                if (!voteSnap.exists()) {
+                    voteMap["createdAt"] = FieldValue.serverTimestamp()
+                }
+                tx.set(voteRef, voteMap)
+
+                val currentWallet = wSnap
+                    .toObject(EconomyWalletExtDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?.toDomain()
+                    ?: EconomyWalletExt(userId = userId, seasonId = seasonId)
+                val nextWallet = currentWallet.copy(
+                    userId = userId,
+                    extraSpentPoints = currentWallet.extraSpentPoints + totalCost,
+                    seasonPoints = currentWallet.seasonPoints + (safeVotes * 10),
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+                tx.set(wRef, EconomyWalletExtDoc.toFullMap(nextWallet, includeCreatedAt = !wSnap.exists()))
+                if (totalCost > 0) {
+                    tx.set(
+                        lRef,
+                        EconomyLedgerDoc.toCreateMap(
+                            EconomyLedgerEntry(
+                                entryId = entryId,
+                                userId = userId,
+                                type = EconomyLedgerType.POLL_VOTE,
+                                amountDelta = -totalCost,
+                                balanceAfter = (availableBalance - totalCost).coerceAtLeast(0),
+                                lifetimeAfter = 0,
+                                referenceId = poll.pollId,
+                                note = "Voto ($safeVotes): ${poll.title}".take(180),
+                                seasonId = seasonId,
+                                createdAtMs = System.currentTimeMillis(),
+                            ),
+                        ),
+                    )
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(Exception(FirestoreErrorHandler.toUserMessage(e), e))
+        }
+    }
+
+    suspend fun joinEvent(
+        userId: String,
+        userName: String,
+        userRank: EconomicRank,
+        event: ExclusiveEvent,
+        predictionNote: String,
+        availableBalance: Int,
+        seasonId: String,
+    ): Result<Unit> {
+        if (userId.isBlank()) return Result.failure(IllegalArgumentException("Inicia sesión para inscribirte."))
+        if (userRank.ordinal < event.minRankRequired.ordinal) {
+            return Result.failure(IllegalStateException("Requiere rango ${event.minRankRequired.displayName} o superior."))
+        }
+        val cost = event.entryCostPoints.coerceAtLeast(0)
+        if (cost > availableBalance) {
+            return Result.failure(IllegalStateException("Saldo insuficiente ($availableBalance pts disponibles)."))
+        }
+        val entryId = EventEntryRecord.docId(event.eventId, userId)
+        val entryRef = db.collection(EconomyDocKeys.EVENT_ENTRIES).document(entryId)
+        val eventRef = db.collection(EconomyDocKeys.EVENTS).document(event.eventId)
+        val wRef = walletExtRef(userId)
+        val ledId = EconomyDocKeys.safeId("led_evt_${UUID.randomUUID().toString().take(12)}")
+        val lRef = ledgerRef(userId, ledId)
+
+        return try {
+            db.runTransaction { tx ->
+                if (tx.get(entryRef).exists()) {
+                    throw IllegalStateException("Ya estás inscrito en este evento.")
+                }
+                val evtSnap = tx.get(eventRef)
+                val wSnap = tx.get(wRef)
+                if (evtSnap.exists()) {
+                    val liveCount = evtSnap.getLong("participantsCount")?.toInt() ?: event.participantsCount
+                    val maxP = evtSnap.getLong("maxParticipants")?.toInt() ?: event.maxParticipants
+                    if (maxP > 0 && liveCount >= maxP) {
+                        throw IllegalStateException("Este evento alcanzó su cupo máximo.")
+                    }
+                    tx.update(
+                        eventRef,
+                        mapOf(
+                            "participantsCount" to (liveCount + 1).toLong(),
+                            "updatedAtMs" to System.currentTimeMillis(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }
+                tx.set(
+                    entryRef,
+                    mapOf(
+                        "entryId" to entryId,
+                        "eventId" to event.eventId,
+                        "userId" to userId,
+                        "userName" to userName.trim().take(40).ifBlank { "Explorador" },
+                        "entryCostPaid" to cost.toLong(),
+                        "rewardClaimed" to false,
+                        "predictionNote" to predictionNote.trim().take(200),
+                        "createdAtMs" to System.currentTimeMillis(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+                val currentWallet = wSnap
+                    .toObject(EconomyWalletExtDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?.toDomain()
+                    ?: EconomyWalletExt(userId = userId, seasonId = seasonId)
+                val nextWallet = currentWallet.copy(
+                    userId = userId,
+                    extraSpentPoints = currentWallet.extraSpentPoints + cost,
+                    seasonPoints = currentWallet.seasonPoints + 40,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+                tx.set(wRef, EconomyWalletExtDoc.toFullMap(nextWallet, includeCreatedAt = !wSnap.exists()))
+                if (cost > 0) {
+                    tx.set(
+                        lRef,
+                        EconomyLedgerDoc.toCreateMap(
+                            EconomyLedgerEntry(
+                                entryId = ledId,
+                                userId = userId,
+                                type = EconomyLedgerType.EVENT_ENTRY,
+                                amountDelta = -cost,
+                                balanceAfter = (availableBalance - cost).coerceAtLeast(0),
+                                lifetimeAfter = 0,
+                                referenceId = event.eventId,
+                                note = "Entrada: ${event.title}".take(180),
+                                seasonId = seasonId,
+                                createdAtMs = System.currentTimeMillis(),
+                            ),
+                        ),
+                    )
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(Exception(FirestoreErrorHandler.toUserMessage(e), e))
+        }
+    }
+}

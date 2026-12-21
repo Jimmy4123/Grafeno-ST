@@ -53,6 +53,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.WorkspacePremium
+import com.example.domain.model.economy.RankCalculator
+import com.example.ui.components.economy.EconomicRankBadge
+import com.example.ui.components.economy.formatEconomyPoints
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -153,6 +157,7 @@ fun ProfileHubScreen(
     onOpenPublicProfile: (String) -> Unit,
     onOpenAnime: (String) -> Unit,
     onOpenStats: () -> Unit = {},
+    onOpenEconomyHub: (String) -> Unit = {},
     onEventCtaClick: ((GlobalEventAnnouncement) -> Unit)? = null,
     contentBottomPadding: Dp,
 ) {
@@ -169,6 +174,8 @@ fun ProfileHubScreen(
     val walletState by viewModel.walletState.collectAsStateWithLifecycle()
     val economySummary by viewModel.economySummary.collectAsStateWithLifecycle()
     val economyConfig by viewModel.economyConfig.collectAsStateWithLifecycle()
+    val ownWalletExt by viewModel.ownWalletExt.collectAsStateWithLifecycle()
+    val ownEconomyStats by viewModel.ownEconomyStats.collectAsStateWithLifecycle()
     val adminAccess by viewModel.adminAccess.collectAsStateWithLifecycle()
     val activeGlobalEvents by viewModel.activeGlobalEvents.collectAsStateWithLifecycle()
     val pendingGiftBannerGrant by viewModel.pendingGiftBannerGrant.collectAsStateWithLifecycle()
@@ -509,6 +516,129 @@ fun ProfileHubScreen(
                                     profile = ownProfile,
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 )
+                            }
+
+                            // 2b. Hub de Economía (3 dimensiones: Disponibles, Históricos, Prestigio)
+                            item(key = "own_economy_hub_card") {
+                                val lifetimePts = maxOf(
+                                    economySummary.totalEarned,
+                                    ownEconomyStats?.lifetimeEarned ?: 0,
+                                )
+                                val rankProg = remember(lifetimePts, ownWalletExt, walletState.ownedItemIds.size) {
+                                    RankCalculator.computeProgress(
+                                        lifetimePoints = lifetimePts,
+                                        collectiblesCount = walletState.ownedItemIds.size,
+                                        badgesCount = ownEconomyStats?.receivedGiftsCount ?: 0,
+                                        seasonPoints = ownWalletExt.seasonPoints,
+                                        giftedPointsTotal = ownWalletExt.giftsSentPoints,
+                                    )
+                                }
+                                GlassCard(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
+                                        .clickable { onOpenEconomyHub("OVERVIEW") }
+                                        .testTag("profile_economy_hub_card"),
+                                    contentPadding = PaddingValues(14.dp),
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.WorkspacePremium,
+                                                    contentDescription = "Economía y prestigio",
+                                                    tint = design.colors.primaryAccent,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                                Text(
+                                                    text = "Economía y prestigio",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = design.colors.textPrimary,
+                                                )
+                                            }
+                                            EconomicRankBadge(
+                                                rank = rankProg.rank,
+                                                label = rankProg.fullLabel,
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Column {
+                                                Text(
+                                                    text = "Disponibles",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = design.colors.textSecondary,
+                                                )
+                                                Text(
+                                                    text = "${formatEconomyPoints(economySummary.availablePoints)} pts",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = design.colors.primaryAccent,
+                                                )
+                                            }
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text(
+                                                    text = "Históricos",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = design.colors.textSecondary,
+                                                )
+                                                Text(
+                                                    text = "${formatEconomyPoints(lifetimePts)} pts",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = design.colors.textPrimary,
+                                                )
+                                            }
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Text(
+                                                    text = "Prestigio",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = design.colors.textSecondary,
+                                                )
+                                                Text(
+                                                    text = formatEconomyPoints(rankProg.prestigeScore),
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFFA78BFA),
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = if (ownWalletExt.equippedTitle.isNotBlank()) {
+                                                    "Título: ${ownWalletExt.equippedTitle}"
+                                                } else {
+                                                    "Misiones, regalos, clubes y subastas"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = design.colors.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Rounded.ChevronRight,
+                                                contentDescription = "Abrir hub de economía",
+                                                tint = design.colors.textSecondary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             // 3. Vitrina Pública (Top Favoritos Fijados)
@@ -1292,6 +1422,10 @@ fun ProfileHubScreen(
             onOpenStore = {
                 showPointsPopup = false
                 selectedTab = ProfileHubTab.STORE.ordinal
+            },
+            onOpenEconomyHub = {
+                showPointsPopup = false
+                onOpenEconomyHub("OVERVIEW")
             },
         )
     }

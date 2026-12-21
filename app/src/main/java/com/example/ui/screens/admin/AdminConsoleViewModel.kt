@@ -10,6 +10,25 @@ import com.example.data.remote.firebase.AdminExtendedRepository
 import com.example.data.remote.firebase.CommunityLoadState
 import com.example.data.remote.firebase.CommunityProfileRepository
 import com.example.data.remote.firebase.ModerationReportsRepository
+import com.example.data.remote.firebase.economy.AdminEconomyOpsRepository
+import com.example.data.remote.firebase.economy.EconomyEngagementRepository
+import com.example.data.remote.firebase.economy.EconomyLedgerRepository
+import com.example.data.remote.firebase.economy.EconomySocialRepository
+import com.example.domain.model.economy.AuctionListing
+import com.example.domain.model.economy.AuctionStatus
+import com.example.domain.model.economy.CommunityClub
+import com.example.domain.model.economy.CommunityPoll
+import com.example.domain.model.economy.EconomyAdjustmentAction
+import com.example.domain.model.economy.EconomyAdjustmentRecord
+import com.example.domain.model.economy.EconomyInflationMetrics
+import com.example.domain.model.economy.EconomyLeaderboardEntry
+import com.example.domain.model.economy.EconomySeason
+import com.example.domain.model.economy.ExclusiveEvent
+import com.example.domain.model.economy.InflationAnalyzer
+import com.example.domain.model.economy.MissionDefinition
+import com.example.domain.model.economy.PointGiftRecord
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.example.domain.model.AccountPointsBreakdown
 import com.example.domain.model.AdminAccessState
 import com.example.domain.model.AdminAuditLogEntry
@@ -69,6 +88,10 @@ class AdminConsoleViewModel(
     private val notificationHub: AppNotificationHub,
     private val currentUserId: String,
     private val preferences: UserPreferencesRepository? = null,
+    private val adminEconomyOpsRepo: AdminEconomyOpsRepository? = null,
+    private val economyEngagementRepo: EconomyEngagementRepository? = null,
+    private val economySocialRepo: EconomySocialRepository? = null,
+    private val economyLedgerRepo: EconomyLedgerRepository? = null,
 ) : ViewModel() {
 
     val adminAccess: StateFlow<AdminAccessState> = adminRepo.observeOwnAdminAccessState(currentUserId)
@@ -87,6 +110,60 @@ class AdminConsoleViewModel(
     val economyConfig: StateFlow<EconomyConfig> = adminRepo.observeEconomyConfig()
         .map { (it as? CommunityLoadState.Success)?.data ?: EconomyConfig() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EconomyConfig())
+
+    val economyAdjustments: StateFlow<List<EconomyAdjustmentRecord>> =
+        (adminEconomyOpsRepo?.observeAdjustments() ?: flowOf(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val flaggedGifts: StateFlow<List<PointGiftRecord>> =
+        (adminEconomyOpsRepo?.observeFlaggedGifts() ?: flowOf(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val economySeasons: StateFlow<List<EconomySeason>> =
+        (economyEngagementRepo?.observeSeasons() ?: flowOf(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val economyMissions: StateFlow<List<MissionDefinition>> =
+        (economyEngagementRepo?.observeMissions() ?: flowOf(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val economyPolls: StateFlow<List<CommunityPoll>> =
+        (economyEngagementRepo?.observePolls() ?: flowOf(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val economyEvents: StateFlow<List<ExclusiveEvent>> =
+        (economyEngagementRepo?.observeEvents() ?: flowOf(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val economyClubs: StateFlow<List<CommunityClub>> =
+        (economySocialRepo?.observeClubs() ?: flowOf(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val economyAuctions: StateFlow<List<AuctionListing>> =
+        (economySocialRepo?.observeAuctions() ?: flowOf(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val economyLeaderboardMap: StateFlow<Map<String, EconomyLeaderboardEntry>> =
+        (economyLedgerRepo?.observeAllLeaderboardsMap(limit = 200L) ?: flowOf(emptyMap()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    val economyInflationMetrics: StateFlow<EconomyInflationMetrics> = combine(
+        economyLeaderboardMap,
+        economyAdjustments,
+        economyAuctions,
+        economyMissions,
+        economyPolls,
+    ) { leaders, adjustments, auctions, missions, polls ->
+        InflationAnalyzer.analyze(
+            leaderboards = leaders.values.toList(),
+            adjustments = adjustments,
+            activeAuctionsCount = auctions.count { it.status == AuctionStatus.ACTIVE },
+            activeMissionsCount = missions.count { it.active },
+            activePollsCount = polls.count { it.active },
+        )
+    }
+        .flowOn(AppDispatchers.compute)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EconomyInflationMetrics())
 
     val adminCatalogItems: StateFlow<List<StoreCosmeticItem>> = combine(
         communityRepo.observeStoreCosmetics(limitCount = 150L),
@@ -985,6 +1062,212 @@ class AdminConsoleViewModel(
         }
     }
 
+    private fun actorEmail(): String =
+        Firebase.auth.currentUser?.email?.takeIf { it.isNotBlank() } ?: currentUserId
+
+    fun applyManualEconomyAdjustment(
+        targetUserId: String,
+        targetLabel: String,
+        action: EconomyAdjustmentAction,
+        amount: Int,
+        reason: String,
+    ) {
+        val repo = adminEconomyOpsRepo ?: return
+        if (_busy.value) return
+        val access = adminAccess.value
+        if (!access.canManageEconomy && !access.canGrantRewards && !access.isSuperAdmin) {
+            postNotice("No tienes permisos para ajustar puntos.", NotificationSeverity.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                repo.applyManualAdjustment(
+                    actorUid = currentUserId,
+                    actorEmail = actorEmail(),
+                    targetUserId = targetUserId,
+                    targetLabel = targetLabel,
+                    action = action,
+                    amount = amount,
+                    reason = reason,
+                    seasonId = economyConfig.value.activeSeasonId,
+                ).fold(
+                    onSuccess = { postNotice("${action.label} aplicada correctamente.", NotificationSeverity.SUCCESS) },
+                    onFailure = { postNotice(it.localizedMessage ?: "No se pudo aplicar el ajuste.", NotificationSeverity.ERROR) },
+                )
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun saveEconomySeason(season: EconomySeason) {
+        val repo = adminEconomyOpsRepo ?: return
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                repo.saveSeason(season, actorEmail()).fold(
+                    onSuccess = { postNotice("Temporada guardada.", NotificationSeverity.SUCCESS) },
+                    onFailure = { postNotice(it.localizedMessage ?: "Error al guardar temporada.", NotificationSeverity.ERROR) },
+                )
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun saveEconomyMission(mission: MissionDefinition) {
+        val repo = adminEconomyOpsRepo ?: return
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                repo.saveMission(mission, actorEmail()).fold(
+                    onSuccess = { postNotice("Misión publicada.", NotificationSeverity.SUCCESS) },
+                    onFailure = { postNotice(it.localizedMessage ?: "Error al publicar misión.", NotificationSeverity.ERROR) },
+                )
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun deleteEconomyMission(missionId: String) {
+        val repo = adminEconomyOpsRepo ?: return
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                repo.deleteMission(missionId).fold(
+                    onSuccess = { postNotice("Misión eliminada.", NotificationSeverity.INFO) },
+                    onFailure = { postNotice(it.localizedMessage ?: "Error al eliminar misión.", NotificationSeverity.ERROR) },
+                )
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun saveEconomyPoll(poll: CommunityPoll) {
+        val repo = adminEconomyOpsRepo ?: return
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                repo.savePoll(poll, actorEmail()).fold(
+                    onSuccess = { postNotice("Votación creada.", NotificationSeverity.SUCCESS) },
+                    onFailure = { postNotice(it.localizedMessage ?: "Error al crear votación.", NotificationSeverity.ERROR) },
+                )
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun deleteEconomyPoll(pollId: String) {
+        val repo = adminEconomyOpsRepo ?: return
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                repo.deletePoll(pollId).fold(
+                    onSuccess = { postNotice("Votación eliminada.", NotificationSeverity.INFO) },
+                    onFailure = { postNotice(it.localizedMessage ?: "Error al eliminar votación.", NotificationSeverity.ERROR) },
+                )
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun saveEconomyEvent(event: ExclusiveEvent) {
+        val repo = adminEconomyOpsRepo ?: return
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                repo.saveEvent(event, actorEmail()).fold(
+                    onSuccess = { postNotice("Evento publicado.", NotificationSeverity.SUCCESS) },
+                    onFailure = { postNotice(it.localizedMessage ?: "Error al publicar evento.", NotificationSeverity.ERROR) },
+                )
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun deleteEconomyEvent(eventId: String) {
+        val repo = adminEconomyOpsRepo ?: return
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                repo.deleteEvent(eventId).fold(
+                    onSuccess = { postNotice("Evento eliminado.", NotificationSeverity.INFO) },
+                    onFailure = { postNotice(it.localizedMessage ?: "Error al eliminar evento.", NotificationSeverity.ERROR) },
+                )
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun saveEconomyAuction(auction: AuctionListing) {
+        val repo = adminEconomyOpsRepo ?: return
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                repo.saveAuction(auction, actorEmail()).fold(
+                    onSuccess = { postNotice("Subasta creada.", NotificationSeverity.SUCCESS) },
+                    onFailure = { postNotice(it.localizedMessage ?: "Error al crear subasta.", NotificationSeverity.ERROR) },
+                )
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun setAuctionStatus(auction: AuctionListing, status: AuctionStatus) {
+        val repo = adminEconomyOpsRepo ?: return
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                repo.setAuctionStatus(auction, status).fold(
+                    onSuccess = {
+                        val msg = if (status == AuctionStatus.CANCELLED) {
+                            "Subasta cancelada (con reembolso automático si había ofertas)."
+                        } else {
+                            "Subasta actualizada a ${status.label}."
+                        }
+                        postNotice(msg, NotificationSeverity.SUCCESS)
+                    },
+                    onFailure = { postNotice(it.localizedMessage ?: "No se pudo actualizar la subasta.", NotificationSeverity.ERROR) },
+                )
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun deleteClubAsAdmin(clubId: String) {
+        val repo = adminEconomyOpsRepo ?: return
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                repo.deleteClubAsAdmin(clubId).fold(
+                    onSuccess = { postNotice("Club eliminado.", NotificationSeverity.INFO) },
+                    onFailure = { postNotice(it.localizedMessage ?: "Error al eliminar club.", NotificationSeverity.ERROR) },
+                )
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
     companion object {
         fun factory(
             communityRepo: CommunityProfileRepository,
@@ -994,6 +1277,10 @@ class AdminConsoleViewModel(
             notificationHub: AppNotificationHub,
             currentUserId: String,
             preferences: UserPreferencesRepository? = null,
+            adminEconomyOpsRepo: AdminEconomyOpsRepository? = null,
+            economyEngagementRepo: EconomyEngagementRepository? = null,
+            economySocialRepo: EconomySocialRepository? = null,
+            economyLedgerRepo: EconomyLedgerRepository? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1005,6 +1292,10 @@ class AdminConsoleViewModel(
                     notificationHub = notificationHub,
                     currentUserId = currentUserId,
                     preferences = preferences,
+                    adminEconomyOpsRepo = adminEconomyOpsRepo,
+                    economyEngagementRepo = economyEngagementRepo,
+                    economySocialRepo = economySocialRepo,
+                    economyLedgerRepo = economyLedgerRepo,
                 ) as T
             }
         }

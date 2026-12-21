@@ -27,6 +27,9 @@ data object ProfileRoute
 data object AdminConsoleRoute
 
 @Serializable
+data class EconomyHubRoute(val initialTab: String = "OVERVIEW")
+
+@Serializable
 data class PublicProfileRoute(val userId: String)
 
 @Serializable

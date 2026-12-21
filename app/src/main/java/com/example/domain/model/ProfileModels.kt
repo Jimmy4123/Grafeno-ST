@@ -82,6 +82,10 @@ enum class StoreCategory(val label: String, val singularLabel: String) {
     BANNER("Banners", "Banner"),
     COMMENT_BANNER("Comentarios", "Banner de comentarios"),
     FRAME("Marcos", "Marco"),
+    TITLE("Títulos", "Título"),
+    NAME_COLOR("Colores", "Color de nombre"),
+    CARD_STYLE("Tarjetas", "Estilo de tarjeta"),
+    BADGE("Insignias", "Insignia"),
     BUNDLE("Paquetes", "Paquete"),
     EFFECT("Efectos", "Efecto"); // Legacy parse-only value; hidden everywhere in UI
 
@@ -89,8 +93,12 @@ enum class StoreCategory(val label: String, val singularLabel: String) {
         fun fromName(raw: String?): StoreCategory =
             entries.firstOrNull { it.name == raw && it != ALL } ?: FRAME
 
-        val visibleCategories: List<StoreCategory> = listOf(ALL, AVATAR, BANNER, COMMENT_BANNER, FRAME, BUNDLE)
-        val purchasableCategories: List<StoreCategory> = listOf(AVATAR, BANNER, COMMENT_BANNER, FRAME, BUNDLE)
+        val visibleCategories: List<StoreCategory> = listOf(
+            ALL, AVATAR, BANNER, COMMENT_BANNER, FRAME, TITLE, NAME_COLOR, CARD_STYLE, BADGE, BUNDLE,
+        )
+        val purchasableCategories: List<StoreCategory> = listOf(
+            AVATAR, BANNER, COMMENT_BANNER, FRAME, TITLE, NAME_COLOR, CARD_STYLE, BADGE, BUNDLE,
+        )
     }
 }
 
@@ -622,6 +630,16 @@ data class EconomyConfig(
     val minWatchMinutesForReward: Int = 5,
     val handleChangeCost: Int = 200,
     val delegatedMaxSingleGift: Int = DEFAULT_DELEGATED_MAX_GIFT,
+    val giftMaxSingleAmount: Int = DEFAULT_GIFT_MAX_SINGLE,
+    val giftDailySendCap: Int = DEFAULT_GIFT_DAILY_SEND_CAP,
+    val giftDailyReceiveCap: Int = DEFAULT_GIFT_DAILY_RECEIVE_CAP,
+    val giftCooldownSeconds: Int = DEFAULT_GIFT_COOLDOWN_SEC,
+    val giftAnomalyThreshold: Int = DEFAULT_GIFT_ANOMALY_THRESHOLD,
+    val pollDefaultMaxVotes: Int = DEFAULT_POLL_MAX_VOTES,
+    val clubCreateCost: Int = DEFAULT_CLUB_CREATE_COST,
+    val clubExpandSlotCost: Int = DEFAULT_CLUB_EXPAND_COST,
+    val auctionMinIncrementPercent: Float = DEFAULT_AUCTION_MIN_INCREMENT_PCT,
+    val activeSeasonId: String = DEFAULT_SEASON_ID,
     val updatedBy: String = "",
     val updatedAtMs: Long = 0L,
 ) {
@@ -630,6 +648,15 @@ data class EconomyConfig(
 
     val effectiveEpisodeReward: Int
         get() = (pointsPerEpisode * effectiveMultiplier).toInt().coerceAtLeast(0)
+
+    fun toGiftLimitPolicy(): com.example.domain.model.economy.GiftLimitPolicy =
+        com.example.domain.model.economy.GiftLimitPolicy(
+            maxSingleGift = giftMaxSingleAmount.coerceIn(10, 10_000),
+            dailySendCap = giftDailySendCap.coerceIn(10, 25_000),
+            dailyReceiveCap = giftDailyReceiveCap.coerceIn(10, 50_000),
+            cooldownSeconds = giftCooldownSeconds.coerceIn(0, 3_600),
+            anomalyAlertThreshold = giftAnomalyThreshold.coerceIn(50, 25_000),
+        )
 
     fun simulateDaysToAfford(targetCost: Int, episodesPerDay: Int = 3): Int {
         if (targetCost <= welcomeBonus) return 0
@@ -650,6 +677,16 @@ data class EconomyConfig(
         const val DOC_ID = "economy"
         const val DEFAULT_DAILY_CAP = 180
         const val DEFAULT_DELEGATED_MAX_GIFT = 1000
+        const val DEFAULT_GIFT_MAX_SINGLE = 500
+        const val DEFAULT_GIFT_DAILY_SEND_CAP = 1000
+        const val DEFAULT_GIFT_DAILY_RECEIVE_CAP = 2000
+        const val DEFAULT_GIFT_COOLDOWN_SEC = 30
+        const val DEFAULT_GIFT_ANOMALY_THRESHOLD = 400
+        const val DEFAULT_POLL_MAX_VOTES = 3
+        const val DEFAULT_CLUB_CREATE_COST = 400
+        const val DEFAULT_CLUB_EXPAND_COST = 200
+        const val DEFAULT_AUCTION_MIN_INCREMENT_PCT = 0.05f
+        const val DEFAULT_SEASON_ID = "season_2025_q1"
     }
 }
 
@@ -1271,6 +1308,125 @@ object StarterCosmeticsCatalog {
                 ornament = FrameOrnament.CARDINAL_DOTS,
                 speedMultiplier = 1.15f,
             ),
+            createdBy = "catalog_core",
+        ),
+        // Titles
+        StoreCosmeticItem(
+            itemId = "store_title_coleccionista",
+            category = StoreCategory.TITLE,
+            title = "Coleccionista",
+            description = "Título visible bajo tu nombre en perfil, comunidad y comentarios.",
+            rarity = StoreItemRarity.ESSENTIAL,
+            pricePoints = 180,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "Coleccionista",
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_title_veterano",
+            category = StoreCategory.TITLE,
+            title = "Veterano",
+            description = "Reconoce tu constancia a lo largo de múltiples temporadas.",
+            rarity = StoreItemRarity.FEATURED,
+            pricePoints = 420,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "Veterano",
+            featured = true,
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_title_leyenda",
+            category = StoreCategory.TITLE,
+            title = "Leyenda de Archivo",
+            description = "Título de edición limitada reservado para coleccionistas dedicados.",
+            rarity = StoreItemRarity.LIMITED,
+            pricePoints = 950,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "Leyenda de Archivo",
+            featured = true,
+            createdBy = "catalog_core",
+        ),
+        // Name Colors
+        StoreCosmeticItem(
+            itemId = "store_color_cyan",
+            category = StoreCategory.NAME_COLOR,
+            title = "Nombre Cian Ártico",
+            description = "Acento luminoso azul cian para destacar tu identidad en comentarios.",
+            rarity = StoreItemRarity.ESSENTIAL,
+            pricePoints = 140,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "#38BDF8",
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_color_amber",
+            category = StoreCategory.NAME_COLOR,
+            title = "Nombre Ámbar",
+            description = "Tono dorado editorial de alto contraste sobre fondos oscuros.",
+            rarity = StoreItemRarity.FEATURED,
+            pricePoints = 300,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "#F59E0B",
+            featured = true,
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_color_violet",
+            category = StoreCategory.NAME_COLOR,
+            title = "Nombre Violeta Astral",
+            description = "Matiz violeta exclusivo para miembros de alto prestigio.",
+            rarity = StoreItemRarity.LIMITED,
+            pricePoints = 620,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "#A78BFA",
+            createdBy = "catalog_core",
+        ),
+        // Card Styles
+        StoreCosmeticItem(
+            itemId = "store_card_aurora_glass",
+            category = StoreCategory.CARD_STYLE,
+            title = "Tarjeta Cristal Aurora",
+            description = "Acabado translúcido con sutil acento azul en tu tarjeta de perfil.",
+            rarity = StoreItemRarity.ESSENTIAL,
+            pricePoints = 220,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "AURORA_GLASS",
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_card_amber_folio",
+            category = StoreCategory.CARD_STYLE,
+            title = "Tarjeta Ámbar Editorial",
+            description = "Bordes cálidos de colección para destacar en el Salón de la Fama.",
+            rarity = StoreItemRarity.FEATURED,
+            pricePoints = 480,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "AMBER_FOLIO",
+            featured = true,
+            createdBy = "catalog_core",
+        ),
+        // Collectible Badges
+        StoreCosmeticItem(
+            itemId = "store_badge_sello_temporada",
+            category = StoreCategory.BADGE,
+            title = "Sello Temporada Aurora",
+            description = "Insignia conmemorativa de edición limitada para tu vitrina.",
+            rarity = StoreItemRarity.LIMITED,
+            pricePoints = 350,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "Aurora",
+            featured = true,
+            createdBy = "catalog_core",
+        ),
+        StoreCosmeticItem(
+            itemId = "store_badge_mecenas",
+            category = StoreCategory.BADGE,
+            title = "Emblema Mecenas",
+            description = "Insignia de reconocimiento para quienes impulsan la comunidad.",
+            rarity = StoreItemRarity.FEATURED,
+            pricePoints = 280,
+            mediaType = MediaSourceType.PRESET,
+            mediaValue = "Mecenas",
             createdBy = "catalog_core",
         ),
     )

@@ -71,6 +71,10 @@ class AppContainer(application: Application) {
     val adminControlRepository = AdminControlRepository(firestoreDb)
     val adminExtendedRepository = AdminExtendedRepository(firestoreDb)
     val moderationReportsRepository = ModerationReportsRepository(firestoreDb)
+    val economyLedgerRepository = com.example.data.remote.firebase.economy.EconomyLedgerRepository(firestoreDb)
+    val economyEngagementRepository = com.example.data.remote.firebase.economy.EconomyEngagementRepository(firestoreDb)
+    val economySocialRepository = com.example.data.remote.firebase.economy.EconomySocialRepository(firestoreDb)
+    val adminEconomyOpsRepository = com.example.data.remote.firebase.economy.AdminEconomyOpsRepository(firestoreDb)
     val firestoreSyncCoordinator = FirestoreSyncCoordinator(
         firestoreRepo = firestoreSyncRepository,
         dao = database.koriDao(),

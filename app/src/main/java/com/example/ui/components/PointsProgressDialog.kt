@@ -79,6 +79,7 @@ fun PointsProgressDialog(
     totalCount: Int,
     onDismiss: () -> Unit,
     onOpenStore: (() -> Unit)? = null,
+    onOpenEconomyHub: (() -> Unit)? = null,
 ) {
     val presetTheme = LocalArcticTheme.current
     var revealed by remember { mutableStateOf(false) }
@@ -530,6 +531,24 @@ fun PointsProgressDialog(
                                 fontWeight = FontWeight.Medium,
                             )
                         }
+                        if (onOpenEconomyHub != null) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onOpenEconomyHub,
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("points_popup_open_economy_button"),
+                            ) {
+                                Text(
+                                    text = "Prestigio",
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                         if (onOpenStore != null) {
                             Button(
                                 onClick = onOpenStore,
@@ -551,7 +570,7 @@ fun PointsProgressDialog(
                                 )
                                 Spacer(modifier = Modifier.size(8.dp))
                                 Text(
-                                    text = "Ir a tienda",
+                                    text = "Tienda",
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,

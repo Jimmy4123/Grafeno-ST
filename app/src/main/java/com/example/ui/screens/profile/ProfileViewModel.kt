@@ -13,7 +13,10 @@ import com.example.data.remote.firebase.AdminExtendedRepository
 import com.example.data.remote.firebase.CommunityLoadState
 import com.example.data.remote.firebase.CommunityProfileRepository
 import com.example.data.remote.firebase.HandleAlreadyTakenException
+import com.example.data.remote.firebase.economy.EconomyLedgerRepository
 import com.example.data.repository.AnimeRepository
+import com.example.domain.model.economy.EconomyLeaderboardEntry
+import com.example.domain.model.economy.EconomyWalletExt
 import com.example.domain.model.AdminAccessState
 import com.example.domain.model.BannerAudioConfig
 import com.example.domain.model.BannerAudioSourceType
@@ -89,6 +92,7 @@ class ProfileViewModel(
     private val adminExtRepo: AdminExtendedRepository,
     private val notificationHub: AppNotificationHub,
     val currentUserId: String,
+    private val economyLedgerRepo: EconomyLedgerRepository? = null,
 ) : ViewModel() {
 
     val isGuest: Boolean get() = currentUserId == "guest" || currentUserId.isBlank()
@@ -162,6 +166,27 @@ class ProfileViewModel(
     val economyConfig: StateFlow<EconomyConfig> = adminRepo.observeEconomyConfig()
         .map { (it as? CommunityLoadState.Success)?.data ?: EconomyConfig() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EconomyConfig())
+
+    val ownWalletExt: StateFlow<EconomyWalletExt> =
+        if (isGuest || economyLedgerRepo == null) {
+            flowOf(EconomyWalletExt(userId = currentUserId))
+        } else {
+            economyLedgerRepo.observeWalletExt(currentUserId)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EconomyWalletExt(userId = currentUserId))
+
+    val ownEconomyStats: StateFlow<EconomyLeaderboardEntry?> =
+        if (isGuest || economyLedgerRepo == null) {
+            flowOf<EconomyLeaderboardEntry?>(null)
+        } else {
+            economyLedgerRepo.observeUserLeaderboard(currentUserId)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun observeUserEconomyStats(userId: String): Flow<EconomyLeaderboardEntry?> =
+        if (userId.isBlank() || userId == "guest" || economyLedgerRepo == null) {
+            flowOf(null)
+        } else {
+            economyLedgerRepo.observeUserLeaderboard(userId)
+        }
 
     val ownAdminGrant: StateFlow<UserAdminGrant?> =
         if (isGuest) {
@@ -786,6 +811,19 @@ class ProfileViewModel(
                     avatarOk && bannerOk && frameOk
                 }
             }
+            StoreCategory.TITLE -> {
+                val ext = ownWalletExt.value
+                ext.equippedTitle.isNotBlank() && ext.equippedTitle == item.mediaValue.ifBlank { item.title }
+            }
+            StoreCategory.NAME_COLOR -> {
+                val ext = ownWalletExt.value
+                ext.equippedNameColorHex.isNotBlank() && ext.equippedNameColorHex.equals(item.mediaValue, ignoreCase = true)
+            }
+            StoreCategory.CARD_STYLE -> {
+                val ext = ownWalletExt.value
+                ext.equippedCardStyleId.isNotBlank() && ext.equippedCardStyleId == item.itemId
+            }
+            StoreCategory.BADGE -> false
             StoreCategory.EFFECT -> false
             StoreCategory.ALL -> false
         }
@@ -844,7 +882,20 @@ class ProfileViewModel(
                         )
                         return@launch
                     }
-                    preferences.saveLocalStoreWalletFor(currentUserId, txRes.getOrThrow())
+                    val updatedWallet = txRes.getOrThrow()
+                    preferences.saveLocalStoreWalletFor(currentUserId, updatedWallet)
+                    val balanceAfter = (available - item.pricePoints).coerceAtLeast(0)
+                    runCatching {
+                        economyLedgerRepo?.recordStorePurchaseVolume(
+                            userId = currentUserId,
+                            itemId = item.itemId,
+                            itemTitle = item.title,
+                            pricePoints = item.pricePoints,
+                            balanceAfter = balanceAfter,
+                            lifetimeAfter = economySummary.value.totalEarned,
+                            seasonId = economyConfig.value.activeSeasonId,
+                        )
+                    }
                 } else {
                     val nextWallet = currentWallet.copy(
                         ownedItemIds = currentWallet.ownedItemIds + item.itemId,
@@ -987,6 +1038,25 @@ class ProfileViewModel(
                         frameMediaValue = ModularFrameConfig.NO_FRAME_VALUE,
                         equippedFrameId = "",
                     )
+                    StoreCategory.TITLE -> {
+                        if (!isGuest) {
+                            economyLedgerRepo?.updateEquippedFlair(currentUserId, equippedTitle = "")
+                        }
+                        current
+                    }
+                    StoreCategory.NAME_COLOR -> {
+                        if (!isGuest) {
+                            economyLedgerRepo?.updateEquippedFlair(currentUserId, equippedNameColorHex = "")
+                        }
+                        current
+                    }
+                    StoreCategory.CARD_STYLE -> {
+                        if (!isGuest) {
+                            economyLedgerRepo?.updateEquippedFlair(currentUserId, equippedCardStyleId = "")
+                        }
+                        current
+                    }
+                    StoreCategory.BADGE -> current
                     StoreCategory.EFFECT -> current.copy(
                         activeEffect = ModularEffectConfig(effectType = com.example.domain.model.ProfileEffectType.NONE),
                         equippedEffectId = "",
@@ -996,13 +1066,24 @@ class ProfileViewModel(
                     userId = if (isGuest) "guest" else currentUserId,
                     updatedAtMs = System.currentTimeMillis(),
                 )
-                preferences.saveLocalProfileFor(currentUserId, updated)
+                val isFlairOnly = category == StoreCategory.TITLE ||
+                    category == StoreCategory.NAME_COLOR ||
+                    category == StoreCategory.CARD_STYLE ||
+                    category == StoreCategory.BADGE
                 val actionMessage = when (category) {
                     StoreCategory.FRAME -> "Marco quitado."
                     StoreCategory.COMMENT_BANNER -> "Banner de comentarios quitado."
                     StoreCategory.BUNDLE -> "Paquete quitado."
+                    StoreCategory.TITLE -> "Título quitado."
+                    StoreCategory.NAME_COLOR -> "Color de nombre restablecido."
+                    StoreCategory.CARD_STYLE -> "Estilo de tarjeta restablecido."
                     else -> "${category.singularLabel} restablecido."
                 }
+                if (isFlairOnly) {
+                    postNotice(actionMessage, NotificationSeverity.INFO, dedupKey = "store_unequip")
+                    return@launch
+                }
+                preferences.saveLocalProfileFor(currentUserId, updated)
                 if (!isGuest) {
                     val res = communityRepo.upsertPublicProfile(updated)
                     if (res.isSuccess) {
@@ -1136,6 +1217,32 @@ class ProfileViewModel(
                     activeEffect = ModularEffectConfig(effectType = com.example.domain.model.ProfileEffectType.NONE),
                     equippedEffectId = "",
                 )
+            }
+            StoreCategory.TITLE -> {
+                if (!isGuest) {
+                    val value = item.mediaValue.ifBlank { item.title }
+                    economyLedgerRepo?.updateEquippedFlair(currentUserId, equippedTitle = value)
+                }
+                postNotice(customBannerMessage, NotificationSeverity.SUCCESS, dedupKey = "store_equip")
+                return
+            }
+            StoreCategory.NAME_COLOR -> {
+                if (!isGuest) {
+                    economyLedgerRepo?.updateEquippedFlair(currentUserId, equippedNameColorHex = item.mediaValue.trim())
+                }
+                postNotice(customBannerMessage, NotificationSeverity.SUCCESS, dedupKey = "store_equip")
+                return
+            }
+            StoreCategory.CARD_STYLE -> {
+                if (!isGuest) {
+                    economyLedgerRepo?.updateEquippedFlair(currentUserId, equippedCardStyleId = item.itemId)
+                }
+                postNotice(customBannerMessage, NotificationSeverity.SUCCESS, dedupKey = "store_equip")
+                return
+            }
+            StoreCategory.BADGE -> {
+                postNotice("\"${item.title}\" está en tu colección de insignias.", NotificationSeverity.SUCCESS, dedupKey = "store_equip")
+                return
             }
             StoreCategory.EFFECT -> current.copy(
                 activeEffect = ModularEffectConfig(effectType = com.example.domain.model.ProfileEffectType.NONE),
@@ -1430,6 +1537,7 @@ class ProfileViewModel(
             adminExtRepo: AdminExtendedRepository,
             notificationHub: AppNotificationHub,
             currentUserId: String,
+            economyLedgerRepo: EconomyLedgerRepository? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1441,6 +1549,7 @@ class ProfileViewModel(
                     adminExtRepo = adminExtRepo,
                     notificationHub = notificationHub,
                     currentUserId = currentUserId,
+                    economyLedgerRepo = economyLedgerRepo,
                 ) as T
             }
         }

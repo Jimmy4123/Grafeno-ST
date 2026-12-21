@@ -508,7 +508,7 @@ service cloud.firestore {
     function isValidStoreCosmetic(data, itemId) {
       let isBundle = data.category == 'BUNDLE';
       return data.itemId is string && data.itemId == itemId &&
-             data.category in ['AVATAR', 'BANNER', 'COMMENT_BANNER', 'FRAME', 'BUNDLE', 'EFFECT'] &&
+             data.category in ['AVATAR', 'BANNER', 'COMMENT_BANNER', 'FRAME', 'TITLE', 'NAME_COLOR', 'CARD_STYLE', 'BADGE', 'BUNDLE', 'EFFECT'] &&
              data.title is string && data.title.size() >= 2 && data.title.size() <= 50 &&
              data.description is string && data.description.size() <= 180 &&
              data.rarity in ['ESSENTIAL', 'FEATURED', 'LIMITED'] &&
@@ -635,7 +635,82 @@ service cloud.firestore {
              (!('minWatchMinutesForReward' in data) || (data.minWatchMinutesForReward is int && data.minWatchMinutesForReward >= 0 && data.minWatchMinutesForReward <= 120)) &&
              (!('handleChangeCost' in data) || (data.handleChangeCost is int && data.handleChangeCost >= 0 && data.handleChangeCost <= 10000)) &&
              (!('delegatedMaxSingleGift' in data) || (data.delegatedMaxSingleGift is int && data.delegatedMaxSingleGift >= 0 && data.delegatedMaxSingleGift <= 50000)) &&
+             (!('giftMaxSingleAmount' in data) || (data.giftMaxSingleAmount is int && data.giftMaxSingleAmount >= 10 && data.giftMaxSingleAmount <= 10000)) &&
+             (!('giftDailySendCap' in data) || (data.giftDailySendCap is int && data.giftDailySendCap >= 10 && data.giftDailySendCap <= 25000)) &&
+             (!('giftDailyReceiveCap' in data) || (data.giftDailyReceiveCap is int && data.giftDailyReceiveCap >= 10 && data.giftDailyReceiveCap <= 50000)) &&
+             (!('giftCooldownSeconds' in data) || (data.giftCooldownSeconds is int && data.giftCooldownSeconds >= 0 && data.giftCooldownSeconds <= 3600)) &&
+             (!('giftAnomalyThreshold' in data) || (data.giftAnomalyThreshold is int && data.giftAnomalyThreshold >= 50 && data.giftAnomalyThreshold <= 25000)) &&
+             (!('pollDefaultMaxVotes' in data) || (data.pollDefaultMaxVotes is int && data.pollDefaultMaxVotes >= 1 && data.pollDefaultMaxVotes <= 20)) &&
+             (!('clubCreateCost' in data) || (data.clubCreateCost is int && data.clubCreateCost >= 0 && data.clubCreateCost <= 50000)) &&
+             (!('clubExpandSlotCost' in data) || (data.clubExpandSlotCost is int && data.clubExpandSlotCost >= 0 && data.clubExpandSlotCost <= 25000)) &&
+             (!('auctionMinIncrementPercent' in data) || (data.auctionMinIncrementPercent is number && data.auctionMinIncrementPercent >= 0.01 && data.auctionMinIncrementPercent <= 0.5)) &&
+             (!('activeSeasonId' in data) || (data.activeSeasonId is string && data.activeSeasonId.size() <= 80)) &&
              isValidActorField(data.updatedBy) &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: EconomyLedgerEntry
+    function isValidEconomyLedgerEntry(data, entryId) {
+      return data.entryId is string && data.entryId == entryId &&
+             data.userId is string && isValidId(data.userId) &&
+             data.type is string && data.type.size() >= 3 && data.type.size() <= 32 &&
+             data.amountDelta is int && data.amountDelta >= -1000000 && data.amountDelta <= 1000000 &&
+             data.balanceAfter is int && data.balanceAfter >= 0 && data.balanceAfter <= 10000000 &&
+             data.lifetimeAfter is int && data.lifetimeAfter >= 0 && data.lifetimeAfter <= 10000000 &&
+             data.referenceId is string && data.referenceId.size() <= 140 &&
+             data.note is string && data.note.size() <= 200 &&
+             data.seasonId is string && data.seasonId.size() <= 80 &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: EconomyWalletExt
+    function isValidEconomyWalletExt(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.extraEarnedPoints is int && data.extraEarnedPoints >= 0 && data.extraEarnedPoints <= 10000000 &&
+             data.extraSpentPoints is int && data.extraSpentPoints >= 0 && data.extraSpentPoints <= 10000000 &&
+             data.lifetimeFromMissionsEvents is int && data.lifetimeFromMissionsEvents >= 0 && data.lifetimeFromMissionsEvents <= 10000000 &&
+             data.giftsReceivedPoints is int && data.giftsReceivedPoints >= 0 && data.giftsReceivedPoints <= 10000000 &&
+             data.giftsSentPoints is int && data.giftsSentPoints >= 0 && data.giftsSentPoints <= 10000000 &&
+             data.receivedGiftsCount is int && data.receivedGiftsCount >= 0 && data.receivedGiftsCount <= 100000 &&
+             data.auctionRefundPoints is int && data.auctionRefundPoints >= 0 && data.auctionRefundPoints <= 10000000 &&
+             data.auctionEscrowPoints is int && data.auctionEscrowPoints >= 0 && data.auctionEscrowPoints <= 10000000 &&
+             data.tradeVolumePoints is int && data.tradeVolumePoints >= 0 && data.tradeVolumePoints <= 50000000 &&
+             data.adminEmitPoints is int && data.adminEmitPoints >= 0 && data.adminEmitPoints <= 10000000 &&
+             data.adminBurnPoints is int && data.adminBurnPoints >= 0 && data.adminBurnPoints <= 10000000 &&
+             data.seasonId is string && data.seasonId.size() <= 80 &&
+             data.seasonPoints is int && data.seasonPoints >= 0 && data.seasonPoints <= 10000000 &&
+             data.equippedTitle is string && data.equippedTitle.size() <= 40 &&
+             data.equippedNameColorHex is string && (data.equippedNameColorHex == '' || isValidHexColor(data.equippedNameColorHex)) &&
+             data.equippedCardStyleId is string && data.equippedCardStyleId.size() <= 40 &&
+             data.activeClubId is string && data.activeClubId.size() <= 80 &&
+             data.activeClubName is string && data.activeClubName.size() <= 60 &&
+             data.activeClubBadge is string && data.activeClubBadge.size() <= 16 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: EconomyLeaderboardEntry
+    function isValidEconomyLeaderboard(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40 &&
+             data.handle is string && data.handle.size() <= 24 &&
+             data.rank in ['BRONCE', 'PLATA', 'ORO', 'PLATINO', 'ELITE'] &&
+             data.rankLabel is string && data.rankLabel.size() >= 1 && data.rankLabel.size() <= 24 &&
+             data.lifetimeEarned is int && data.lifetimeEarned >= 0 && data.lifetimeEarned <= 10000000 &&
+             data.availableBalance is int && data.availableBalance >= 0 && data.availableBalance <= 10000000 &&
+             data.publicBalanceSort is int && data.publicBalanceSort >= 0 && data.publicBalanceSort <= 10000000 &&
+             data.showBalancePublicly is bool &&
+             data.prestigeScore is int && data.prestigeScore >= 0 && data.prestigeScore <= 50000000 &&
+             data.seasonPoints is int && data.seasonPoints >= 0 && data.seasonPoints <= 10000000 &&
+             data.collectiblesCount is int && data.collectiblesCount >= 0 && data.collectiblesCount <= 5000 &&
+             data.giftedPointsTotal is int && data.giftedPointsTotal >= 0 && data.giftedPointsTotal <= 10000000 &&
+             data.receivedGiftsCount is int && data.receivedGiftsCount >= 0 && data.receivedGiftsCount <= 100000 &&
+             data.tradeVolumePoints is int && data.tradeVolumePoints >= 0 && data.tradeVolumePoints <= 50000000 &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -1204,6 +1279,128 @@ service cloud.firestore {
                          exists(/databases/$(database)/documents/users/$(userId)) &&
                          !existsAfter(/databases/$(database)/documents/users/$(userId));
       }
+
+      // Subcollection: /users/{userId}/economy_ledger/{entryId} (Immutable ledger)
+      match /economy_ledger/{entryId} {
+        allow get, list: if isValidId(userId) &&
+                            (isOwner(userId) || hasAdminCap('canManageEconomy') || hasAdminCap('canViewAuditLogs') || hasAdminCap('canGrantRewards'));
+
+        allow create: if isValidId(userId) &&
+                         isValidId(entryId) &&
+                         isSignedIn() &&
+                         isValidEconomyLedgerEntry(incoming(), entryId) &&
+                         incoming().userId == userId &&
+                         (
+                           (isOwner(userId) && !isAppBlocked(request.auth.uid)) ||
+                           (incoming().type == 'GIFT_RECEIVED' && incoming().amountDelta > 0 && !isAppBlocked(request.auth.uid)) ||
+                           (incoming().type == 'AUCTION_REFUND' && incoming().amountDelta > 0 && !isAppBlocked(request.auth.uid)) ||
+                           ((hasAdminCap('canManageEconomy') || hasAdminCap('canGrantRewards')) && incoming().type in ['ADMIN_EMIT', 'ADMIN_BURN', 'EVENT_REWARD', 'AUCTION_REFUND'])
+                         );
+
+        allow update, delete: if false;
+      }
+
+      // Subcollection: /users/{userId}/economy_wallet_ext/{docId}
+      match /economy_wallet_ext/{docId} {
+        allow get: if isValidId(userId) && docId == 'state' &&
+                      (isOwner(userId) || isSignedIn());
+        allow list: if false;
+
+        allow create: if isValidId(userId) &&
+                         docId == 'state' &&
+                         isSignedIn() &&
+                         isValidEconomyWalletExt(incoming(), userId) &&
+                         (
+                           isOwner(userId) ||
+                           (!isAppBlocked(request.auth.uid) && incoming().extraEarnedPoints == 0 && incoming().extraSpentPoints == 0 && incoming().giftsSentPoints == 0 && incoming().auctionEscrowPoints == 0 && incoming().adminEmitPoints == 0 && incoming().adminBurnPoints == 0) ||
+                           hasAdminCap('canManageEconomy') || hasAdminCap('canGrantRewards')
+                         );
+
+        allow update: if isValidId(userId) &&
+                         docId == 'state' &&
+                         isSignedIn() &&
+                         isValidEconomyWalletExt(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           (
+                             isOwner(userId) &&
+                             !isAppBlocked(request.auth.uid) &&
+                             incoming().adminEmitPoints == existing().adminEmitPoints &&
+                             incoming().adminBurnPoints == existing().adminBurnPoints &&
+                             incoming().giftsReceivedPoints >= existing().giftsReceivedPoints &&
+                             incoming().auctionRefundPoints >= existing().auctionRefundPoints &&
+                             incoming().extraSpentPoints >= existing().extraSpentPoints &&
+                             incoming().giftsSentPoints >= existing().giftsSentPoints &&
+                             incoming().auctionEscrowPoints >= existing().auctionEscrowPoints &&
+                             incoming().tradeVolumePoints >= existing().tradeVolumePoints &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'extraEarnedPoints', 'extraSpentPoints', 'lifetimeFromMissionsEvents',
+                               'giftsReceivedPoints', 'giftsSentPoints', 'receivedGiftsCount',
+                               'auctionRefundPoints', 'auctionEscrowPoints', 'tradeVolumePoints',
+                               'seasonId', 'seasonPoints', 'equippedTitle', 'equippedNameColorHex',
+                               'equippedCardStyleId', 'activeClubId', 'activeClubName', 'activeClubBadge',
+                               'updatedAtMs', 'updatedAt'
+                             ])
+                           ) || (
+                             !isAppBlocked(request.auth.uid) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['giftsReceivedPoints', 'receivedGiftsCount', 'updatedAtMs', 'updatedAt']) &&
+                             incoming().giftsReceivedPoints > existing().giftsReceivedPoints &&
+                             (incoming().giftsReceivedPoints - existing().giftsReceivedPoints) <= 10000 &&
+                             incoming().receivedGiftsCount == existing().receivedGiftsCount + 1
+                           ) || (
+                             !isAppBlocked(request.auth.uid) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['auctionRefundPoints', 'updatedAtMs', 'updatedAt']) &&
+                             incoming().auctionRefundPoints > existing().auctionRefundPoints &&
+                             (incoming().auctionRefundPoints - existing().auctionRefundPoints) <= 500000
+                           ) || (
+                             (hasAdminCap('canManageEconomy') || hasAdminCap('canGrantRewards')) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['adminEmitPoints', 'adminBurnPoints', 'seasonPoints', 'updatedAtMs', 'updatedAt'])
+                           )
+                         );
+
+        allow delete: if false;
+      }
+
+      // Subcollection: /users/{userId}/mission_claims/{claimId} (Idempotent receipts)
+      match /mission_claims/{claimId} {
+        allow get, list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) &&
+                         isValidId(claimId) &&
+                         isOwner(userId) &&
+                         !isAppBlocked(request.auth.uid) &&
+                         !isPointEarningBlocked(request.auth.uid) &&
+                         incoming().claimId == claimId &&
+                         incoming().userId == userId &&
+                         incoming().rewardPoints is int && incoming().rewardPoints >= 0 && incoming().rewardPoints <= 5000 &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt);
+        allow update, delete: if false;
+      }
+
+      // Subcollection: /users/{userId}/gift_limits/{dayKey} (Daily anti-fraud cap)
+      match /gift_limits/{dayKey} {
+        allow get: if isValidId(userId) && isValidId(dayKey) && (isOwner(userId) || isSignedIn());
+        allow list: if isValidId(userId) && (isOwner(userId) || hasAdminCap('canViewAuditLogs'));
+        allow create: if isValidId(userId) && isValidId(dayKey) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
+                         incoming().userId == userId &&
+                         incoming().dayKey == dayKey &&
+                         incoming().sentPointsToday is int && incoming().sentPointsToday >= 0 && incoming().sentPointsToday <= 25000 &&
+                         incoming().receivedPointsToday is int && incoming().receivedPointsToday >= 0 && incoming().receivedPointsToday <= 50000 &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt);
+        allow update: if isValidId(userId) && isValidId(dayKey) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
+                         incoming().userId == existing().userId &&
+                         incoming().dayKey == existing().dayKey &&
+                         (
+                           (isOwner(userId) && incoming().sentPointsToday >= existing().sentPointsToday && incoming().sentPointsToday <= 25000) ||
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['receivedPointsToday', 'updatedAtMs', 'updatedAt']) &&
+                            incoming().receivedPointsToday >= existing().receivedPointsToday &&
+                            incoming().receivedPointsToday <= 50000)
+                         ) &&
+                         isValidTimestamp(incoming().updatedAt);
+        allow delete: if false;
+      }
     }
 
     // Collection: /usernames/{handleLower} (Global atomic handle registry)
@@ -1425,6 +1622,9 @@ service cloud.firestore {
                          'pointsPerComment', 'dailyCommentRewardCap', 'streak3DayBonus', 'streak7DayBonus',
                          'globalMultiplier', 'multiplierActive', 'minWatchMinutesForReward',
                          'handleChangeCost', 'delegatedMaxSingleGift',
+                         'giftMaxSingleAmount', 'giftDailySendCap', 'giftDailyReceiveCap',
+                         'giftCooldownSeconds', 'giftAnomalyThreshold', 'pollDefaultMaxVotes',
+                         'clubCreateCost', 'clubExpandSlotCost', 'auctionMinIncrementPercent', 'activeSeasonId',
                          'updatedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidEconomyConfig(incoming(), docId);
@@ -1440,6 +1640,9 @@ service cloud.firestore {
                          'pointsPerComment', 'dailyCommentRewardCap', 'streak3DayBonus', 'streak7DayBonus',
                          'globalMultiplier', 'multiplierActive', 'minWatchMinutesForReward',
                          'handleChangeCost', 'delegatedMaxSingleGift',
+                         'giftMaxSingleAmount', 'giftDailySendCap', 'giftDailyReceiveCap',
+                         'giftCooldownSeconds', 'giftAnomalyThreshold', 'pollDefaultMaxVotes',
+                         'clubCreateCost', 'clubExpandSlotCost', 'auctionMinIncrementPercent', 'activeSeasonId',
                          'updatedBy', 'updatedAtMs', 'updatedAt'
                        ]);
 
@@ -1972,7 +2175,7 @@ service cloud.firestore {
       allow get, list: if hasAdminCap('canViewAuditLogs');
 
       allow create: if isValidId(alertId) &&
-                       hasAnyAdminCap() &&
+                       (hasAnyAdminCap() || (isSignedIn() && !isAppBlocked(request.auth.uid) && incoming().category == 'GIFT_SPIKE')) &&
                        incoming().actorUid == request.auth.uid &&
                        incoming().acknowledged == false &&
                        incoming().keys().hasAll([
@@ -1998,6 +2201,220 @@ service cloud.firestore {
                        isValidTimestamp(incoming().updatedAt);
 
       allow delete: if isValidId(alertId) && isSuperAdmin();
+    }
+
+    // Collection: /economy_leaderboards/{userId} (Public PII-free Hall of Fame & rank badges)
+    match /economy_leaderboards/{userId} {
+      allow get, list: if true;
+      allow create: if isValidId(userId) &&
+                       isSignedIn() &&
+                       isValidEconomyLeaderboard(incoming(), userId) &&
+                       (isOwner(userId) || hasAdminCap('canManageEconomy') || hasAdminCap('canGrantRewards'));
+      allow update: if isValidId(userId) &&
+                       isSignedIn() &&
+                       isValidEconomyLeaderboard(incoming(), userId) &&
+                       (
+                         isOwner(userId) ||
+                         hasAdminCap('canManageEconomy') ||
+                         hasAdminCap('canGrantRewards') ||
+                         (!isAppBlocked(request.auth.uid) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['receivedGiftsCount', 'availableBalance', 'publicBalanceSort', 'updatedAtMs', 'updatedAt']) &&
+                          incoming().receivedGiftsCount == existing().receivedGiftsCount + 1)
+                       );
+      allow delete: if isValidId(userId) && (isOwner(userId) || isSuperAdmin());
+    }
+
+    // Collection: /economy_seasons/{seasonId}
+    match /economy_seasons/{seasonId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(seasonId) && hasAdminCap('canManageEconomy') &&
+                               incoming().seasonId == seasonId &&
+                               incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 60 &&
+                               incoming().status in ['UPCOMING', 'ACTIVE', 'CLOSED'] &&
+                               isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
+      allow delete: if isValidId(seasonId) && hasAdminCap('canManageEconomy');
+    }
+
+    // Collection: /economy_missions/{missionId}
+    match /economy_missions/{missionId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(missionId) && hasAdminCap('canManageEconomy') &&
+                               incoming().missionId == missionId &&
+                               incoming().title is string && incoming().title.size() >= 2 && incoming().title.size() <= 80 &&
+                               incoming().rewardPoints is int && incoming().rewardPoints >= 0 && incoming().rewardPoints <= 5000 &&
+                               incoming().triggerType in ['EPISODES_WATCHED', 'SERIES_COMPLETED', 'COLLECTION_SIZE', 'EVENT_PARTICIPATED', 'BADGES_EARNED', 'GIFTS_SENT', 'CLUB_JOINED'] &&
+                               isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
+      allow delete: if isValidId(missionId) && hasAdminCap('canManageEconomy');
+    }
+
+    // Collection: /point_gifts/{giftId} (Immutable P2P gifts)
+    match /point_gifts/{giftId} {
+      allow get: if isValidId(giftId) && isSignedIn() &&
+                    (resource.data.senderId == request.auth.uid || resource.data.receiverId == request.auth.uid || hasAdminCap('canViewAuditLogs') || hasAdminCap('canManageEconomy'));
+      allow list: if isSignedIn();
+      allow create: if isValidId(giftId) &&
+                       isSignedIn() &&
+                       !isAppBlocked(request.auth.uid) &&
+                       !isStoreBlocked(request.auth.uid) &&
+                       incoming().giftId == giftId &&
+                       incoming().senderId == request.auth.uid &&
+                       incoming().receiverId is string && isValidId(incoming().receiverId) &&
+                       incoming().receiverId != request.auth.uid &&
+                       incoming().amountPoints is int && incoming().amountPoints >= 1 && incoming().amountPoints <= 10000 &&
+                       incoming().message is string && incoming().message.size() <= 160 &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
+      allow update, delete: if false;
+    }
+
+    // Collection: /community_polls/{pollId}
+    match /community_polls/{pollId} {
+      allow get, list: if true;
+      allow create: if isValidId(pollId) && hasAdminCap('canManageEconomy') &&
+                       incoming().pollId == pollId &&
+                       incoming().title is string && incoming().title.size() >= 2 && incoming().title.size() <= 100 &&
+                       incoming().maxVotesPerUser is int && incoming().maxVotesPerUser >= 1 && incoming().maxVotesPerUser <= 20 &&
+                       incoming().costPerVote is int && incoming().costPerVote >= 0 && incoming().costPerVote <= 5000 &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
+      allow update: if isValidId(pollId) && isSignedIn() && (
+                         hasAdminCap('canManageEconomy') ||
+                         (!isAppBlocked(request.auth.uid) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['options', 'totalVotes', 'updatedAtMs', 'updatedAt']) &&
+                          incoming().totalVotes > existing().totalVotes &&
+                          (incoming().totalVotes - existing().totalVotes) <= existing().maxVotesPerUser)
+                       );
+      allow delete: if isValidId(pollId) && hasAdminCap('canManageEconomy');
+    }
+
+    // Collection: /poll_votes/{voteId} (Deterministic {pollId}__{uid})
+    match /poll_votes/{voteId} {
+      allow get, list: if isValidId(voteId) && isSignedIn();
+      allow create: if isValidId(voteId) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
+                       incoming().voteId == voteId &&
+                       incoming().userId == request.auth.uid &&
+                       voteId == incoming().pollId + '__' + request.auth.uid &&
+                       incoming().votesCast is int && incoming().votesCast >= 1 && incoming().votesCast <= 20 &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
+      allow update: if isValidId(voteId) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       incoming().pollId == existing().pollId &&
+                       incoming().votesCast > existing().votesCast &&
+                       incoming().votesCast <= 20 &&
+                       isValidTimestamp(incoming().updatedAt);
+      allow delete: if false;
+    }
+
+    // Collection: /exclusive_events/{eventId}
+    match /exclusive_events/{eventId} {
+      allow get, list: if true;
+      allow create: if isValidId(eventId) && (hasAdminCap('canManageEconomy') || hasAdminCap('canManageEvents')) &&
+                       incoming().eventId == eventId &&
+                       incoming().title is string && incoming().title.size() >= 2 && incoming().title.size() <= 100 &&
+                       incoming().entryCostPoints is int && incoming().entryCostPoints >= 0 && incoming().entryCostPoints <= 50000 &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
+      allow update: if isValidId(eventId) && isSignedIn() && (
+                         hasAdminCap('canManageEconomy') || hasAdminCap('canManageEvents') ||
+                         (!isAppBlocked(request.auth.uid) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['participantsCount', 'updatedAtMs', 'updatedAt']) &&
+                          incoming().participantsCount == existing().participantsCount + 1)
+                       );
+      allow delete: if isValidId(eventId) && (hasAdminCap('canManageEconomy') || hasAdminCap('canManageEvents'));
+    }
+
+    // Collection: /event_entries/{entryId} (Deterministic {eventId}__{uid})
+    match /event_entries/{entryId} {
+      allow get, list: if isValidId(entryId) && isSignedIn();
+      allow create: if isValidId(entryId) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
+                       incoming().entryId == entryId &&
+                       incoming().userId == request.auth.uid &&
+                       entryId == incoming().eventId + '__' + request.auth.uid &&
+                       incoming().predictionNote is string && incoming().predictionNote.size() <= 200 &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
+      allow update: if isValidId(entryId) && (hasAdminCap('canManageEconomy') || hasAdminCap('canManageEvents'));
+      allow delete: if false;
+    }
+
+    // Collection: /community_clubs/{clubId}
+    match /community_clubs/{clubId} {
+      allow get, list: if true;
+      allow create: if isValidId(clubId) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
+                       incoming().clubId == clubId &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().name is string && incoming().name.size() >= 3 && incoming().name.size() <= 50 &&
+                       incoming().description is string && incoming().description.size() <= 220 &&
+                       incoming().membersCount == 1 &&
+                       incoming().maxMembers is int && incoming().maxMembers >= 5 && incoming().maxMembers <= 500 &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
+      allow update: if isValidId(clubId) && isSignedIn() && !isAppBlocked(request.auth.uid) && (
+                         hasAdminCap('canManageEconomy') || hasAdminCap('canModerateUsers') ||
+                         (existing().ownerId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'badgeLabel', 'accentColorHex', 'internalEventNote', 'maxMembers', 'updatedAtMs', 'updatedAt']) &&
+                          incoming().maxMembers >= existing().maxMembers && incoming().maxMembers <= 500) ||
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['membersCount', 'updatedAtMs', 'updatedAt']) &&
+                          (incoming().membersCount == existing().membersCount + 1 || (existing().membersCount > 1 && incoming().membersCount == existing().membersCount - 1)))
+                       );
+      allow delete: if isValidId(clubId) && (hasAdminCap('canManageEconomy') || hasAdminCap('canModerateUsers') || (isSignedIn() && existing().ownerId == request.auth.uid));
+    }
+
+    // Collection: /club_memberships/{membershipId} (Deterministic {clubId}__{uid})
+    match /club_memberships/{membershipId} {
+      allow get, list: if true;
+      allow create: if isValidId(membershipId) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
+                       incoming().membershipId == membershipId &&
+                       incoming().userId == request.auth.uid &&
+                       membershipId == incoming().clubId + '__' + request.auth.uid &&
+                       incoming().role in ['OWNER', 'MODERATOR', 'MEMBER'] &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
+      allow update: if false;
+      allow delete: if isValidId(membershipId) && isSignedIn() && (existing().userId == request.auth.uid || hasAdminCap('canModerateUsers'));
+    }
+
+    // Collection: /auctions/{auctionId}
+    match /auctions/{auctionId} {
+      allow get, list: if true;
+      allow create: if isValidId(auctionId) && hasAdminCap('canManageEconomy') &&
+                       incoming().auctionId == auctionId &&
+                       incoming().title is string && incoming().title.size() >= 2 && incoming().title.size() <= 80 &&
+                       incoming().startingBid is int && incoming().startingBid >= 1 && incoming().startingBid <= 500000 &&
+                       incoming().status in ['ACTIVE', 'PAUSED', 'ENDED', 'CANCELLED'] &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
+      allow update: if isValidId(auctionId) && isSignedIn() && (
+                         hasAdminCap('canManageEconomy') ||
+                         (!isAppBlocked(request.auth.uid) &&
+                          existing().status == 'ACTIVE' &&
+                          incoming().status == 'ACTIVE' &&
+                          incoming().highestBidderId == request.auth.uid &&
+                          incoming().bidsCount == existing().bidsCount + 1 &&
+                          ((existing().bidsCount == 0 && incoming().currentBid >= existing().startingBid) ||
+                           (existing().bidsCount > 0 && incoming().currentBid >= existing().currentBid + existing().minIncrement)) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['currentBid', 'highestBidderId', 'highestBidderName', 'bidsCount', 'updatedAtMs', 'updatedAt']))
+                       );
+      allow delete: if isValidId(auctionId) && hasAdminCap('canManageEconomy');
+    }
+
+    // Collection: /auction_bids/{bidId} (Immutable bid history)
+    match /auction_bids/{bidId} {
+      allow get, list: if true;
+      allow create: if isValidId(bidId) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
+                       incoming().bidId == bidId &&
+                       incoming().bidderId == request.auth.uid &&
+                       incoming().amount is int && incoming().amount >= 1 && incoming().amount <= 500000 &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
+      allow update, delete: if false;
+    }
+
+    // Collection: /economy_adjustments/{adjustmentId} (Immutable manual emit/burn audit)
+    match /economy_adjustments/{adjustmentId} {
+      allow get, list: if hasAdminCap('canManageEconomy') || hasAdminCap('canViewAuditLogs') || hasAdminCap('canGrantRewards');
+      allow create: if isValidId(adjustmentId) &&
+                       (hasAdminCap('canManageEconomy') || hasAdminCap('canGrantRewards')) &&
+                       incoming().adjustmentId == adjustmentId &&
+                       incoming().actorUid == request.auth.uid &&
+                       incoming().action in ['EMIT', 'BURN'] &&
+                       incoming().amount is int && incoming().amount >= 1 && incoming().amount <= 500000 &&
+                       incoming().reason is string && incoming().reason.size() >= 4 && incoming().reason.size() <= 240 &&
+                       isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
+      allow update, delete: if false;
     }
   }
 }
