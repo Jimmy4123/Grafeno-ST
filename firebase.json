@@ -1,8 +1,9 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-grafenos-0e136b00-8300-4f41-8fbc-d9c84997d9aa",
-      "rules": "firestore.rules"
+      "database": "ai-studio-android-platiun-31f4b40f-7cdb-40de-8dd2-c290c2786190",
+      "rules": "firestore.rules",
+      "indexes": "firestore.indexes.json"
     }
   ],
   "emulators": {

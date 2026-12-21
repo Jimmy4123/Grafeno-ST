@@ -23,4 +23,5 @@ debug.keystore
 public/assets/aistudio/google-services*.json
 .android-preview/
 *-debug.log
+node_modules/
 

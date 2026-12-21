@@ -268,6 +268,7 @@ class EpisodeCommentsRepository(
                     parentRef,
                     mapOf(
                         "repliesCount" to FieldValue.increment(1L),
+                        "lastReplyId" to commentId,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
                 )
@@ -345,6 +346,7 @@ class EpisodeCommentsRepository(
                             parentRef,
                             mapOf(
                                 "repliesCount" to FieldValue.increment(-1L),
+                                "lastReplyId" to safeId,
                                 "updatedAt" to FieldValue.serverTimestamp(),
                             ),
                         )

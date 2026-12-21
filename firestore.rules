@@ -217,6 +217,50 @@ service cloud.firestore {
       return ts is timestamp && ts <= request.time;
     }
 
+    function economyCfg() {
+      return get(/databases/$(database)/documents/app_config/economy).data;
+    }
+
+    function hasEconomyCfg() {
+      return exists(/databases/$(database)/documents/app_config/economy);
+    }
+
+    function maxSingleGiftCfg() {
+      return hasEconomyCfg() && ('giftMaxSingleAmount' in economyCfg())
+        ? economyCfg().giftMaxSingleAmount
+        : 10000;
+    }
+
+    function dailySendCapCfg() {
+      return hasEconomyCfg() && ('giftDailySendCap' in economyCfg())
+        ? economyCfg().giftDailySendCap
+        : 25000;
+    }
+
+    function dailyReceiveCapCfg() {
+      return hasEconomyCfg() && ('giftDailyReceiveCap' in economyCfg())
+        ? economyCfg().giftDailyReceiveCap
+        : 50000;
+    }
+
+    function minAuctionNextBid(existingData) {
+      let pct = hasEconomyCfg() && ('auctionMinIncrementPercent' in economyCfg())
+        ? economyCfg().auctionMinIncrementPercent
+        : 0.05;
+      let rawPctInc = int(existingData.currentBid * pct);
+      let pctInc = rawPctInc >= 1 ? rawPctInc : 1;
+      let rawFixedInc = ('minIncrement' in existingData) ? existingData.minIncrement : 1;
+      let fixedInc = rawFixedInc >= 1 ? rawFixedInc : 1;
+      return existingData.currentBid + (pctInc > fixedInc ? pctInc : fixedInc);
+    }
+
+    function isWithinTimeWindow(docData) {
+      let nowMs = request.time.toMillis();
+      let afterStart = !('startsAtMs' in docData) || docData.startsAtMs == 0 || nowMs >= docData.startsAtMs;
+      let beforeEnd = !('endsAtMs' in docData) || docData.endsAtMs == 0 || nowMs < docData.endsAtMs;
+      return afterStart && beforeEnd;
+    }
+
     function isValidHexColor(hex) {
       return hex is string && hex.matches('^#[0-9a-fA-F]{6,8}$');
     }
@@ -1008,11 +1052,23 @@ service cloud.firestore {
                    )
                  )
                ) || (
-                 changed.hasOnly(['repliesCount', 'updatedAt']) &&
+                 changed.hasOnly(['repliesCount', 'lastReplyId', 'updatedAt']) &&
                  prev.parentCommentId == '' &&
                  (
-                   d.repliesCount == prev.repliesCount + 1 ||
-                   (prev.repliesCount > 0 && d.repliesCount == prev.repliesCount - 1)
+                   (
+                     d.repliesCount == prev.repliesCount + 1 &&
+                     d.lastReplyId is string &&
+                     existsAfter(/databases/$(database)/documents/episode_comments/$(d.lastReplyId)) &&
+                     getAfter(/databases/$(database)/documents/episode_comments/$(d.lastReplyId)).data.parentCommentId == commentId &&
+                     getAfter(/databases/$(database)/documents/episode_comments/$(d.lastReplyId)).data.authorId == uid
+                   ) || (
+                     prev.repliesCount > 0 &&
+                     d.repliesCount == prev.repliesCount - 1 &&
+                     d.lastReplyId is string &&
+                     exists(/databases/$(database)/documents/episode_comments/$(d.lastReplyId)) &&
+                     !existsAfter(/databases/$(database)/documents/episode_comments/$(d.lastReplyId)) &&
+                     get(/databases/$(database)/documents/episode_comments/$(d.lastReplyId)).data.parentCommentId == commentId
+                   )
                  ) &&
                  (canComment || hasAdminCap('canModerateUsers'))
                )
@@ -1318,7 +1374,25 @@ service cloud.firestore {
                          isValidEconomyLedgerEntry(incoming(), entryId) &&
                          incoming().userId == userId &&
                          (
-                           (isOwner(userId) && !isAppBlocked(request.auth.uid)) ||
+                           (
+                             isOwner(userId) &&
+                             !isAppBlocked(request.auth.uid) &&
+                             incoming().type in [
+                               'STORE_PURCHASE', 'POLL_VOTE', 'EVENT_ENTRY',
+                               'GIFT_SENT', 'CLUB_CREATE', 'CLUB_EXPAND', 'AUCTION_BID'
+                             ] &&
+                             incoming().amountDelta <= 0
+                           ) ||
+                           (
+                             isOwner(userId) &&
+                             !isAppBlocked(request.auth.uid) &&
+                             !isPointEarningBlocked(request.auth.uid) &&
+                             incoming().type == 'MISSION_REWARD' &&
+                             incoming().amountDelta >= 0 &&
+                             incoming().amountDelta <= 5000 &&
+                             exists(/databases/$(database)/documents/economy_missions/$(incoming().referenceId)) &&
+                             get(/databases/$(database)/documents/economy_missions/$(incoming().referenceId)).data.rewardPoints == incoming().amountDelta
+                           ) ||
                            (
                              incoming().type == 'GIFT_RECEIVED' &&
                              incoming().amountDelta > 0 &&
@@ -1368,12 +1442,44 @@ service cloud.firestore {
                            'tradeVolumePoints', 'adminEmitPoints', 'adminBurnPoints',
                            'seasonId', 'seasonPoints', 'equippedTitle', 'equippedNameColorHex',
                            'equippedCardStyleId', 'activeClubId', 'activeClubName', 'activeClubBadge',
-                           'updatedAtMs', 'createdAt', 'updatedAt'
+                           'lastGiftId', 'lastAuctionId', 'updatedAtMs', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidEconomyWalletExt(incoming(), userId) &&
                          (
                            isOwner(userId) ||
-                           (!isAppBlocked(request.auth.uid) && incoming().extraEarnedPoints == 0 && incoming().extraSpentPoints == 0 && incoming().giftsSentPoints == 0 && incoming().auctionEscrowPoints == 0 && incoming().adminEmitPoints == 0 && incoming().adminBurnPoints == 0) ||
+                           (!isAppBlocked(request.auth.uid) &&
+                            incoming().extraEarnedPoints == 0 &&
+                            incoming().extraSpentPoints == 0 &&
+                            incoming().lifetimeFromMissionsEvents == 0 &&
+                            incoming().giftsSentPoints == 0 &&
+                            incoming().auctionEscrowPoints == 0 &&
+                            incoming().tradeVolumePoints == 0 &&
+                            incoming().adminEmitPoints == 0 &&
+                            incoming().adminBurnPoints == 0 &&
+                            incoming().seasonPoints == 0 &&
+                            incoming().equippedTitle == '' &&
+                            incoming().equippedNameColorHex == '' &&
+                            incoming().equippedCardStyleId == '' &&
+                            incoming().activeClubId == '' &&
+                            incoming().activeClubName == '' &&
+                            incoming().activeClubBadge == '' &&
+                            (
+                              (
+                                incoming().giftsReceivedPoints > 0 &&
+                                incoming().lastGiftId is string &&
+                                existsAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)) &&
+                                getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.senderId == request.auth.uid &&
+                                getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.receiverId == userId &&
+                                getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.amountPoints == incoming().giftsReceivedPoints
+                              ) || (
+                                incoming().auctionRefundPoints > 0 &&
+                                incoming().lastAuctionId is string &&
+                                exists(/databases/$(database)/documents/auctions/$(incoming().lastAuctionId)) &&
+                                get(/databases/$(database)/documents/auctions/$(incoming().lastAuctionId)).data.highestBidderId == userId &&
+                                get(/databases/$(database)/documents/auctions/$(incoming().lastAuctionId)).data.currentBid == incoming().auctionRefundPoints &&
+                                getAfter(/databases/$(database)/documents/auctions/$(incoming().lastAuctionId)).data.highestBidderId == request.auth.uid
+                              )
+                            )) ||
                            hasAdminCap('canManageEconomy') || hasAdminCap('canGrantRewards')
                          );
 
@@ -1405,15 +1511,26 @@ service cloud.firestore {
                              ])
                            ) || (
                              !isAppBlocked(request.auth.uid) &&
-                             incoming().diff(existing()).affectedKeys().hasOnly(['giftsReceivedPoints', 'receivedGiftsCount', 'updatedAtMs', 'updatedAt']) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['giftsReceivedPoints', 'receivedGiftsCount', 'lastGiftId', 'updatedAtMs', 'updatedAt']) &&
                              incoming().giftsReceivedPoints > existing().giftsReceivedPoints &&
-                             (incoming().giftsReceivedPoints - existing().giftsReceivedPoints) <= 10000 &&
-                             incoming().receivedGiftsCount == existing().receivedGiftsCount + 1
+                             (incoming().giftsReceivedPoints - existing().giftsReceivedPoints) <= maxSingleGiftCfg() &&
+                             incoming().receivedGiftsCount == existing().receivedGiftsCount + 1 &&
+                             incoming().lastGiftId is string &&
+                             existsAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)) &&
+                             getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.senderId == request.auth.uid &&
+                             getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.receiverId == userId &&
+                             getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.amountPoints == (incoming().giftsReceivedPoints - existing().giftsReceivedPoints)
                            ) || (
                              !isAppBlocked(request.auth.uid) &&
-                             incoming().diff(existing()).affectedKeys().hasOnly(['auctionRefundPoints', 'updatedAtMs', 'updatedAt']) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['auctionRefundPoints', 'lastAuctionId', 'updatedAtMs', 'updatedAt']) &&
                              incoming().auctionRefundPoints > existing().auctionRefundPoints &&
-                             (incoming().auctionRefundPoints - existing().auctionRefundPoints) <= 500000
+                             (incoming().auctionRefundPoints - existing().auctionRefundPoints) <= 500000 &&
+                             incoming().lastAuctionId is string &&
+                             exists(/databases/$(database)/documents/auctions/$(incoming().lastAuctionId)) &&
+                             get(/databases/$(database)/documents/auctions/$(incoming().lastAuctionId)).data.highestBidderId == userId &&
+                             get(/databases/$(database)/documents/auctions/$(incoming().lastAuctionId)).data.currentBid ==
+                               (incoming().auctionRefundPoints - existing().auctionRefundPoints) &&
+                             getAfter(/databases/$(database)/documents/auctions/$(incoming().lastAuctionId)).data.highestBidderId == request.auth.uid
                            ) || (
                              (hasAdminCap('canManageEconomy') || hasAdminCap('canGrantRewards')) &&
                              incoming().diff(existing()).affectedKeys().hasOnly(['adminEmitPoints', 'adminBurnPoints', 'seasonPoints', 'updatedAtMs', 'updatedAt'])
@@ -1438,7 +1555,13 @@ service cloud.firestore {
                          !isPointEarningBlocked(request.auth.uid) &&
                          incoming().claimId == claimId &&
                          incoming().userId == userId &&
-                         incoming().rewardPoints is int && incoming().rewardPoints >= 0 && incoming().rewardPoints <= 5000 &&
+                         incoming().missionId is string && isValidId(incoming().missionId) &&
+                         incoming().periodKey is string && incoming().periodKey.size() >= 2 && incoming().periodKey.size() <= 40 &&
+                         claimId == incoming().missionId + '__' + incoming().periodKey &&
+                         exists(/databases/$(database)/documents/economy_missions/$(incoming().missionId)) &&
+                         get(/databases/$(database)/documents/economy_missions/$(incoming().missionId)).data.active == true &&
+                         incoming().rewardPoints == get(/databases/$(database)/documents/economy_missions/$(incoming().missionId)).data.rewardPoints &&
+                         incoming().seasonPointsReward == get(/databases/$(database)/documents/economy_missions/$(incoming().missionId)).data.seasonPointsReward &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt);
         allow update: if false;
@@ -1456,20 +1579,46 @@ service cloud.firestore {
         allow list: if isValidId(userId) &&
                        (isOwner(userId) || hasAdminCap('canViewAuditLogs') || hasAdminCap('canManageEconomy'));
         allow create: if isValidId(userId) && isValidId(dayKey) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'dayKey', 'sentPointsToday', 'sentCountToday',
+                           'receivedPointsToday', 'lastSentAtMs', 'lastGiftId',
+                           'createdAt', 'updatedAtMs', 'updatedAt'
+                         ]) &&
                          incoming().userId == userId &&
                          incoming().dayKey == dayKey &&
-                         incoming().sentPointsToday is int && incoming().sentPointsToday >= 0 && incoming().sentPointsToday <= 25000 &&
-                         incoming().receivedPointsToday is int && incoming().receivedPointsToday >= 0 && incoming().receivedPointsToday <= 50000 &&
+                         incoming().sentPointsToday is int && incoming().sentPointsToday >= 0 && incoming().sentPointsToday <= dailySendCapCfg() &&
+                         incoming().receivedPointsToday is int && incoming().receivedPointsToday >= 0 && incoming().receivedPointsToday <= dailyReceiveCapCfg() &&
                          isValidTimestamp(incoming().createdAt) &&
-                         isValidTimestamp(incoming().updatedAt);
+                         isValidTimestamp(incoming().updatedAt) &&
+                         (
+                           isOwner(userId) ||
+                           (
+                             incoming().sentPointsToday == 0 &&
+                             incoming().lastGiftId is string &&
+                             existsAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)) &&
+                             getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.senderId == request.auth.uid &&
+                             getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.receiverId == userId &&
+                             getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.amountPoints == incoming().receivedPointsToday
+                           )
+                         );
         allow update: if isValidId(userId) && isValidId(dayKey) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
                          incoming().userId == existing().userId &&
                          incoming().dayKey == existing().dayKey &&
                          (
-                           (isOwner(userId) && incoming().sentPointsToday >= existing().sentPointsToday && incoming().sentPointsToday <= 25000) ||
-                           (incoming().diff(existing()).affectedKeys().hasOnly(['receivedPointsToday', 'updatedAtMs', 'updatedAt']) &&
+                            (isOwner(userId) &&
+                             incoming().sentPointsToday >= existing().sentPointsToday &&
+                             incoming().sentPointsToday <= dailySendCapCfg() &&
+                             (incoming().sentPointsToday - existing().sentPointsToday) <= maxSingleGiftCfg()) ||
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['receivedPointsToday', 'lastGiftId', 'updatedAtMs', 'updatedAt']) &&
                             incoming().receivedPointsToday >= existing().receivedPointsToday &&
-                            incoming().receivedPointsToday <= 50000)
+                             incoming().receivedPointsToday <= dailyReceiveCapCfg() &&
+                             (incoming().receivedPointsToday - existing().receivedPointsToday) <= maxSingleGiftCfg() &&
+                            incoming().lastGiftId is string &&
+                            existsAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)) &&
+                            getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.senderId == request.auth.uid &&
+                            getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.receiverId == userId &&
+                            getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.amountPoints ==
+                              (incoming().receivedPointsToday - existing().receivedPointsToday))
                          ) &&
                          isValidTimestamp(incoming().updatedAt);
         allow delete: if isValidId(userId) &&
@@ -2243,7 +2392,7 @@ service cloud.firestore {
       allow get, list: if hasAdminCap('canViewAuditLogs');
 
       allow create: if isValidId(alertId) &&
-                       (hasAnyAdminCap() || (isSignedIn() && !isAppBlocked(request.auth.uid) && incoming().category == 'GIFT_SPIKE')) &&
+                       hasAnyAdminCap() &&
                        incoming().actorUid == request.auth.uid &&
                        incoming().acknowledged == false &&
                        incoming().keys().hasAll([
@@ -2282,7 +2431,10 @@ service cloud.firestore {
                        isSignedIn() &&
                        isValidEconomyLeaderboard(incoming(), userId) &&
                        (
-                         isOwner(userId) ||
+                         (isOwner(userId) &&
+                          incoming().lifetimeEarned >= existing().lifetimeEarned &&
+                          incoming().availableBalance <= incoming().lifetimeEarned &&
+                          incoming().publicBalanceSort == (incoming().showBalancePublicly ? incoming().availableBalance : 0)) ||
                          hasAdminCap('canManageEconomy') ||
                          hasAdminCap('canGrantRewards')
                        );
@@ -2332,7 +2484,14 @@ service cloud.firestore {
                        incoming().senderId == request.auth.uid &&
                        incoming().receiverId is string && isValidId(incoming().receiverId) &&
                        incoming().receiverId != request.auth.uid &&
-                       incoming().amountPoints is int && incoming().amountPoints >= 1 && incoming().amountPoints <= 10000 &&
+                       incoming().amountPoints is int && incoming().amountPoints >= 1 && incoming().amountPoints <= maxSingleGiftCfg() &&
+                       incoming().badgeType in [
+                         'RECOGNITION', 'THANK_YOU', 'MILESTONE', 'COLLECTOR_CHEER', 'SEASON_GIFT',
+                         'CHEER', 'COLLECTOR_SEAL', 'EVENT_MEDAL'
+                       ] &&
+                       incoming().dayKey is string &&
+                       incoming().dayKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+                       existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/gift_limits/$(incoming().dayKey)) &&
                        incoming().message is string && incoming().message.size() <= 160 &&
                        isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
       allow update, delete: if false;
@@ -2350,12 +2509,15 @@ service cloud.firestore {
       allow update: if isValidId(pollId) && isSignedIn() && (
                          hasAdminCap('canManageEconomy') ||
                          (!isAppBlocked(request.auth.uid) &&
+                          existing().active == true &&
+                          isWithinTimeWindow(existing()) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['options', 'totalVotes', 'updatedAtMs', 'updatedAt']) &&
                           incoming().options is list &&
                           incoming().options.size() == existing().options.size() &&
                           incoming().totalVotes is int &&
                           incoming().totalVotes > existing().totalVotes &&
-                          (incoming().totalVotes - existing().totalVotes) <= existing().maxVotesPerUser)
+                          (incoming().totalVotes - existing().totalVotes) <= existing().maxVotesPerUser &&
+                          existsAfter(/databases/$(database)/documents/poll_votes/$(pollId + '__' + request.auth.uid)))
                        );
       allow delete: if isValidId(pollId) && hasAdminCap('canManageEconomy');
     }
@@ -2370,14 +2532,21 @@ service cloud.firestore {
                        incoming().voteId == voteId &&
                        incoming().userId == request.auth.uid &&
                        voteId == incoming().pollId + '__' + request.auth.uid &&
-                       incoming().votesCast is int && incoming().votesCast >= 1 && incoming().votesCast <= 20 &&
+                       exists(/databases/$(database)/documents/community_polls/$(incoming().pollId)) &&
+                       get(/databases/$(database)/documents/community_polls/$(incoming().pollId)).data.active == true &&
+                       isWithinTimeWindow(get(/databases/$(database)/documents/community_polls/$(incoming().pollId)).data) &&
+                       incoming().votesCast is int && incoming().votesCast >= 1 &&
+                       incoming().votesCast <= get(/databases/$(database)/documents/community_polls/$(incoming().pollId)).data.maxVotesPerUser &&
                        isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
       allow update: if isValidId(voteId) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
                        existing().userId == request.auth.uid &&
                        incoming().userId == existing().userId &&
                        incoming().pollId == existing().pollId &&
                        incoming().votesCast > existing().votesCast &&
-                       incoming().votesCast <= 20 &&
+                       exists(/databases/$(database)/documents/community_polls/$(incoming().pollId)) &&
+                       get(/databases/$(database)/documents/community_polls/$(incoming().pollId)).data.active == true &&
+                       isWithinTimeWindow(get(/databases/$(database)/documents/community_polls/$(incoming().pollId)).data) &&
+                       incoming().votesCast <= get(/databases/$(database)/documents/community_polls/$(incoming().pollId)).data.maxVotesPerUser &&
                        isValidTimestamp(incoming().updatedAt);
       allow delete: if false;
     }
@@ -2393,8 +2562,15 @@ service cloud.firestore {
       allow update: if isValidId(eventId) && isSignedIn() && (
                          hasAdminCap('canManageEconomy') || hasAdminCap('canManageEvents') ||
                          (!isAppBlocked(request.auth.uid) &&
+                          existing().active == true &&
+                          isWithinTimeWindow(existing()) &&
+                          (!('maxParticipants' in existing()) ||
+                           existing().maxParticipants == 0 ||
+                           existing().participantsCount < existing().maxParticipants) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['participantsCount', 'updatedAtMs', 'updatedAt']) &&
-                          incoming().participantsCount == existing().participantsCount + 1)
+                          incoming().participantsCount == existing().participantsCount + 1 &&
+                          !exists(/databases/$(database)/documents/event_entries/$(eventId + '__' + request.auth.uid)) &&
+                          existsAfter(/databases/$(database)/documents/event_entries/$(eventId + '__' + request.auth.uid)))
                        );
       allow delete: if isValidId(eventId) && (hasAdminCap('canManageEconomy') || hasAdminCap('canManageEvents'));
     }
@@ -2425,15 +2601,20 @@ service cloud.firestore {
                        incoming().description is string && incoming().description.size() <= 220 &&
                        incoming().membersCount == 1 &&
                        incoming().maxMembers is int && incoming().maxMembers >= 5 && incoming().maxMembers <= 500 &&
+                       existsAfter(/databases/$(database)/documents/club_memberships/$(clubId + '__' + request.auth.uid)) &&
+                       getAfter(/databases/$(database)/documents/club_memberships/$(clubId + '__' + request.auth.uid)).data.role == 'OWNER' &&
                        isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
       allow update: if isValidId(clubId) && isSignedIn() && !isAppBlocked(request.auth.uid) && (
                          hasAdminCap('canManageEconomy') || hasAdminCap('canModerateUsers') ||
                          (existing().ownerId == request.auth.uid &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'badgeLabel', 'accentColorHex', 'internalEventNote', 'maxMembers', 'updatedAtMs', 'updatedAt']) &&
-                          incoming().maxMembers >= existing().maxMembers && incoming().maxMembers <= 500) ||
+                          ((incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'badgeLabel', 'accentColorHex', 'internalEventNote', 'updatedAtMs', 'updatedAt'])) ||
+                           (incoming().maxMembers == existing().maxMembers + 15 && incoming().maxMembers <= 500))) ||
                          (incoming().diff(existing()).affectedKeys().hasOnly(['membersCount', 'updatedAtMs', 'updatedAt']) &&
+                          existing().active == true &&
                           (
                             (incoming().membersCount == existing().membersCount + 1 &&
+                             incoming().membersCount <= existing().maxMembers &&
                              !exists(/databases/$(database)/documents/club_memberships/$(clubId + '__' + request.auth.uid)) &&
                              existsAfter(/databases/$(database)/documents/club_memberships/$(clubId + '__' + request.auth.uid))) ||
                             (existing().membersCount > 1 &&
@@ -2453,7 +2634,14 @@ service cloud.firestore {
                        incoming().userId == request.auth.uid &&
                        membershipId == incoming().clubId + '__' + request.auth.uid &&
                        (
-                         incoming().role == 'MEMBER' ||
+                         (incoming().role == 'MEMBER' &&
+                          exists(/databases/$(database)/documents/community_clubs/$(incoming().clubId)) &&
+                          get(/databases/$(database)/documents/community_clubs/$(incoming().clubId)).data.active == true &&
+                          get(/databases/$(database)/documents/community_clubs/$(incoming().clubId)).data.membersCount <
+                            get(/databases/$(database)/documents/community_clubs/$(incoming().clubId)).data.maxMembers &&
+                          existsAfter(/databases/$(database)/documents/community_clubs/$(incoming().clubId)) &&
+                          getAfter(/databases/$(database)/documents/community_clubs/$(incoming().clubId)).data.membersCount ==
+                            get(/databases/$(database)/documents/community_clubs/$(incoming().clubId)).data.membersCount + 1) ||
                          (incoming().role == 'OWNER' &&
                           existsAfter(/databases/$(database)/documents/community_clubs/$(incoming().clubId)) &&
                           getAfter(/databases/$(database)/documents/community_clubs/$(incoming().clubId)).data.ownerId == request.auth.uid)
@@ -2477,13 +2665,15 @@ service cloud.firestore {
                          (!isAppBlocked(request.auth.uid) &&
                           existing().status == 'ACTIVE' &&
                           incoming().status == 'ACTIVE' &&
-                          (!('endsAtMs' in existing()) || existing().endsAtMs == 0 || request.time.toMillis() < existing().endsAtMs) &&
+                          isWithinTimeWindow(existing()) &&
+                          (!('sellerId' in existing()) || existing().sellerId != request.auth.uid) &&
+                          existing().highestBidderId != request.auth.uid &&
                           incoming().highestBidderId == request.auth.uid &&
                           incoming().highestBidderName is string && incoming().highestBidderName.size() <= 40 &&
                           incoming().currentBid is int && incoming().currentBid <= 500000 &&
                           incoming().bidsCount == existing().bidsCount + 1 &&
                           ((existing().bidsCount == 0 && incoming().currentBid >= existing().startingBid) ||
-                           (existing().bidsCount > 0 && incoming().currentBid >= existing().currentBid + existing().minIncrement)) &&
+                           (existing().bidsCount > 0 && incoming().currentBid >= minAuctionNextBid(existing()))) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['currentBid', 'highestBidderId', 'highestBidderName', 'bidsCount', 'updatedAtMs', 'updatedAt']))
                        );
       allow delete: if isValidId(auctionId) && hasAdminCap('canManageEconomy');

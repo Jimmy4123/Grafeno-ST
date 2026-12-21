@@ -2219,6 +2219,7 @@ test("episode_comments: public read, auth/anti-injection/rate-limit/ban enforcem
   }));
   replyBatch.update(bobDb.collection("episode_comments").doc("cmt_root_01"), {
     repliesCount: 1,
+    lastReplyId: "cmt_reply_01",
     updatedAt: replyTs,
   });
   await assertSucceeds(replyBatch.commit());
@@ -3283,6 +3284,50 @@ test("Economy gifts, polls, events and auctions enforce ownership and determinis
   const ts = pastDate(500);
   const nowMs = Date.now();
 
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("app_config").doc("economy").set({
+      docId: "economy",
+      welcomeBonus: 150,
+      pointsPerEpisode: 15,
+      pointsPerCompletedTitle: 100,
+      pointsPerSavedTitle: 30,
+      dailyEarnedCap: 500,
+      giftMaxSingleAmount: 1000,
+      giftDailySendCap: 25000,
+      giftDailyReceiveCap: 50000,
+      auctionMinIncrementPercent: 0.05,
+      updatedBy: "saoblood77@gmail.com",
+      updatedAtMs: nowMs,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(ALICE_UID).collection("gift_limits").doc("2026-12-21").set({
+      userId: ALICE_UID,
+      dayKey: "2026-12-21",
+      sentPointsToday: 0,
+      sentCountToday: 0,
+      receivedPointsToday: 0,
+      lastSentAtMs: 0,
+      createdAt: ts,
+      updatedAtMs: nowMs,
+      updatedAt: ts,
+    });
+    await db.collection("community_polls").doc("poll_1").set({
+      pollId: "poll_1",
+      title: "Encuesta activa",
+      active: true,
+      startsAtMs: nowMs - 60000,
+      endsAtMs: nowMs + 60000,
+      maxVotesPerUser: 3,
+      totalVotes: 0,
+      options: [{ optionId: "option_a", label: "A", votesCount: 0 }],
+      updatedAtMs: nowMs,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
   await assertSucceeds(aliceDb.collection("point_gifts").doc("gift_1").set({
     giftId: "gift_1",
     senderId: ALICE_UID,
@@ -3294,6 +3339,23 @@ test("Economy gifts, polls, events and auctions enforce ownership and determinis
     amountPoints: 100,
     badgeType: "RECOGNITION",
     message: "Gracias",
+    dayKey: "2026-12-21",
+    flaggedAnomaly: false,
+    createdAtMs: nowMs,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  await assertFails(aliceDb.collection("point_gifts").doc("gift_bad_badge").set({
+    giftId: "gift_bad_badge",
+    senderId: ALICE_UID,
+    senderName: "Alice",
+    senderHandle: "@alice",
+    receiverId: BOB_UID,
+    receiverName: "Bob",
+    receiverHandle: "@bob",
+    amountPoints: 100,
+    badgeType: "INVALID_BADGE",
+    message: "Insignia invalida",
     dayKey: "2026-12-21",
     flaggedAnomaly: false,
     createdAtMs: nowMs,
@@ -3319,6 +3381,7 @@ test("Economy gifts, polls, events and auctions enforce ownership and determinis
   }));
   await assertSucceeds(aliceDb.collection("point_gifts").where("senderId", "==", ALICE_UID).get());
   await assertSucceeds(bobDb.collection("point_gifts").where("receiverId", "==", BOB_UID).get());
+  await assertFails(aliceDb.collection("point_gifts").get());
 
   await assertSucceeds(aliceDb.collection("poll_votes").doc("poll_1__" + ALICE_UID).set({
     voteId: "poll_1__" + ALICE_UID,
@@ -3342,6 +3405,7 @@ test("Economy gifts, polls, events and auctions enforce ownership and determinis
     createdAt: ts,
     updatedAt: ts,
   }));
+  await assertFails(aliceDb.collection("poll_votes").get());
 
   await assertSucceeds(aliceDb.collection("event_entries").doc("event_1__" + ALICE_UID).set({
     entryId: "event_1__" + ALICE_UID,
@@ -3356,6 +3420,23 @@ test("Economy gifts, polls, events and auctions enforce ownership and determinis
     updatedAt: ts,
   }));
   await assertSucceeds(aliceDb.collection("event_entries").where("userId", "==", ALICE_UID).get());
+  await assertFails(aliceDb.collection("event_entries").get());
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("club_memberships").doc("club_1__" + ALICE_UID).set({
+      membershipId: "club_1__" + ALICE_UID,
+      clubId: "club_1",
+      clubName: "Club Alice",
+      clubBadge: "CL",
+      userId: ALICE_UID,
+      userName: "Alice",
+      role: "OWNER",
+      joinedAtMs: nowMs,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
 
   await assertSucceeds(aliceDb.collection("community_clubs").doc("club_1").set({
     clubId: "club_1",

@@ -159,8 +159,6 @@ class EconomySocialRepository(
         val rLedId = EconomyDocKeys.safeId("led_gr_${UUID.randomUUID().toString().take(12)}")
 
         return try {
-            var anomalyFlagged = false
-            var anomalyReason = ""
             db.runTransaction { tx ->
                 val sLimitSnap = tx.get(sLimitRef)
                 val rLimitSnap = tx.get(rLimitRef)
@@ -191,10 +189,7 @@ class EconomySocialRepository(
                     dayKey = dayKey,
                 )) {
                     is GiftValidationResult.Rejected -> throw IllegalStateException(check.message)
-                    is GiftValidationResult.Allowed -> {
-                        anomalyFlagged = check.flagAnomaly
-                        anomalyReason = check.anomalyReason
-                    }
+                    is GiftValidationResult.Allowed -> Unit
                 }
 
                 tx.set(
@@ -211,7 +206,7 @@ class EconomySocialRepository(
                         "badgeType" to badgeType.name,
                         "message" to message.trim().take(160).ifBlank { badgeType.defaultNote },
                         "dayKey" to dayKey,
-                        "flaggedAnomaly" to anomalyFlagged,
+                        "flaggedAnomaly" to false,
                         "createdAtMs" to nowMs,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp(),
@@ -232,6 +227,7 @@ class EconomySocialRepository(
                         mapOf(
                             "giftsReceivedPoints" to (rWallet.giftsReceivedPoints + amountPoints).toLong(),
                             "receivedGiftsCount" to (rWallet.receivedGiftsCount + 1).toLong(),
+                            "lastGiftId" to giftId,
                             "updatedAtMs" to nowMs,
                             "updatedAt" to FieldValue.serverTimestamp(),
                         ),
@@ -243,7 +239,12 @@ class EconomySocialRepository(
                         receivedGiftsCount = 1,
                         updatedAtMs = nowMs,
                     )
-                    tx.set(rWalletRef, EconomyWalletExtDoc.toFullMap(nextReceiver, includeCreatedAt = true))
+                    tx.set(
+                        rWalletRef,
+                        EconomyWalletExtDoc.toFullMap(nextReceiver, includeCreatedAt = true).plus(
+                            mapOf("lastGiftId" to giftId),
+                        ),
+                    )
                 }
 
                 val sLimitMap = mutableMapOf<String, Any>(
@@ -264,6 +265,7 @@ class EconomySocialRepository(
                         rLimitRef,
                         mapOf(
                             "receivedPointsToday" to ((rLimit?.receivedPointsToday ?: 0) + amountPoints).toLong(),
+                            "lastGiftId" to giftId,
                             "updatedAtMs" to nowMs,
                             "updatedAt" to FieldValue.serverTimestamp(),
                         ),
@@ -277,6 +279,7 @@ class EconomySocialRepository(
                             "sentPointsToday" to 0L,
                             "sentCountToday" to 0L,
                             "receivedPointsToday" to amountPoints.toLong(),
+                            "lastGiftId" to giftId,
                             "lastSentAtMs" to 0L,
                             "updatedAtMs" to nowMs,
                             "createdAt" to FieldValue.serverTimestamp(),
@@ -321,31 +324,7 @@ class EconomySocialRepository(
                 )
             }.await()
 
-            if (anomalyFlagged) {
-                try {
-                    val alertId = EconomyDocKeys.safeId("alert_gift_${UUID.randomUUID().toString().take(12)}")
-                    db.collection(EconomyDocKeys.SECURITY_ALERTS).document(alertId).set(
-                        mapOf(
-                            "alertId" to alertId,
-                            "category" to "GIFT_SPIKE",
-                            "severity" to "WARNING",
-                            "title" to "Transferencia P2P destacada",
-                            "summary" to "$anomalyReason ($senderName -> $receiverName)".take(220),
-                            "actorUid" to senderId,
-                            "targetId" to receiverId,
-                            "acknowledged" to false,
-                            "createdAtMs" to System.currentTimeMillis(),
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        ),
-                    ).await()
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Exception) {
-                    // Alert emission is best-effort after gift commit.
-                }
-            }
-            Result.success(anomalyFlagged)
+            Result.success(false)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -901,6 +880,7 @@ class EconomySocialRepository(
                             prevWalletRef,
                             mapOf(
                                 "auctionRefundPoints" to (prevWallet.auctionRefundPoints + valid.refundAmount).toLong(),
+                                "lastAuctionId" to auctionId,
                                 "updatedAtMs" to nowMs,
                                 "updatedAt" to FieldValue.serverTimestamp(),
                             ),
@@ -911,7 +891,7 @@ class EconomySocialRepository(
                             EconomyWalletExtDoc.toFullMap(
                                 prevWallet.copy(auctionRefundPoints = valid.refundAmount, updatedAtMs = nowMs),
                                 includeCreatedAt = true,
-                            ),
+                            ).plus(mapOf("lastAuctionId" to auctionId)),
                         )
                     }
                     val refundLedId = EconomyDocKeys.safeId("led_aref_${UUID.randomUUID().toString().take(12)}")
