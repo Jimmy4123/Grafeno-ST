@@ -157,10 +157,34 @@ class EconomyCalculatorsTest {
         val expired = AuctionBidValidator.validate(activeAuction.copy(endsAtMs = now - 1L), "u2", 700, 1_000, false, now)
         assertTrue(expired is AuctionBidValidationResult.Rejected)
 
+        val notStarted = AuctionBidValidator.validate(activeAuction.copy(startsAtMs = now + 10_000L), "u2", 700, 1_000, false, now)
+        assertTrue(notStarted is AuctionBidValidationResult.Rejected)
+
         val valid = AuctionBidValidator.validate(activeAuction, "u2", 700, 1_000, false, now)
         assertTrue(valid is AuctionBidValidationResult.Valid)
         assertEquals("leader", (valid as AuctionBidValidationResult.Valid).displacedBidderId)
         assertEquals(600, valid.refundAmount)
+    }
+
+    @Test
+    fun auctionBidValidator_appliesMinIncrementPercentWhenHigherThanFixed() {
+        val now = 2_000_000L
+        val auction = AuctionListing(
+            auctionId = "a_pct",
+            title = "Emblema",
+            startingBid = 1_000,
+            currentBid = 1_000,
+            minIncrement = 50,
+            highestBidderId = "leader",
+            bidsCount = 1,
+            status = AuctionStatus.ACTIVE,
+            startsAtMs = now - 5_000L,
+            endsAtMs = now + 60_000L,
+        )
+        // 10% (0.10f) of 1000 = 100 > fixed 50
+        assertEquals(1_100, AuctionBidValidator.computeMinNextBid(auction, minIncrementPercent = 0.10f))
+        assertTrue(AuctionBidValidator.validate(auction, "u2", 1_090, 2_000, false, now, minIncrementPercent = 0.10f) is AuctionBidValidationResult.Rejected)
+        assertTrue(AuctionBidValidator.validate(auction, "u2", 1_100, 2_000, false, now, minIncrementPercent = 0.10f) is AuctionBidValidationResult.Valid)
     }
 
     @Test

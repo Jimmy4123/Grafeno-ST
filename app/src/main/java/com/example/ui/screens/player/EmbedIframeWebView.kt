@@ -81,6 +81,7 @@ fun EmbedIframeWebView(
     onBack: () -> Unit,
     onLoaded: () -> Unit,
     onPlaybackIntentChanged: (Boolean) -> Unit,
+    onIsPlayingChanged: (Boolean) -> Unit = {},
     onActiveTick: (Long, Float) -> Unit,
     onPersistProgress: (Long, Long) -> Unit,
     onPositionChanged: (Long, Long) -> Unit,
@@ -114,6 +115,7 @@ fun EmbedIframeWebView(
     val currentOnToggleFullscreen by rememberUpdatedState(onToggleFullscreen)
     val currentOnLoaded by rememberUpdatedState(onLoaded)
     val currentOnPlaybackIntentChanged by rememberUpdatedState(onPlaybackIntentChanged)
+    val currentOnIsPlayingChanged by rememberUpdatedState(onIsPlayingChanged)
     val currentOnActiveTick by rememberUpdatedState(onActiveTick)
     val currentOnPersistProgress by rememberUpdatedState(onPersistProgress)
     val currentOnPositionChanged by rememberUpdatedState(onPositionChanged)
@@ -135,9 +137,11 @@ fun EmbedIframeWebView(
     var primaryProxyVersion by remember { mutableIntStateOf(0) }
 
     var bridgeState by remember { mutableStateOf(WebVideoBridgeState()) }
+    val latestBridgeStateRef = remember { AtomicReference(WebVideoBridgeState()) }
     val currentBridgeState by rememberUpdatedState(bridgeState)
     val currentHasActiveMediaTraffic by rememberUpdatedState(hasActiveMediaTraffic)
     var showControls by remember { mutableStateOf(true) }
+    val currentShowControls by rememberUpdatedState(showControls)
     var interactionNonce by remember { mutableIntStateOf(0) }
     val isDisposedRef = remember { AtomicBoolean(false) }
     val lastReportedPosRef = remember { AtomicLong(-1L) }
@@ -188,7 +192,7 @@ fun EmbedIframeWebView(
             when (parsed) {
                 is WebEmbedBridge.ParsedBridgeMessage.Hello -> Unit
                 is WebEmbedBridge.ParsedBridgeMessage.State -> {
-                    val latestState = currentBridgeState
+                    val latestState = latestBridgeStateRef.get()
                     val currentPrimary = primaryVideoProxyRef.get()
                     if (parsed.state.hasVideo) {
                         val shouldPromote = currentPrimary == null ||
@@ -199,7 +203,18 @@ fun EmbedIframeWebView(
                             val changed = currentPrimary !== replyProxy
                             primaryVideoProxyRef.set(replyProxy)
                             if (changed) primaryProxyVersion++
-                            bridgeState = parsed.state
+                            latestBridgeStateRef.set(parsed.state)
+                            val discreteChanged = latestState.hasVideo != parsed.state.hasVideo ||
+                                latestState.isPlaying != parsed.state.isPlaying ||
+                                latestState.controlsHidden != parsed.state.controlsHidden ||
+                                kotlin.math.abs(latestState.durationSec - parsed.state.durationSec) >= 0.5f ||
+                                kotlin.math.abs(latestState.playbackRate - parsed.state.playbackRate) >= 0.01f
+                            val nearAutoNext = parsed.state.durationSec > 30f &&
+                                (parsed.state.durationSec - parsed.state.currentTimeSec) <= 15f
+                            // Evita recomponer el subtree de Compose cada 400 ms cuando el HUD está oculto.
+                            if (currentShowControls || discreteChanged || nearAutoNext || changed) {
+                                bridgeState = parsed.state
+                            }
                             if (parsed.state.isPlaying && reportedStartedForLoadRef.compareAndSet(false, true)) {
                                 currentOnLoaded()
                             }
@@ -214,7 +229,10 @@ fun EmbedIframeWebView(
                             }
                         }
                     } else if (currentPrimary == null || currentPrimary === replyProxy) {
-                        bridgeState = parsed.state
+                        latestBridgeStateRef.set(parsed.state)
+                        if (currentShowControls || latestState.hasVideo != parsed.state.hasVideo || latestState.isPlaying != parsed.state.isPlaying) {
+                            bridgeState = parsed.state
+                        }
                     }
                 }
             }
@@ -342,10 +360,12 @@ fun EmbedIframeWebView(
                         )
                     }
 
-                    if (EmbedNavigationPolicy.isObservedMediaTrafficUrl(rawUrl)) {
+                    val isMediaTraffic = !currentHasActiveMediaTraffic &&
+                        EmbedNavigationPolicy.isObservedMediaTrafficUrl(rawUrl)
+                    if (isMediaTraffic) {
                         val hits = observedMediaHitsRef.incrementAndGet()
                         lastMediaActivityMsRef.set(System.currentTimeMillis())
-                        if (!currentHasActiveMediaTraffic && hits >= 2) {
+                        if (hits >= 2) {
                             view?.post {
                                 if (!isDisposedRef.get() && activeEmbedUrlRef.get() == currentEmbedUrl) {
                                     hasActiveMediaTraffic = true
@@ -357,12 +377,15 @@ fun EmbedIframeWebView(
                         }
                     }
 
-                    WebEmbedStreamObserver.inspectRequest(
-                        request = request,
-                        fallbackReferer = currentRefererBase,
-                        defaultUserAgent = currentUserAgent,
-                    )?.let { observed ->
-                        currentOnPassiveStreamDetected(observed)
+                    // Filtro sin IPC para no invocar CookieManager ni parseos extra en cada segmento .ts/.m4s.
+                    if (WebEmbedStreamObserver.isPotentialStreamManifestUrl(rawUrl)) {
+                        WebEmbedStreamObserver.inspectRequest(
+                            request = request,
+                            fallbackReferer = currentRefererBase,
+                            defaultUserAgent = currentUserAgent,
+                        )?.let { observed ->
+                            currentOnPassiveStreamDetected(observed)
+                        }
                     }
                     return null
                 }
@@ -515,7 +538,7 @@ fun EmbedIframeWebView(
             repeat(3) {
                 delay(800L)
                 if (isDisposedRef.get()) return@LaunchedEffect
-                val latest = currentBridgeState
+                val latest = latestBridgeStateRef.get()
                 if (!latest.hasVideo) return@repeat
                 if (kotlin.math.abs(latest.currentTimeSec - targetSec) <= 6f || latest.currentTimeSec > 5f) {
                     return@LaunchedEffect
@@ -526,6 +549,17 @@ fun EmbedIframeWebView(
                 }
             }
         }
+    }
+
+    LaunchedEffect(showControls) {
+        if (showControls) {
+            bridgeState = latestBridgeStateRef.get()
+        }
+    }
+
+    val effectiveIsPlaying = bridgeState.isPlaying || (!bridgeState.hasVideo && hasActiveMediaTraffic)
+    LaunchedEffect(effectiveIsPlaying) {
+        currentOnIsPlayingChanged(effectiveIsPlaying)
     }
 
     LaunchedEffect(showControls, bridgeState.isPlaying, interactionNonce, directTouchPassthrough, isLocked) {
@@ -539,7 +573,7 @@ fun EmbedIframeWebView(
     LaunchedEffect(embedUrl, loadGeneration, hasLoaded, didTriggerError) {
         if (!hasLoaded || didTriggerError || didAutoTap) return@LaunchedEffect
         delay(1_150L)
-        val latest = currentBridgeState
+        val latest = latestBridgeStateRef.get()
         if (!currentShouldAutoPlay) {
             didAutoTap = true
             if (latest.hasVideo && latest.isPlaying) {
@@ -553,13 +587,13 @@ fun EmbedIframeWebView(
                 sendBridgeCommand(WebEmbedBridge.Command.Play)
                 delay(650L)
             }
-            if (!currentBridgeState.isPlaying && !currentHasActiveMediaTraffic) {
+            if (!latestBridgeStateRef.get().isPlaying && !currentHasActiveMediaTraffic) {
                 WebEmbedBridge.dispatchHumanTap(webView)
             }
         }
         // Segundo intento discreto solo si no hay ni vídeo detectado por bridge ni tráfico multimedia real
         delay(3_500L)
-        val afterWait = currentBridgeState
+        val afterWait = latestBridgeStateRef.get()
         if (!didTriggerError &&
             !afterWait.hasVideo &&
             !afterWait.isPlaying &&
@@ -576,7 +610,7 @@ fun EmbedIframeWebView(
     LaunchedEffect(embedUrl, loadGeneration, didTriggerError) {
         if (didTriggerError) return@LaunchedEffect
         delay(18_000L)
-        val latest = currentBridgeState
+        val latest = latestBridgeStateRef.get()
         val recentMedia = (System.currentTimeMillis() - lastMediaActivityMsRef.get()) in 0L..16_000L &&
             observedMediaHitsRef.get() >= 2
         if (!didTriggerError && !latest.hasVideo && !currentHasActiveMediaTraffic && !recentMedia) {
@@ -592,7 +626,7 @@ fun EmbedIframeWebView(
         while (true) {
             delay(1_000L)
             val isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-            val latest = currentBridgeState
+            val latest = latestBridgeStateRef.get()
             val activePlayback = (latest.hasVideo && latest.isPlaying) ||
                 (!latest.hasVideo && currentHasActiveMediaTraffic && currentShouldAutoPlay)
             if (isResumed && activePlayback) {
@@ -614,7 +648,7 @@ fun EmbedIframeWebView(
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     if (!currentIsInPipMode) {
-                        val latestState = currentBridgeState
+                        val latestState = latestBridgeStateRef.get()
                         if (latestState.durationSec > 0f && latestState.currentTimeSec > 0f) {
                             currentOnPersistProgress(
                                 (latestState.currentTimeSec * 1000f).toLong(),
@@ -654,7 +688,9 @@ fun EmbedIframeWebView(
         lastMediaActivityMsRef.set(0L)
         reportedStartedForLoadRef.set(false)
         lockedResumePositionMs = currentInitialPositionMs
-        bridgeState = WebVideoBridgeState()
+        val resetState = WebVideoBridgeState()
+        latestBridgeStateRef.set(resetState)
+        bridgeState = resetState
         retiredProxies.addAll(replyProxies)
         replyProxies.clear()
         primaryVideoProxyRef.set(null)
@@ -719,7 +755,8 @@ fun EmbedIframeWebView(
         isDisposedRef.set(false)
         onDispose {
             isDisposedRef.set(true)
-            val latestState = currentBridgeState
+            currentOnIsPlayingChanged(false)
+            val latestState = latestBridgeStateRef.get()
             if (latestState.durationSec > 0f && latestState.currentTimeSec > 0f) {
                 currentOnPersistProgress(
                     (latestState.currentTimeSec * 1000f).toLong(),
@@ -829,7 +866,7 @@ fun EmbedIframeWebView(
                 if (wantsPlay) {
                     coroutineScope.launch {
                         delay(450L)
-                        if (!isDisposedRef.get() && webView.isAttachedToWindow && !currentBridgeState.isPlaying) {
+                        if (!isDisposedRef.get() && webView.isAttachedToWindow && !latestBridgeStateRef.get().isPlaying) {
                             WebEmbedBridge.dispatchHumanTap(webView)
                         }
                     }

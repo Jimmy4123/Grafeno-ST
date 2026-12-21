@@ -108,14 +108,18 @@ fun EpisodeCommentsSection(
     val commentsListState = rememberLazyListState()
     val isScrolling by remember { derivedStateOf { commentsListState.isScrollInProgress } }
     val deviceProfile = com.example.core.device.rememberDevicePerformanceProfile()
-    val isLowRam = deviceProfile.tier == com.example.core.device.DeviceTier.LOW
+    val isLowRam = remember(context) { com.example.core.device.DevicePerformance.isLowRamDevice(context) }
     val reduceMotion = com.example.core.device.rememberPrefersReducedMotion()
-    val maxVideoSlots = remember(deviceProfile, reduceMotion) {
-        if (reduceMotion) 0 else deviceProfile.commentVideoPoolMaxPlayers
+    val isMainVideoPlaying = com.example.ui.screens.player.LocalMainPlaybackActive.current
+    val maxVideoSlots = remember(deviceProfile, isLowRam, reduceMotion, isMainVideoPlaying) {
+        when {
+            isMainVideoPlaying || reduceMotion || isLowRam -> 0
+            else -> deviceProfile.commentVideoPoolMaxPlayers.coerceAtLeast(1)
+        }
     }
     var settledActiveVideoIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    val animateCommentGifs = remember(isScrolling, reduceMotion, isLowRam) {
-        CommentBannerPlaybackPolicy.shouldAnimateGif(
+    val animateCommentGifs = remember(isScrolling, reduceMotion, isLowRam, isMainVideoPlaying) {
+        !isMainVideoPlaying && CommentBannerPlaybackPolicy.shouldAnimateGif(
             isScrolling = isScrolling,
             reduceMotion = reduceMotion,
             isLowRamDevice = isLowRam,
@@ -130,8 +134,16 @@ fun EpisodeCommentsSection(
         }
     }
 
+    LaunchedEffect(isMainVideoPlaying) {
+        if (isMainVideoPlaying) {
+            settledActiveVideoIds = emptySet()
+            CommentBannerVideoPool.releaseAll()
+            BannerMediaCache.cancelPendingPrefetches()
+        }
+    }
+
     // Viewport-gated selection: freeze while flinging, pick closest to center once settled.
-    LaunchedEffect(commentsListState, state.visibleThreads, state.profilesByUserId, state.expandedReplyParentIds, maxVideoSlots) {
+    LaunchedEffect(commentsListState, state.visibleThreads, state.profilesByUserId, state.expandedReplyParentIds, maxVideoSlots, isMainVideoPlaying) {
         snapshotFlow {
             val layoutInfo = commentsListState.layoutInfo
             val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2
@@ -145,7 +157,7 @@ fun EpisodeCommentsSection(
                     a.third.map { it.key to it.offset } == b.third.map { it.key to it.offset }
             }
             .collectLatest { (isMoving, viewportCenter, visibleItems) ->
-                if (isMoving || maxVideoSlots <= 0) {
+                if (isMoving || maxVideoSlots <= 0 || isMainVideoPlaying) {
                     settledActiveVideoIds = emptySet()
                     return@collectLatest
                 }
@@ -190,9 +202,9 @@ fun EpisodeCommentsSection(
                     reduceMotion = reduceMotion,
                 )
                 settledActiveVideoIds = selected
-                // Prefetch only the single primary active HTTPS video banner (never all 100 comments).
+                // Prefetch only the single primary active HTTPS video banner (never while main anime plays).
                 val primaryId = selected.firstOrNull()
-                if (primaryId != null) {
+                if (primaryId != null && !isMainVideoPlaying) {
                     val primaryAuthorId = state.allComments.firstOrNull { it.commentId == primaryId }?.authorId
                     val primaryProfile = primaryAuthorId?.let { state.profilesByUserId[it] }
                     if (primaryProfile != null &&

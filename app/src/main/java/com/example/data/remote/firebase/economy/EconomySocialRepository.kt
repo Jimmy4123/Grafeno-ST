@@ -135,8 +135,18 @@ class EconomySocialRepository(
         senderIsSanctioned: Boolean,
         policy: GiftLimitPolicy,
         seasonId: String,
+        currentLifetimePoints: Int = 0,
         expectedWalletExtNetDelta: Int = Int.MIN_VALUE,
     ): Result<Boolean> {
+        if (senderId.isBlank() || receiverId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Selecciona un destinatario válido."))
+        }
+        if (senderId == receiverId) {
+            return Result.failure(IllegalArgumentException("No puedes enviarte regalos ni puntos a tu propia cuenta."))
+        }
+        if (amountPoints <= 0) {
+            return Result.failure(IllegalArgumentException("La cantidad debe ser mayor que cero."))
+        }
         val nowMs = System.currentTimeMillis()
         val dayKey = EconomyDocKeys.todayKeyUtc(nowMs)
         val giftId = EconomyDocKeys.safeId("gift_${UUID.randomUUID().toString().take(14)}")
@@ -284,7 +294,7 @@ class EconomySocialRepository(
                             type = EconomyLedgerType.GIFT_SENT,
                             amountDelta = -amountPoints,
                             balanceAfter = (liveSenderBalance - amountPoints).coerceAtLeast(0),
-                            lifetimeAfter = 0,
+                            lifetimeAfter = currentLifetimePoints.coerceAtLeast(0),
                             referenceId = giftId,
                             note = "${badgeType.label} para $receiverName".take(180),
                             seasonId = seasonId,
@@ -393,6 +403,7 @@ class EconomySocialRepository(
         createCost: Int,
         availableBalance: Int,
         seasonId: String,
+        currentLifetimePoints: Int = 0,
         expectedWalletExtNetDelta: Int = Int.MIN_VALUE,
     ): Result<String> {
         if (ownerId.isBlank()) return Result.failure(IllegalArgumentException("Inicia sesión para crear un club."))
@@ -479,7 +490,7 @@ class EconomySocialRepository(
                                 type = EconomyLedgerType.CLUB_CREATE,
                                 amountDelta = -safeCost,
                                 balanceAfter = (liveAvailable - safeCost).coerceAtLeast(0),
-                                lifetimeAfter = 0,
+                                lifetimeAfter = currentLifetimePoints.coerceAtLeast(0),
                                 referenceId = clubId,
                                 note = "Creación: $cleanName".take(180),
                                 seasonId = seasonId,
@@ -508,20 +519,23 @@ class EconomySocialRepository(
             db.runTransaction { tx ->
                 if (tx.get(memRef).exists()) throw IllegalStateException("Ya formas parte de este club.")
                 val cSnap = tx.get(clubRef)
-                val wSnap = tx.get(wRef)
-                if (cSnap.exists()) {
-                    val count = cSnap.getLong("membersCount")?.toInt() ?: club.membersCount
-                    val max = cSnap.getLong("maxMembers")?.toInt() ?: club.maxMembers
-                    if (count >= max) throw IllegalStateException("Este club alcanzó su capacidad máxima.")
-                    tx.update(
-                        clubRef,
-                        mapOf(
-                            "membersCount" to (count + 1).toLong(),
-                            "updatedAtMs" to nowMs,
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        ),
-                    )
+                if (!cSnap.exists()) {
+                    throw IllegalStateException("Este club es de vista previa y aún no está publicado en el servidor.")
                 }
+                val isActive = cSnap.getBoolean("active") ?: true
+                if (!isActive) throw IllegalStateException("Este club no está activo.")
+                val wSnap = tx.get(wRef)
+                val count = cSnap.getLong("membersCount")?.toInt() ?: club.membersCount
+                val max = cSnap.getLong("maxMembers")?.toInt() ?: club.maxMembers
+                if (count >= max) throw IllegalStateException("Este club alcanzó su capacidad máxima.")
+                tx.update(
+                    clubRef,
+                    mapOf(
+                        "membersCount" to (count + 1).toLong(),
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
                 tx.set(
                     memRef,
                     mapOf(
@@ -613,6 +627,7 @@ class EconomySocialRepository(
         addedSlots: Int = 15,
         availableBalance: Int,
         seasonId: String,
+        currentLifetimePoints: Int = 0,
         expectedWalletExtNetDelta: Int = Int.MIN_VALUE,
     ): Result<Unit> {
         if (cost > availableBalance) {
@@ -662,12 +677,59 @@ class EconomySocialRepository(
                             type = EconomyLedgerType.CLUB_EXPAND,
                             amountDelta = -cost,
                             balanceAfter = (liveAvailable - cost).coerceAtLeast(0),
-                            lifetimeAfter = 0,
+                            lifetimeAfter = currentLifetimePoints.coerceAtLeast(0),
                             referenceId = club.clubId,
                             note = "Expansión +$addedSlots cupos: ${club.name}".take(180),
                             seasonId = seasonId,
                             createdAtMs = nowMs,
                         ),
+                    ),
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(Exception(FirestoreErrorHandler.toUserMessage(e), e))
+        }
+    }
+
+    suspend fun updateClubDetails(
+        ownerId: String,
+        clubId: String,
+        name: String,
+        description: String,
+        badgeLabel: String,
+        accentColorHex: String,
+        internalEventNote: String,
+    ): Result<Unit> {
+        if (ownerId.isBlank() || clubId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Datos de club inválidos."))
+        }
+        val cleanName = name.trim()
+        if (cleanName.length < 3) {
+            return Result.failure(IllegalArgumentException("El nombre debe tener al menos 3 caracteres."))
+        }
+        val clubRef = db.collection(EconomyDocKeys.CLUBS).document(clubId)
+        val nowMs = System.currentTimeMillis()
+        return try {
+            db.runTransaction { tx ->
+                val cSnap = tx.get(clubRef)
+                if (!cSnap.exists()) throw IllegalStateException("Club no encontrado.")
+                if (cSnap.getString("ownerId") != ownerId) {
+                    throw IllegalStateException("Solo el fundador puede editar este club.")
+                }
+                val cleanBadge = badgeLabel.trim().uppercase().take(4).ifBlank { cleanName.take(2).uppercase() }
+                tx.update(
+                    clubRef,
+                    mapOf(
+                        "name" to cleanName.take(50),
+                        "description" to description.trim().take(220),
+                        "badgeLabel" to cleanBadge,
+                        "accentColorHex" to normalizeHexColor(accentColorHex, "#38BDF8"),
+                        "internalEventNote" to internalEventNote.trim().take(200),
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp(),
                     ),
                 )
             }.await()
@@ -729,8 +791,12 @@ class EconomySocialRepository(
         isSanctioned: Boolean,
         minIncrementPercent: Float,
         seasonId: String,
+        currentLifetimePoints: Int = 0,
         expectedWalletExtNetDelta: Int = Int.MIN_VALUE,
     ): Result<Unit> {
+        if (auctionId.isBlank() || bidderId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Subasta o cuenta inválida."))
+        }
         val aRef = db.collection(EconomyDocKeys.AUCTIONS).document(auctionId)
         val bidId = EconomyDocKeys.safeId("bid_${UUID.randomUUID().toString().take(14)}")
         val bRef = db.collection(EconomyDocKeys.AUCTION_BIDS).document(bidId)
@@ -817,7 +883,7 @@ class EconomySocialRepository(
                             type = EconomyLedgerType.AUCTION_BID,
                             amountDelta = -valid.amount,
                             balanceAfter = (liveBidderBalance - valid.amount).coerceAtLeast(0),
-                            lifetimeAfter = 0,
+                            lifetimeAfter = currentLifetimePoints.coerceAtLeast(0),
                             referenceId = auctionId,
                             note = "Oferta en subasta: ${listing.title}".take(180),
                             seasonId = seasonId,

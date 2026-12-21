@@ -79,31 +79,41 @@ object WebEmbedStreamObserver {
         val isHls: Boolean,
     )
 
+    /**
+     * Filtro rápido sin IPC (sin CookieManager ni parseo adicional) para descartar
+     * segmentos .ts/.m4s y recursos estáticos antes de inspeccionar cabeceras.
+     */
+    fun isPotentialStreamManifestUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        val fullLower = rawUrl.lowercase()
+        if (!fullLower.contains(".m3u8") && !fullLower.contains(".mp4")) {
+            return false
+        }
+        val pathLower = fullLower.substringBefore('?').substringBefore('#')
+        if (ignoredExtensions.any { pathLower.endsWith(it) }) {
+            return false
+        }
+        if (fullLower.contains("thumb") || fullLower.contains("preview") || fullLower.contains("sprite")) {
+            return false
+        }
+        return pathLower.endsWith(".m3u8") ||
+            fullLower.contains(".m3u8?") ||
+            fullLower.contains("/playlist.m3u8") ||
+            fullLower.contains("/master.m3u8") ||
+            pathLower.endsWith(".mp4") ||
+            fullLower.contains(".mp4?")
+    }
+
     private fun classifyCandidateUrl(rawUrl: String?): CandidateStream? {
+        if (!isPotentialStreamManifestUrl(rawUrl)) return null
         val safeUrl = UrlSecurity.validatePublicHttpsUrl(rawUrl) ?: return null
         val pathLower = safeUrl.substringBefore('?').substringBefore('#').lowercase()
         val fullLower = safeUrl.lowercase()
-
-        if (ignoredExtensions.any { pathLower.endsWith(it) }) {
-            return null
-        }
 
         val isHls = pathLower.endsWith(".m3u8") ||
             fullLower.contains(".m3u8?") ||
             fullLower.contains("/playlist.m3u8") ||
             fullLower.contains("/master.m3u8")
-
-        val isMp4 = pathLower.endsWith(".mp4") ||
-            fullLower.contains(".mp4?")
-
-        if (!isHls && !isMp4) {
-            return null
-        }
-
-        // Evitar falsos positivos de trailers o previews mínimos
-        if (fullLower.contains("thumb") || fullLower.contains("preview") || fullLower.contains("sprite")) {
-            return null
-        }
 
         return CandidateStream(safeUrl = safeUrl, isHls = isHls)
     }

@@ -19,15 +19,23 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
 
 /**
  * Gestor acotado de caché y precarga multimedia para streams directos (HLS/MP4).
@@ -48,6 +56,8 @@ class VideoPreloadManager(
     private val inFlightJobs = ConcurrentHashMap<String, Job>()
     private val recentlyPreloadedAt = ConcurrentHashMap<String, Long>()
     private val activePlaybackUrl = AtomicReference<String?>(null)
+    private val playbackSessionActive = AtomicBoolean(false)
+    private val pendingCacheClear = AtomicBoolean(false)
 
     private val deviceProfile by lazy {
         com.example.core.device.DevicePerformance.profile(appContext)
@@ -79,16 +89,47 @@ class VideoPreloadManager(
     }
 
     /**
-     * Construye una [CacheDataSource.Factory] respaldada por la misma caché en disco
-     * usada por la precarga para que ExoPlayer consuma inmediatamente los bytes cacheados.
+     * Construye una [CacheDataSource.Factory] de solo lectura sobre [SimpleCache] para ExoPlayer.
+     * Consume al instante los bytes precargados sin escribir ni expulsar (LRU/SQLite) cada segmento
+     * durante la reproducción activa de un capítulo completo.
      */
     fun createPlaybackDataSourceFactory(headers: Map<String, String>): CacheDataSource.Factory {
-        val upstream = OkHttpDataSource.Factory(httpClient.okHttpClient)
+        val upstream = OkHttpDataSource.Factory(httpClient.mediaStreamingOkHttpClient)
+            .setDefaultRequestProperties(sanitizeHeaders(headers))
+        return CacheDataSource.Factory()
+            .setCache(getOrCreateCache())
+            .setUpstreamDataSourceFactory(upstream)
+            .setCacheWriteDataSinkFactory(null)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    /**
+     * Fábrica interna con escritura a disco usada únicamente por tareas de precarga acotada.
+     */
+    private fun createPreloadDataSourceFactory(headers: Map<String, String>): CacheDataSource.Factory {
+        val upstream = OkHttpDataSource.Factory(httpClient.mediaStreamingOkHttpClient)
             .setDefaultRequestProperties(sanitizeHeaders(headers))
         return CacheDataSource.Factory()
             .setCache(getOrCreateCache())
             .setUpstreamDataSourceFactory(upstream)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    fun isPlaybackActive(): Boolean =
+        playbackSessionActive.get() || activePlaybackUrl.get() != null
+
+    /**
+     * Indica si hay cualquier reproducción activa (ExoPlayer nativo o WebEmbed).
+     * Mientras esté activa, se bloquean y cancelan precargas de segmentos para evitar
+     * contención de ancho de banda, disco y locks de [SimpleCache].
+     */
+    fun setPlaybackSessionActive(active: Boolean) {
+        playbackSessionActive.set(active)
+        if (active) {
+            cancelPendingPreloads()
+        } else if (pendingCacheClear.compareAndSet(true, false) && activePlaybackUrl.get() == null) {
+            clearCache()
+        }
     }
 
     /**
@@ -99,7 +140,9 @@ class VideoPreloadManager(
         val normalized = streamUrl?.let { UrlSecurity.validatePublicHttpsUrl(it) }
         activePlaybackUrl.set(normalized)
         if (normalized != null) {
-            inFlightJobs.remove(normalized)?.cancel()
+            cancelPendingPreloads()
+        } else if (pendingCacheClear.compareAndSet(true, false) && !playbackSessionActive.get()) {
+            clearCache()
         }
     }
 
@@ -114,7 +157,7 @@ class VideoPreloadManager(
         priorityKey: String = streamUrl,
     ) {
         val safeUrl = UrlSecurity.validatePublicHttpsUrl(streamUrl) ?: return
-        if (activePlaybackUrl.get() == safeUrl) return
+        if (isPlaybackActive() || activePlaybackUrl.get() == safeUrl) return
         val now = System.currentTimeMillis()
         val lastAt = recentlyPreloadedAt[safeUrl]
         if (lastAt != null && (now - lastAt) < PRELOAD_DEDUP_TTL_MS) return
@@ -123,7 +166,7 @@ class VideoPreloadManager(
         val job = preloadScope.launch {
             try {
                 concurrencyGate.withPermit {
-                    if (activePlaybackUrl.get() == safeUrl) return@withPermit
+                    if (isPlaybackActive() || activePlaybackUrl.get() == safeUrl) return@withPermit
                     if (isHls) {
                         preloadHlsHead(safeUrl, headers)
                     } else {
@@ -131,10 +174,13 @@ class VideoPreloadManager(
                             url = safeUrl,
                             headers = headers,
                             maxBytes = progressivePreloadBudgetBytes(),
+                            allowPartialTruncation = true,
                         )
                     }
-                    recentlyPreloadedAt[safeUrl] = System.currentTimeMillis()
-                    trimDedupMap()
+                    if (!isPlaybackActive()) {
+                        recentlyPreloadedAt[safeUrl] = System.currentTimeMillis()
+                        trimDedupMap()
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -158,6 +204,10 @@ class VideoPreloadManager(
     fun clearCache() {
         cancelPendingPreloads()
         recentlyPreloadedAt.clear()
+        if (isPlaybackActive()) {
+            pendingCacheClear.set(true)
+            return
+        }
         val acquired = concurrencyGate.tryAcquire()
         try {
             synchronized(cacheLock) {
@@ -199,12 +249,12 @@ class VideoPreloadManager(
 
     private suspend fun preloadHlsHead(masterOrMediaUrl: String, headers: Map<String, String>) =
         withContext(AppDispatchers.io) {
-            if (activePlaybackUrl.get() == masterOrMediaUrl) return@withContext
+            if (isPlaybackActive() || activePlaybackUrl.get() == masterOrMediaUrl) return@withContext
             val manifestBody = fetchPlaylistTextOnce(masterOrMediaUrl, headers) ?: return@withContext
             val parsed = parseHlsPlaylist(masterOrMediaUrl, manifestBody)
             if (parsed.variantUrls.isNotEmpty()) {
                 val chosenVariant = parsed.variantUrls.first()
-                if (activePlaybackUrl.get() == masterOrMediaUrl) return@withContext
+                if (isPlaybackActive() || activePlaybackUrl.get() == masterOrMediaUrl) return@withContext
                 val mediaBody = fetchPlaylistTextOnce(chosenVariant, headers) ?: return@withContext
                 val mediaParsed = parseHlsPlaylist(chosenVariant, mediaBody)
                 prefetchSegments(mediaParsed, headers, rootUrl = masterOrMediaUrl)
@@ -213,7 +263,7 @@ class VideoPreloadManager(
             }
         }
 
-    private fun prefetchSegments(
+    private suspend fun prefetchSegments(
         parsed: ParsedPlaylist,
         headers: Map<String, String>,
         rootUrl: String,
@@ -222,9 +272,15 @@ class VideoPreloadManager(
         var spent = 0L
 
         parsed.initSegmentUrl?.let { initUrl ->
-            if (activePlaybackUrl.get() == rootUrl) return
+            if (isPlaybackActive() || activePlaybackUrl.get() == rootUrl) return
             if (spent < maxSegmentBytes) {
-                val fetched = preloadBytesToCache(initUrl, headers, maxSegmentBytes - spent)
+                // Los init segments fMP4 son pequeños; evitamos truncarlos a mitad de archivo.
+                val fetched = preloadBytesToCache(
+                    url = initUrl,
+                    headers = headers,
+                    maxBytes = maxSegmentBytes - spent,
+                    allowPartialTruncation = false,
+                )
                 spent += fetched
             }
         }
@@ -232,12 +288,18 @@ class VideoPreloadManager(
         val count = segmentPreloadCount()
         if (count <= 0) return
         parsed.segmentUrls.take(count).forEach { segUrl ->
-            if (activePlaybackUrl.get() == rootUrl || spent >= maxSegmentBytes) return
-            spent += preloadBytesToCache(segUrl, headers, maxSegmentBytes - spent)
+            if (isPlaybackActive() || activePlaybackUrl.get() == rootUrl || spent >= maxSegmentBytes) return
+            // Nunca cacheamos segmentos HLS truncados: eso fuerza peticiones Range extra a mitad del segmento.
+            spent += preloadBytesToCache(
+                url = segUrl,
+                headers = headers,
+                maxBytes = maxSegmentBytes - spent,
+                allowPartialTruncation = false,
+            )
         }
     }
 
-    private fun fetchPlaylistTextOnce(url: String, headers: Map<String, String>): String? {
+    private suspend fun fetchPlaylistTextOnce(url: String, headers: Map<String, String>): String? {
         val safeUrl = UrlSecurity.validatePublicHttpsUrl(url) ?: return null
         val sanitized = sanitizeHeaders(headers)
         val request = Request.Builder()
@@ -248,57 +310,129 @@ class VideoPreloadManager(
             .get()
             .build()
 
-        return runCatching {
-            httpClient.okHttpClient.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body ?: return@use null
-                val contentLength = body.contentLength()
-                if (contentLength > MAX_MANIFEST_BYTES) return@use null
-                val bytes = body.byteStream().use { input ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val buf = ByteArray(8 * 1024)
-                    var total = 0
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        total += read
-                        if (total > MAX_MANIFEST_BYTES) return@use null
-                        out.write(buf, 0, read)
-                    }
-                    out.toByteArray()
-                } ?: return@use null
-                val text = String(bytes, Charsets.UTF_8)
-                if (!text.contains("#EXTM3U")) return@use null
-                text
-            }
-        }.getOrNull()
+        return suspendCancellableCoroutine { cont ->
+            val call = httpClient.mediaStreamingOkHttpClient.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resume(null)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = runCatching {
+                        response.use { resp ->
+                            if (!resp.isSuccessful) return@use null
+                            val body = resp.body ?: return@use null
+                            val contentLength = body.contentLength()
+                            if (contentLength > MAX_MANIFEST_BYTES) return@use null
+                            val bytes = body.byteStream().use { input ->
+                                val out = java.io.ByteArrayOutputStream()
+                                val buf = ByteArray(8 * 1024)
+                                var total = 0
+                                while (true) {
+                                    if (!cont.isActive || isPlaybackActive()) return@use null
+                                    val read = input.read(buf)
+                                    if (read <= 0) break
+                                    total += read
+                                    if (total > MAX_MANIFEST_BYTES) return@use null
+                                    out.write(buf, 0, read)
+                                }
+                                out.toByteArray()
+                            } ?: return@use null
+                            val text = String(bytes, Charsets.UTF_8)
+                            if (!text.contains("#EXTM3U")) return@use null
+                            text
+                        }
+                    }.getOrNull()
+                    if (cont.isActive) cont.resume(result)
+                }
+            })
+        }
     }
 
-    private fun preloadBytesToCache(
+    private suspend fun preloadBytesToCache(
         url: String,
         headers: Map<String, String>,
         maxBytes: Long,
-    ): Long {
-        if (maxBytes <= 0L) return 0L
-        val safeUrl = UrlSecurity.validatePublicHttpsUrl(url) ?: return 0L
-        return runCatching {
-            val dataSource = createPlaybackDataSourceFactory(headers).createDataSource()
-            val dataSpec = DataSpec.Builder()
-                .setUri(Uri.parse(safeUrl))
-                .setPosition(0L)
-                .setLength(maxBytes)
-                .build()
-            var cachedBytes = 0L
-            val writer = CacheWriter(
-                dataSource,
-                dataSpec,
-                ByteArray(16 * 1024),
-            ) { _, bytesCached, _ ->
-                cachedBytes = bytesCached
+        allowPartialTruncation: Boolean,
+    ): Long = withContext(AppDispatchers.io) {
+        if (maxBytes <= 0L || isPlaybackActive()) return@withContext 0L
+        val safeUrl = UrlSecurity.validatePublicHttpsUrl(url) ?: return@withContext 0L
+
+        if (!allowPartialTruncation) {
+            val contentLength = probeContentLengthIfKnown(safeUrl, headers)
+            if (contentLength != null && contentLength > maxBytes) {
+                return@withContext 0L
             }
+            if (contentLength == null) {
+                // Sin Content-Length confirmado, evitamos descargar un segmento HLS potencialmente truncado.
+                return@withContext 0L
+            }
+        }
+
+        val length = if (allowPartialTruncation) maxBytes else androidx.media3.common.C.LENGTH_UNSET.toLong()
+        val dataSource = createPreloadDataSourceFactory(headers).createDataSource()
+        val dataSpec = DataSpec.Builder()
+            .setUri(Uri.parse(safeUrl))
+            .setPosition(0L)
+            .setLength(length)
+            .build()
+        var cachedBytes = 0L
+        val writer = CacheWriter(
+            dataSource,
+            dataSpec,
+            ByteArray(16 * 1024),
+        ) { _, bytesCached, _ ->
+            cachedBytes = bytesCached
+            if (isPlaybackActive()) {
+                throw CancellationException("Playback became active during preload")
+            }
+        }
+        val cancelHandle = coroutineContext.job.invokeOnCompletion {
+            if (it != null) {
+                runCatching { writer.cancel() }
+            }
+        }
+        try {
             writer.cache()
             cachedBytes
-        }.getOrDefault(0L)
+        } catch (e: CancellationException) {
+            runCatching { writer.cancel() }
+            throw e
+        } catch (_: Throwable) {
+            0L
+        } finally {
+            cancelHandle.dispose()
+        }
+    }
+
+    private suspend fun probeContentLengthIfKnown(url: String, headers: Map<String, String>): Long? {
+        val safeUrl = UrlSecurity.validatePublicHttpsUrl(url) ?: return null
+        val sanitized = sanitizeHeaders(headers)
+        val request = Request.Builder()
+            .url(safeUrl)
+            .apply { sanitized.forEach { (k, v) -> header(k, v) } }
+            .head()
+            .build()
+        return suspendCancellableCoroutine { cont ->
+            val call = httpClient.mediaStreamingOkHttpClient.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resume(null)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val len = runCatching {
+                        response.use { resp ->
+                            if (!resp.isSuccessful) return@use null
+                            resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L }
+                        }
+                    }.getOrNull()
+                    if (cont.isActive) cont.resume(len)
+                }
+            })
+        }
     }
 
     private fun sanitizeHeaders(headers: Map<String, String>): Map<String, String> = buildMap {

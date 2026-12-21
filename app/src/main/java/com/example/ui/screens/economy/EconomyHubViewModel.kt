@@ -17,6 +17,7 @@ import com.example.domain.model.StoreCategory
 import com.example.domain.model.StoreCosmeticItem
 import com.example.domain.model.economy.AuctionBidRecord
 import com.example.domain.model.economy.AuctionListing
+import com.example.domain.model.economy.AuctionStatus
 import com.example.domain.model.economy.ClubMembership
 import com.example.domain.model.economy.CommunityClub
 import com.example.domain.model.economy.CommunityPoll
@@ -50,6 +51,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -78,6 +80,23 @@ class EconomyHubViewModel(
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    private val _walletExtLoaded = MutableStateFlow(!isSignedIn)
+    val walletExtLoaded: StateFlow<Boolean> = _walletExtLoaded.asStateFlow()
+
+    private val _missionSnapshot = MutableStateFlow(MissionProgressSnapshot())
+
+    private var lastSyncedLeaderboardSignature: String? = null
+
+    // Baseline trackers to fire diff-based notifications without spamming on initial load.
+    private var giftsBaselineCaptured = false
+    private var knownReceivedGiftIds: Set<String> = emptySet()
+
+    private var auctionsBaselineCaptured = false
+    private var previousLeadingAuctionIds: Set<String> = emptySet()
+
+    private var missionsBaselineCaptured = false
+    private var previousClaimableMissionIds: Set<String> = emptySet()
+
     val economyConfig: StateFlow<EconomyConfig> = adminRepo.observeEconomyConfig()
         .map { state -> (state as? CommunityLoadState.Success)?.data ?: EconomyConfig() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EconomyConfig())
@@ -86,6 +105,7 @@ class EconomyHubViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EconomyUserSettings())
 
     val walletExt: StateFlow<EconomyWalletExt> = ledgerRepo.observeWalletExt(if (isSignedIn) currentUserId else "")
+        .onEach { _walletExtLoaded.value = true }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EconomyWalletExt(userId = currentUserId))
 
     val ledgerEntries: StateFlow<List<EconomyLedgerEntry>> = ledgerRepo.observeLedger(if (isSignedIn) currentUserId else "")
@@ -146,6 +166,142 @@ class EconomyHubViewModel(
         .map { state -> (state as? CommunityLoadState.Success)?.data ?: emptyList() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /**
+     * Single shared mission evaluation stream. Replaces the previous per-recomposition flow creation.
+     */
+    val evaluatedMissions: StateFlow<List<EvaluatedMission>> = combine(
+        rawMissions,
+        missionClaims,
+        userEventEntries,
+        sentGifts,
+        userMemberships,
+        _missionSnapshot,
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val defs = values[0] as List<MissionDefinition>
+        @Suppress("UNCHECKED_CAST")
+        val claims = values[1] as List<MissionClaimRecord>
+        @Suppress("UNCHECKED_CAST")
+        val evtEntries = values[2] as Map<String, EventEntryRecord>
+        @Suppress("UNCHECKED_CAST")
+        val sent = values[3] as List<PointGiftRecord>
+        @Suppress("UNCHECKED_CAST")
+        val memberships = values[4] as Map<String, ClubMembership>
+        val baseSnapshot = values[5] as MissionProgressSnapshot
+
+        val dayKey = EconomyDocKeys.todayKeyUtc()
+        val weekKey = EconomyDocKeys.weekKeyUtc()
+        val claimedIds = claims.map { it.claimId }.toSet()
+        val fullSnapshot = baseSnapshot.copy(
+            eventsParticipated = evtEntries.size,
+            giftsSent = sent.size,
+            clubsJoined = memberships.size,
+        )
+        MissionEvaluator.evaluateAll(defs, fullSnapshot, claimedIds, dayKey, weekKey)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    init {
+        if (isSignedIn) {
+            observeEconomyNotifications()
+        }
+    }
+
+    private fun observeEconomyNotifications() {
+        viewModelScope.launch {
+            receivedGifts.collect { gifts ->
+                val ids = gifts.map { it.giftId }.filter { it.isNotBlank() }.toSet()
+                if (!giftsBaselineCaptured) {
+                    if (gifts.isNotEmpty() || _walletExtLoaded.value) {
+                        knownReceivedGiftIds = ids
+                        giftsBaselineCaptured = true
+                    }
+                    return@collect
+                }
+                val newlyArrived = gifts.filter { it.giftId.isNotBlank() && it.giftId !in knownReceivedGiftIds }
+                knownReceivedGiftIds = ids
+                if (newlyArrived.isNotEmpty() && userSettings.value.notifyGiftReceived) {
+                    val latest = newlyArrived.maxByOrNull { it.createdAtMs } ?: return@collect
+                    notificationHub.post(
+                        message = "Recibiste un regalo de ${latest.senderName} (+${latest.amountPoints} pts).",
+                        severity = NotificationSeverity.SUCCESS,
+                        dedupKey = "econ_gift_in_${latest.giftId}",
+                    )
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            auctions.collect { list ->
+                val leadingNow = list
+                    .filter { it.status == AuctionStatus.ACTIVE && it.bidsCount > 0 && it.highestBidderId == currentUserId }
+                    .map { it.auctionId }
+                    .toSet()
+                if (!auctionsBaselineCaptured) {
+                    if (list.isNotEmpty() || _walletExtLoaded.value) {
+                        previousLeadingAuctionIds = leadingNow
+                        auctionsBaselineCaptured = true
+                    }
+                    return@collect
+                }
+                val displacedIds = previousLeadingAuctionIds - leadingNow
+                previousLeadingAuctionIds = leadingNow
+                if (displacedIds.isNotEmpty() && userSettings.value.notifyAuctionOutbid) {
+                    val displacedAuction = list.firstOrNull {
+                        it.auctionId in displacedIds && it.status == AuctionStatus.ACTIVE && it.highestBidderId != currentUserId
+                    }
+                    if (displacedAuction != null) {
+                        notificationHub.post(
+                            message = "Superaron tu oferta en \"${displacedAuction.title}\". Tus puntos fueron reembolsados.",
+                            severity = NotificationSeverity.WARNING,
+                            dedupKey = "econ_outbid_${displacedAuction.auctionId}_${displacedAuction.currentBid}",
+                        )
+                    }
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            evaluatedMissions.collect { list ->
+                if (list.isEmpty()) return@collect
+                val claimableNow = list.filter { it.canClaim }.map { "${it.definition.missionId}_${it.periodKey}" }.toSet()
+                if (!missionsBaselineCaptured) {
+                    previousClaimableMissionIds = claimableNow
+                    missionsBaselineCaptured = true
+                    return@collect
+                }
+                val newlyClaimable = claimableNow - previousClaimableMissionIds
+                previousClaimableMissionIds = claimableNow
+                if (newlyClaimable.isNotEmpty() && userSettings.value.notifyMissionComplete) {
+                    val mission = list.firstOrNull { "${it.definition.missionId}_${it.periodKey}" in newlyClaimable }
+                    if (mission != null) {
+                        notificationHub.post(
+                            message = "Misión completada: \"${mission.definition.title}\" (+${mission.definition.rewardPoints} pts).",
+                            severity = NotificationSeverity.SUCCESS,
+                            dedupKey = "econ_mission_ready_${mission.definition.missionId}_${mission.periodKey}",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun updateMissionSnapshot(
+        episodesWatched: Int,
+        seriesCompleted: Int,
+        collectionSize: Int,
+        badgesEarned: Int,
+    ) {
+        val next = MissionProgressSnapshot(
+            episodesWatched = episodesWatched.coerceAtLeast(0),
+            seriesCompleted = seriesCompleted.coerceAtLeast(0),
+            collectionSize = collectionSize.coerceAtLeast(0),
+            badgesEarned = badgesEarned.coerceAtLeast(0),
+        )
+        if (_missionSnapshot.value != next) {
+            _missionSnapshot.value = next
+        }
+    }
+
     fun selectRankCategory(category: LeaderboardCategory) {
         _selectedRankCategory.value = category
     }
@@ -154,44 +310,42 @@ class EconomyHubViewModel(
         _selectedAuctionId.value = if (_selectedAuctionId.value == auctionId) "" else auctionId
     }
 
-    fun evaluateMissions(
-        episodesWatched: Int,
-        seriesCompleted: Int,
-        collectionSize: Int,
-        badgesEarned: Int,
-    ): StateFlow<List<EvaluatedMission>> = combine(
-        rawMissions,
-        missionClaims,
-        userEventEntries,
-        sentGifts,
-        userMemberships,
-    ) { defs, claims, evtEntries, sent, memberships ->
-        val dayKey = EconomyDocKeys.todayKeyUtc()
-        val weekKey = EconomyDocKeys.weekKeyUtc()
-        val claimedIds = claims.map { it.claimId }.toSet()
-        val snapshot = MissionProgressSnapshot(
-            episodesWatched = episodesWatched,
-            seriesCompleted = seriesCompleted,
-            collectionSize = collectionSize,
-            eventsParticipated = evtEntries.size,
-            badgesEarned = badgesEarned,
-            giftsSent = sent.size,
-            clubsJoined = memberships.size,
-        )
-        MissionEvaluator.evaluateAll(defs, snapshot, claimedIds, dayKey, weekKey)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
     fun syncOwnLeaderboard(
         ownProfile: PublicUserProfile,
         snapshot: UnifiedEconomySnapshot,
         showBalancePublicly: Boolean,
     ) {
-        if (!isSignedIn) return
+        if (!isSignedIn || !_walletExtLoaded.value) return
+        val displayName = ownProfile.username.trim()
+        if (displayName.isBlank()) return
+
+        val rank = snapshot.rankProgress
+        val signature = buildString {
+            append(currentUserId).append('|')
+            append(displayName).append('|')
+            append(ownProfile.handleLower).append('|')
+            append(snapshot.lifetimeEarnedPoints).append('|')
+            append(snapshot.availablePoints).append('|')
+            append(showBalancePublicly).append('|')
+            append(rank.prestigeScore).append('|')
+            append(snapshot.walletExt.seasonId).append('|')
+            append(snapshot.walletExt.seasonPoints).append('|')
+            append(snapshot.collectiblesCount).append('|')
+            append(snapshot.walletExt.giftsSentPoints).append('|')
+            append(snapshot.walletExt.receivedGiftsCount).append('|')
+            append(snapshot.walletExt.tradeVolumePoints).append('|')
+            append(snapshot.walletExt.equippedTitle).append('|')
+            append(snapshot.walletExt.equippedNameColorHex).append('|')
+            append(snapshot.walletExt.equippedCardStyleId).append('|')
+            append(snapshot.walletExt.activeClubId)
+        }
+        if (signature == lastSyncedLeaderboardSignature) return
+        lastSyncedLeaderboardSignature = signature
+
         viewModelScope.launch {
-            val rank = snapshot.rankProgress
             val entry = EconomyLeaderboardEntry(
                 userId = currentUserId,
-                displayName = ownProfile.username.ifBlank { "Explorador" },
+                displayName = displayName,
                 handle = ownProfile.handleLower.ifBlank { ownProfile.handle },
                 avatarType = ownProfile.avatarType.name,
                 avatarValue = ownProfile.avatarValue,
@@ -215,7 +369,10 @@ class EconomyHubViewModel(
                 activeClubName = snapshot.walletExt.activeClubName,
                 activeClubBadge = snapshot.walletExt.activeClubBadge,
             )
-            ledgerRepo.syncLeaderboardEntry(entry)
+            val result = ledgerRepo.syncLeaderboardEntry(entry)
+            if (result.isFailure) {
+                lastSyncedLeaderboardSignature = null
+            }
         }
     }
 
@@ -249,6 +406,7 @@ class EconomyHubViewModel(
                 optionId = optionId,
                 votesToAdd = votes,
                 availableBalance = snapshot.availablePoints,
+                currentLifetimePoints = snapshot.lifetimeEarnedPoints,
                 seasonId = activeSeason.value.seasonId,
                 expectedWalletExtNetDelta = snapshot.walletExt.netAvailableDelta,
             )
@@ -270,6 +428,7 @@ class EconomyHubViewModel(
                 event = event,
                 predictionNote = predictionNote,
                 availableBalance = snapshot.availablePoints,
+                currentLifetimePoints = snapshot.lifetimeEarnedPoints,
                 seasonId = activeSeason.value.seasonId,
                 expectedWalletExtNetDelta = snapshot.walletExt.netAvailableDelta,
             )
@@ -284,9 +443,16 @@ class EconomyHubViewModel(
         message: String,
         snapshot: UnifiedEconomySnapshot,
         isSanctioned: Boolean,
+        onResult: (Boolean) -> Unit = {},
     ) {
-        if (!ensureSignedIn("iniciar sesión para enviar regalos")) return
-        runGuarded("Regalo enviado a ${receiver.displayIdentity}") {
+        if (!ensureSignedIn("iniciar sesión para enviar regalos")) {
+            onResult(false)
+            return
+        }
+        runGuarded(
+            successMessage = "Regalo enviado a ${receiver.displayIdentity}",
+            onResult = onResult,
+        ) {
             socialRepo.sendGift(
                 senderId = currentUserId,
                 senderName = ownProfile.username,
@@ -301,6 +467,7 @@ class EconomyHubViewModel(
                 senderIsSanctioned = isSanctioned,
                 policy = economyConfig.value.toGiftLimitPolicy(),
                 seasonId = activeSeason.value.seasonId,
+                currentLifetimePoints = snapshot.lifetimeEarnedPoints,
                 expectedWalletExtNetDelta = snapshot.walletExt.netAvailableDelta,
             ).map { Unit }
         }
@@ -313,10 +480,17 @@ class EconomyHubViewModel(
         badgeLabel: String,
         accentColorHex: String,
         snapshot: UnifiedEconomySnapshot,
+        onResult: (Boolean) -> Unit = {},
     ) {
-        if (!ensureSignedIn("iniciar sesión para crear clubes")) return
+        if (!ensureSignedIn("iniciar sesión para crear clubes")) {
+            onResult(false)
+            return
+        }
         val cost = economyConfig.value.clubCreateCost
-        runGuarded("Club creado correctamente") {
+        runGuarded(
+            successMessage = "Club creado correctamente",
+            onResult = onResult,
+        ) {
             socialRepo.createClub(
                 ownerId = currentUserId,
                 ownerName = ownProfile.username,
@@ -327,8 +501,38 @@ class EconomyHubViewModel(
                 createCost = cost,
                 availableBalance = snapshot.availablePoints,
                 seasonId = activeSeason.value.seasonId,
+                currentLifetimePoints = snapshot.lifetimeEarnedPoints,
                 expectedWalletExtNetDelta = snapshot.walletExt.netAvailableDelta,
             ).map { Unit }
+        }
+    }
+
+    fun updateClubDetails(
+        clubId: String,
+        name: String,
+        description: String,
+        badgeLabel: String,
+        accentColorHex: String,
+        internalEventNote: String,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        if (!ensureSignedIn("iniciar sesión para editar clubes")) {
+            onResult(false)
+            return
+        }
+        runGuarded(
+            successMessage = "Cambios del club guardados",
+            onResult = onResult,
+        ) {
+            socialRepo.updateClubDetails(
+                ownerId = currentUserId,
+                clubId = clubId,
+                name = name,
+                description = description,
+                badgeLabel = badgeLabel,
+                accentColorHex = accentColorHex,
+                internalEventNote = internalEventNote,
+            )
         }
     }
 
@@ -356,6 +560,7 @@ class EconomyHubViewModel(
                 cost = cost,
                 availableBalance = snapshot.availablePoints,
                 seasonId = activeSeason.value.seasonId,
+                currentLifetimePoints = snapshot.lifetimeEarnedPoints,
                 expectedWalletExtNetDelta = snapshot.walletExt.netAvailableDelta,
             )
         }
@@ -379,6 +584,7 @@ class EconomyHubViewModel(
                 isSanctioned = isSanctioned,
                 minIncrementPercent = economyConfig.value.auctionMinIncrementPercent,
                 seasonId = activeSeason.value.seasonId,
+                currentLifetimePoints = snapshot.lifetimeEarnedPoints,
                 expectedWalletExtNetDelta = snapshot.walletExt.netAvailableDelta,
             )
         }
@@ -422,13 +628,22 @@ class EconomyHubViewModel(
         return false
     }
 
-    private fun runGuarded(successMessage: String, block: suspend () -> Result<Unit>) {
-        if (!actionMutex.tryLock()) return
+    private fun runGuarded(
+        successMessage: String,
+        onResult: (Boolean) -> Unit = {},
+        block: suspend () -> Result<Unit>,
+    ) {
+        if (!actionMutex.tryLock()) {
+            onResult(false)
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
+            var succeeded = false
             try {
                 val res = block()
                 res.onSuccess {
+                    succeeded = true
                     notificationHub.post(
                         message = successMessage,
                         severity = NotificationSeverity.SUCCESS,
@@ -446,6 +661,7 @@ class EconomyHubViewModel(
             } finally {
                 _isBusy.value = false
                 actionMutex.unlock()
+                onResult(succeeded)
             }
         }
     }

@@ -261,6 +261,9 @@ object AuctionBidValidator {
         if (listing.status == AuctionStatus.PAUSED) {
             return AuctionBidValidationResult.Rejected("Esta subasta está pausada temporalmente.")
         }
+        if (listing.status == AuctionStatus.ACTIVE && listing.startsAtMs > 0L && nowMs < listing.startsAtMs) {
+            return AuctionBidValidationResult.Rejected("Esta subasta aún no ha comenzado.")
+        }
         if (listing.status != AuctionStatus.ACTIVE || (listing.endsAtMs > 0L && nowMs >= listing.endsAtMs)) {
             return AuctionBidValidationResult.Rejected("Esta subasta ya cerró.")
         }

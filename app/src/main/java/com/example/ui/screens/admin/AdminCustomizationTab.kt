@@ -295,11 +295,14 @@ private fun AdminCustomizationHubContent(
                                     profile = previewProfile,
                                     subtitle = "",
                                     animate = true,
+                                    playCommentVideo = previewProfile.isVideoCommentBanner,
+                                    animateCommentGif = true,
                                     shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
                                     showBorder = false,
                                     compactCommentMode = true,
                                     isKnownAdmin = true,
                                     identityOverride = draft,
+                                    useLightweightCommentPool = false,
                                 )
                                 Text(
                                     text = "Ejemplo de comentario con tu identidad exclusiva.",

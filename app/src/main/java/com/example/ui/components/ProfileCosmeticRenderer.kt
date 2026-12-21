@@ -1143,6 +1143,7 @@ fun GlobalCommentIdentityHeader(
     rankBadge: com.example.domain.model.economy.EconomicRank? = null,
     rankLabel: String = "",
     nameColorOverrideHex: String = "",
+    useLightweightCommentPool: Boolean = true,
     onAuthorClick: (() -> Unit)? = null,
 ) {
     val presetTheme = LocalArcticTheme.current
@@ -1203,7 +1204,7 @@ fun GlobalCommentIdentityHeader(
                 playVideo = playCommentVideo,
                 videoMuted = true,
                 videoVolume = 0f,
-                commentMode = true,
+                commentMode = useLightweightCommentPool,
                 modifier = Modifier.matchParentSize(),
             )
             Box(

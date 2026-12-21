@@ -1,11 +1,17 @@
 package com.example.ui.components.economy
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,11 +31,11 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,15 +45,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.model.economy.EconomicRank
 import com.example.domain.model.economy.EconomyLedgerEntry
 import com.example.domain.model.economy.RankProgress
 import com.example.domain.model.economy.SeasonLevelProgress
-import com.example.ui.theme.GlassCard
+import com.example.ui.theme.AppVisualStyle
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAppDesign
+import com.example.ui.theme.StyledCard
+import com.example.ui.theme.TintedIconBadge
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -56,11 +65,12 @@ import java.util.Locale
 fun parseEconomyHex(hex: String, fallback: Color = Color(0xFF38BDF8)): Color =
     runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(fallback)
 
-fun formatEconomyPoints(value: Int): String =
-    rememberedPointFormatter.format(value.toLong())
-
-private val rememberedPointFormatter: NumberFormat =
+private val pointFormatterLocal: ThreadLocal<NumberFormat> = ThreadLocal.withInitial {
     NumberFormat.getIntegerInstance(Locale("es", "ES"))
+}
+
+fun formatEconomyPoints(value: Int): String =
+    pointFormatterLocal.get()?.format(value.toLong()) ?: value.toString()
 
 fun formatEconomyDate(timeMs: Long): String {
     if (timeMs <= 0L) return "Reciente"
@@ -81,19 +91,90 @@ fun formatCountdown(remainingMs: Long): String {
     }
 }
 
+/**
+ * Resolves semantic accent color for an [EconomicRank] with WCAG-friendly contrast
+ * across Light/Dark modes and all three visual styles.
+ */
+@Composable
+fun rankAccentColor(rank: EconomicRank): Color {
+    val c = LocalAppDesign.current.colors
+    return when (rank) {
+        EconomicRank.BRONCE -> if (LocalAppDesign.current.isDark) Color(0xFFE09F63) else Color(0xFF9A5518)
+        EconomicRank.PLATA -> if (LocalAppDesign.current.isDark) Color(0xFFCBD5E1) else Color(0xFF475569)
+        EconomicRank.ORO -> c.badgeAmber
+        EconomicRank.PLATINO -> c.badgeCyan
+        EconomicRank.ELITE -> c.badgePurple
+    }
+}
+
+@Composable
+fun EconomyAnimatedProgressBar(
+    progress: Float,
+    color: Color,
+    reduceMotion: Boolean,
+    modifier: Modifier = Modifier,
+    height: Dp = 7.dp,
+) {
+    val design = LocalAppDesign.current
+    val clamped = progress.coerceIn(0f, 1f)
+    val animated by animateFloatAsState(
+        targetValue = clamped,
+        animationSpec = if (reduceMotion) snap() else tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "economy_progress_bar",
+    )
+    val barShape = if (design.style == AppVisualStyle.NEOBRUTALISM) RoundedCornerShape(3.dp) else CircleShape
+    val trackColor = if (design.style == AppVisualStyle.NEOBRUTALISM) {
+        design.colors.surfaceContainerHigh
+    } else {
+        design.colors.dividerSubtle.copy(alpha = if (design.isDark) 0.55f else 0.7f)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(barShape)
+            .background(trackColor, barShape)
+            .then(
+                if (design.style == AppVisualStyle.NEOBRUTALISM) {
+                    Modifier.border(1.5.dp, design.colors.border, barShape)
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        if (animated > 0.005f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(animated)
+                    .height(height)
+                    .clip(barShape)
+                    .background(color, barShape),
+            )
+        }
+    }
+}
+
 @Composable
 fun EconomicRankBadge(
     rank: EconomicRank,
     label: String = rank.displayName,
     modifier: Modifier = Modifier,
 ) {
-    val accent = remember(rank.accentHex) { parseEconomyHex(rank.accentHex) }
-    val secondary = remember(rank.secondaryHex) { parseEconomyHex(rank.secondaryHex, accent) }
+    val design = LocalAppDesign.current
+    val accent = rankAccentColor(rank)
+    val badgeShape = design.shapes.chip
+    val borderWidth = if (design.style == AppVisualStyle.NEOBRUTALISM) 1.8.dp else 1.dp
+    val borderBrush = if (design.style == AppVisualStyle.NEOBRUTALISM) {
+        Brush.linearGradient(listOf(design.colors.border, design.colors.border))
+    } else {
+        Brush.horizontalGradient(listOf(accent.copy(alpha = 0.72f), accent.copy(alpha = 0.42f)))
+    }
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(999.dp),
-        color = accent.copy(alpha = 0.16f),
-        border = BorderStroke(1.dp, Brush.horizontalGradient(listOf(accent.copy(alpha = 0.7f), secondary.copy(alpha = 0.5f)))),
+        shape = badgeShape,
+        color = accent.copy(alpha = if (design.isDark) 0.18f else 0.14f),
+        border = BorderStroke(borderWidth, borderBrush),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -126,17 +207,22 @@ fun CompactRankChip(
     rankLabel: String = rank.displayName,
     modifier: Modifier = Modifier,
 ) {
-    val accent = remember(rank.accentHex) { parseEconomyHex(rank.accentHex) }
+    val design = LocalAppDesign.current
+    val accent = rankAccentColor(rank)
+    val chipShape = design.shapes.badge
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(6.dp),
-        color = accent.copy(alpha = 0.14f),
-        border = BorderStroke(0.75.dp, accent.copy(alpha = 0.5f)),
+        shape = chipShape,
+        color = accent.copy(alpha = if (design.isDark) 0.16f else 0.13f),
+        border = BorderStroke(
+            width = if (design.style == AppVisualStyle.NEOBRUTALISM) 1.5.dp else 0.75.dp,
+            color = if (design.style == AppVisualStyle.NEOBRUTALISM) design.colors.border else accent.copy(alpha = 0.5f),
+        ),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Icon(
                 imageVector = Icons.Rounded.MilitaryTech,
@@ -148,7 +234,7 @@ fun CompactRankChip(
                 text = rankLabel,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                     lineHeight = 12.sp,
                 ),
                 color = accent,
@@ -163,16 +249,34 @@ fun ThreeDimensionEconomyCard(
     availablePoints: Int,
     rankProgress: RankProgress,
     showBalance: Boolean = true,
+    reduceMotion: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val design = LocalAppDesign.current
-    val accent = remember(rankProgress.rank.accentHex) { parseEconomyHex(rankProgress.rank.accentHex) }
+    val accent = rankAccentColor(rankProgress.rank)
 
-    GlassCard(modifier = modifier.fillMaxWidth()) {
+    val animAvailable by animateIntAsState(
+        targetValue = availablePoints.coerceAtLeast(0),
+        animationSpec = if (reduceMotion) snap() else tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "econ_available_pts",
+    )
+    val animLifetime by animateIntAsState(
+        targetValue = rankProgress.lifetimePoints.coerceAtLeast(0),
+        animationSpec = if (reduceMotion) snap() else tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "econ_lifetime_pts",
+    )
+    val animPrestige by animateIntAsState(
+        targetValue = rankProgress.prestigeScore.coerceAtLeast(0),
+        animationSpec = if (reduceMotion) snap() else tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "econ_prestige_pts",
+    )
+
+    StyledCard(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(16.dp),
+    ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
@@ -180,7 +284,10 @@ fun ThreeDimensionEconomyCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     Text(
                         text = "Economía de prestigio",
                         style = MaterialTheme.typography.labelMedium,
@@ -190,8 +297,11 @@ fun ThreeDimensionEconomyCard(
                         text = rankProgress.fullLabel,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = design.colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Spacer(Modifier.width(8.dp))
                 EconomicRankBadge(
                     rank = rankProgress.rank,
                     label = rankProgress.fullLabel,
@@ -205,22 +315,22 @@ fun ThreeDimensionEconomyCard(
                 DimensionMetricTile(
                     icon = Icons.Rounded.AccountBalanceWallet,
                     label = "Disponibles",
-                    value = if (showBalance) formatEconomyPoints(availablePoints) else "Oculto",
-                    accent = design.colors.primaryAccent,
+                    value = if (showBalance) formatEconomyPoints(animAvailable) else "Privado",
+                    accent = design.colors.badgeCyan,
                     modifier = Modifier.weight(1f),
                 )
                 DimensionMetricTile(
                     icon = Icons.Rounded.Timeline,
                     label = "Históricos",
-                    value = formatEconomyPoints(rankProgress.lifetimePoints),
+                    value = formatEconomyPoints(animLifetime),
                     accent = accent,
                     modifier = Modifier.weight(1f),
                 )
                 DimensionMetricTile(
                     icon = Icons.Rounded.WorkspacePremium,
                     label = "Prestigio",
-                    value = formatEconomyPoints(rankProgress.prestigeScore),
-                    accent = Color(0xFFA78BFA),
+                    value = formatEconomyPoints(animPrestige),
+                    accent = design.colors.badgePurple,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -229,35 +339,38 @@ fun ThreeDimensionEconomyCard(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = if (rankProgress.isMaxTier) {
                             "Rango máximo alcanzado"
                         } else {
-                            "Siguiente nivel: ${formatEconomyPoints(rankProgress.nextTierTarget ?: 0)} pts históricos"
+                            "Siguiente: ${formatEconomyPoints(rankProgress.nextTierTarget ?: 0)} pts históricos"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = design.colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                     if (!rankProgress.isMaxTier) {
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             text = "Faltan ${formatEconomyPoints(rankProgress.pointsToNextTier)}",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = JetBrainsMonoFamily,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                             ),
                             color = accent,
+                            maxLines = 1,
                         )
                     }
                 }
-                LinearProgressIndicator(
-                    progress = { rankProgress.progressFraction },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(7.dp)
-                        .clip(RoundedCornerShape(999.dp)),
+                EconomyAnimatedProgressBar(
+                    progress = rankProgress.progressFraction,
                     color = accent,
-                    trackColor = design.colors.dividerSubtle.copy(alpha = 0.45f),
+                    reduceMotion = reduceMotion,
+                    height = 7.dp,
                 )
             }
         }
@@ -273,11 +386,17 @@ private fun DimensionMetricTile(
     modifier: Modifier = Modifier,
 ) {
     val design = LocalAppDesign.current
+    val tileShape = design.shapes.cardCompact
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = design.colors.surfaceElevated.copy(alpha = 0.65f),
-        border = BorderStroke(0.75.dp, design.colors.dividerSubtle.copy(alpha = 0.6f)),
+        shape = tileShape,
+        color = design.colors.surfaceElevated.copy(
+            alpha = if (design.style == AppVisualStyle.GLASSMORPHISM) 0.65f else 1f,
+        ),
+        border = BorderStroke(
+            width = if (design.style == AppVisualStyle.NEOBRUTALISM) 2.dp else 0.75.dp,
+            color = if (design.style == AppVisualStyle.NEOBRUTALISM) design.colors.border else design.colors.dividerSubtle,
+        ),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
@@ -320,24 +439,33 @@ fun SeasonProgressBanner(
     seasonName: String,
     seasonAccentHex: String,
     progress: SeasonLevelProgress,
+    reduceMotion: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val design = LocalAppDesign.current
-    val accent = remember(seasonAccentHex) { parseEconomyHex(seasonAccentHex) }
-    GlassCard(modifier = modifier.fillMaxWidth()) {
+    val accent = remember(seasonAccentHex, design.colors.badgeCyan) {
+        parseEconomyHex(seasonAccentHex, design.colors.badgeCyan)
+    }
+    val levelShape = if (design.style == AppVisualStyle.NEOBRUTALISM) design.shapes.badge else CircleShape
+    StyledCard(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(14.dp),
+    ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.16f))
-                    .border(1.5.dp, accent.copy(alpha = 0.6f), CircleShape),
+                    .size(46.dp)
+                    .clip(levelShape)
+                    .background(accent.copy(alpha = if (design.isDark) 0.18f else 0.14f))
+                    .border(
+                        width = if (design.style == AppVisualStyle.NEOBRUTALISM) 2.dp else 1.5.dp,
+                        color = if (design.style == AppVisualStyle.NEOBRUTALISM) design.colors.border else accent.copy(alpha = 0.65f),
+                        shape = levelShape,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -351,11 +479,12 @@ fun SeasonProgressBanner(
             }
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = seasonName,
@@ -363,21 +492,24 @@ fun SeasonProgressBanner(
                         color = design.colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = "${formatEconomyPoints(progress.seasonPoints)} / ${formatEconomyPoints(progress.nextLevelPoints)} pts",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
                         color = accent,
+                        maxLines = 1,
                     )
                 }
-                LinearProgressIndicator(
-                    progress = { progress.progressFraction },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(999.dp)),
+                EconomyAnimatedProgressBar(
+                    progress = progress.progressFraction,
                     color = accent,
-                    trackColor = design.colors.dividerSubtle.copy(alpha = 0.4f),
+                    reduceMotion = reduceMotion,
+                    height = 6.dp,
                 )
             }
         }
@@ -391,7 +523,7 @@ fun LedgerEntryRow(
 ) {
     val design = LocalAppDesign.current
     val isCredit = entry.isCredit
-    val tint = if (isCredit) Color(0xFF22C55E) else Color(0xFFF59E0B)
+    val tint = if (isCredit) design.colors.badgeEmerald else design.colors.badgeAmber
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -399,20 +531,13 @@ fun LedgerEntryRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(tint.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = if (isCredit) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
-                contentDescription = if (isCredit) "Ingreso" else "Gasto",
-                tint = tint,
-                modifier = Modifier.size(16.dp),
-            )
-        }
+        TintedIconBadge(
+            icon = if (isCredit) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
+            tint = tint,
+            contentDescription = if (isCredit) "Ingreso" else "Gasto",
+            size = 38.dp,
+            cornerRadius = 10.dp,
+        )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = entry.note.ifBlank { entry.type.displayName },
@@ -437,6 +562,7 @@ fun LedgerEntryRow(
                 fontWeight = FontWeight.Bold,
             ),
             color = tint,
+            maxLines = 1,
         )
     }
 }
@@ -446,14 +572,24 @@ fun EconomyCountdownChip(
     remainingMs: Long,
     modifier: Modifier = Modifier,
 ) {
-    val accent = if (remainingMs <= 0L) Color(0xFF94A3B8) else if (remainingMs < 3_600_000L) Color(0xFFEF4444) else Color(0xFF38BDF8)
+    val design = LocalAppDesign.current
+    val accent = when {
+        remainingMs <= 0L -> design.colors.textMuted
+        remainingMs < 3_600_000L -> design.colors.errorRed
+        else -> design.colors.badgeCyan
+    }
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(999.dp),
-        color = accent.copy(alpha = 0.14f),
+        shape = design.shapes.chip,
+        color = accent.copy(alpha = if (design.isDark) 0.16f else 0.13f),
+        border = if (design.style == AppVisualStyle.NEOBRUTALISM) {
+            BorderStroke(1.5.dp, design.colors.border)
+        } else {
+            null
+        },
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -470,6 +606,7 @@ fun EconomyCountdownChip(
                     fontWeight = FontWeight.SemiBold,
                 ),
                 color = accent,
+                maxLines = 1,
             )
         }
     }
@@ -483,19 +620,21 @@ fun EconomyEmptyState(
     modifier: Modifier = Modifier,
 ) {
     val design = LocalAppDesign.current
-    GlassCard(modifier = modifier.fillMaxWidth()) {
+    StyledCard(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 28.dp),
+    ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 28.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                imageVector = icon,
+            TintedIconBadge(
+                icon = icon,
+                tint = design.colors.textSecondary,
                 contentDescription = null,
-                tint = design.colors.textSecondary.copy(alpha = 0.7f),
-                modifier = Modifier.size(32.dp),
+                size = 48.dp,
+                cornerRadius = 14.dp,
             )
             Text(
                 text = title,

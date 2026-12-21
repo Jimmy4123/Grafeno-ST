@@ -409,7 +409,7 @@ private fun StoreCatalogGridCard(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(presetTheme.bgBottom.copy(alpha = 0.72f))
+                            .background(presetTheme.bgBottom.copy(alpha = 0.40f))
                             .padding(horizontal = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -427,47 +427,13 @@ private fun StoreCatalogGridCard(
                                 bannerAlignY = itemPlacement.commentBannerAlignY,
                                 bannerZoom = itemPlacement.commentBannerZoom,
                                 animate = true,
+                                drawBottomScrim = false,
                                 playVideo = shouldPlayBannerVideo,
                                 videoMuted = true,
                                 videoVolume = 0f,
-                                commentMode = true,
+                                commentMode = false,
                                 modifier = Modifier.fillMaxSize(),
                             )
-                            Box(
-                                modifier = Modifier
-                                    .matchParentSize()
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            colorStops = arrayOf(
-                                                0.0f to presetTheme.bgBottom.copy(alpha = 0.80f),
-                                                0.6f to presetTheme.bgMid.copy(alpha = 0.52f),
-                                                1.0f to Color.Transparent,
-                                            ),
-                                        ),
-                                    ),
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.CenterStart)
-                                    .padding(horizontal = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Surface(
-                                    modifier = Modifier.size(22.dp),
-                                    shape = CircleShape,
-                                    color = presetTheme.glassSurfaceElevated.copy(alpha = 0.85f),
-                                    border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.65f)),
-                                ) {}
-                                Text(
-                                    text = ownProfile.displayIdentity,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = KoriPalette.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
                         }
                     }
                 } else {
@@ -561,7 +527,7 @@ private fun StoreCatalogGridCard(
                     }
                 }
 
-                // Media format pill for animated images & WebM video banners (bottom-start)
+                // Media format pill & category chip (bottom row, non-overlapping)
                 val storeFormatBadge = when {
                     isBundle && bundle.includeBanner && bundle.bannerType != MediaSourceType.PRESET ->
                         ProfileMediaFormatUtils.badgeLabelForMedia(bundle.bannerValue)
@@ -569,41 +535,53 @@ private fun StoreCatalogGridCard(
                         ProfileMediaFormatUtils.badgeLabelForMedia(item.mediaValue)
                     else -> null
                 }
-                if (storeFormatBadge != null) {
+                val categoryChipLabel = when {
+                    isBundle -> bundle.summaryLabel
+                    isCommentBanner -> item.category.label
+                    else -> item.category.singularLabel
+                }
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(6.dp),
+                    horizontalArrangement = if (storeFormatBadge != null) {
+                        Arrangement.SpaceBetween
+                    } else {
+                        Arrangement.End
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (storeFormatBadge != null) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = presetTheme.bgBottom.copy(alpha = 0.86f),
+                            border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.6f)),
+                        ) {
+                            Text(
+                                text = storeFormatBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = presetTheme.primaryAccent,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
                     Surface(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(6.dp),
+                        modifier = Modifier.weight(1f, fill = false),
                         shape = RoundedCornerShape(8.dp),
-                        color = presetTheme.bgBottom.copy(alpha = 0.86f),
-                        border = BorderStroke(1.dp, presetTheme.primaryAccent.copy(alpha = 0.6f)),
+                        color = presetTheme.bgBottom.copy(alpha = 0.78f),
                     ) {
                         Text(
-                            text = storeFormatBadge,
+                            text = categoryChipLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = presetTheme.primaryAccent,
+                            color = KoriPalette.TextPrimary,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
-                }
-
-                // Category chip (bottom-end)
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(6.dp),
-                    shape = RoundedCornerShape(8.dp),
-                    color = presetTheme.bgBottom.copy(alpha = 0.78f),
-                ) {
-                    Text(
-                        text = if (isBundle) bundle.summaryLabel else item.category.singularLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = KoriPalette.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
                 }
             }
 
@@ -1060,6 +1038,7 @@ private fun InventoryLiveCustomizerSection(
                                 playCommentVideo = liveDraftProfile.isVideoCommentBanner,
                                 animateCommentGif = true,
                                 compactCommentMode = true,
+                                useLightweightCommentPool = false,
                             )
                             Text(
                                 text = "Así lucirán tu banner de comentarios, marco e insignia (sin audio).",

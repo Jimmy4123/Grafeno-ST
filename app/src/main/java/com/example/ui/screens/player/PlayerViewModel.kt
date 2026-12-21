@@ -707,7 +707,7 @@ class PlayerViewModel(
         if (durationMs <= 0L) return
         val nextEp = _uiState.value.episodeNumber + 1
         if (prewarmedNextEpisode == nextEp) return
-        if (positionMs >= (durationMs * 0.35f) || positionMs >= 45_000L) {
+        if (positionMs >= (durationMs * 0.75f)) {
             triggerPrewarmNextEpisode(nextEp)
         }
     }
@@ -716,7 +716,7 @@ class PlayerViewModel(
         onActivePlaybackTick(deltaMs, playbackSpeed)
         if (deltaMs in 1L..10_000L) {
             embedActiveAccumulatedMs += deltaMs
-            if (embedActiveAccumulatedMs >= 45_000L) {
+            if (embedActiveAccumulatedMs >= 180_000L) {
                 val nextEp = _uiState.value.episodeNumber + 1
                 if (prewarmedNextEpisode != nextEp) {
                     triggerPrewarmNextEpisode(nextEp)
@@ -736,7 +736,7 @@ class PlayerViewModel(
     fun onActivePlaybackTick(deltaMs: Long, playbackSpeed: Float) {
         if (deltaMs <= 0L || deltaMs > 10_000L) return
         activePlaybackAccumulatedMs += deltaMs
-        if (activePlaybackAccumulatedMs >= 15_000L) {
+        if (activePlaybackAccumulatedMs >= 90_000L) {
             maybePrewarmAlternateAudio()
         }
         val currentEp = _uiState.value.episodeNumber
@@ -956,6 +956,7 @@ class PlayerViewModel(
     }
 
     override fun onCleared() {
+        repository.setPlaybackSessionActive(false)
         repository.setActivePlaybackUrl(null)
         repository.cancelPendingVideoPreloads()
         val ep = _uiState.value.episodeNumber

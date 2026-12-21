@@ -190,6 +190,7 @@ class EconomyEngagementRepository(
     ): Result<Unit> {
         if (userId.isBlank()) return Result.failure(IllegalArgumentException("Inicia sesión para reclamar misiones."))
         val claimId = MissionEvaluator.claimDocId(mission.missionId, periodKey)
+        val missionRef = db.collection(EconomyDocKeys.MISSIONS).document(mission.missionId)
         val claimRef = db.collection(EconomyDocKeys.USERS)
             .document(userId)
             .collection(EconomyDocKeys.MISSION_CLAIMS)
@@ -197,38 +198,50 @@ class EconomyEngagementRepository(
         val wRef = walletExtRef(userId)
         val entryId = EconomyDocKeys.safeId("led_mis_${UUID.randomUUID().toString().take(12)}")
         val lRef = ledgerRef(userId, entryId)
+        val nowMs = System.currentTimeMillis()
 
         return try {
             db.runTransaction { tx ->
                 if (tx.get(claimRef).exists()) {
                     throw IllegalStateException("Ya reclamaste esta misión en este período.")
                 }
+                val missionSnap = tx.get(missionRef)
+                val liveMission = if (missionSnap.exists()) {
+                    missionSnap
+                        .toObject(MissionDefinitionDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.toDomain() ?: mission
+                } else {
+                    mission
+                }
+                if (!liveMission.active) {
+                    throw IllegalStateException("Esta misión ya no está activa.")
+                }
                 val wSnap = tx.get(wRef)
                 val current = wSnap
                     .toObject(EconomyWalletExtDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     ?.toDomain()
-                    ?: EconomyWalletExt(userId = userId, seasonId = mission.seasonId)
+                    ?: EconomyWalletExt(userId = userId, seasonId = liveMission.seasonId)
 
-                val reward = mission.rewardPoints.coerceIn(0, 5_000)
-                val seasonReward = mission.seasonPointsReward.coerceIn(0, 5_000)
+                val reward = liveMission.rewardPoints.coerceIn(0, 5_000)
+                val seasonReward = liveMission.seasonPointsReward.coerceIn(0, 5_000)
                 val nextWallet = current.copy(
                     userId = userId,
                     extraEarnedPoints = current.extraEarnedPoints + reward,
                     lifetimeFromMissionsEvents = current.lifetimeFromMissionsEvents + reward,
-                    seasonId = mission.seasonId.ifBlank { current.seasonId },
+                    seasonId = liveMission.seasonId.ifBlank { current.seasonId },
                     seasonPoints = current.seasonPoints + seasonReward,
-                    updatedAtMs = System.currentTimeMillis(),
+                    updatedAtMs = nowMs,
                 )
                 tx.set(
                     claimRef,
                     mapOf(
                         "claimId" to claimId,
                         "userId" to userId,
-                        "missionId" to mission.missionId,
+                        "missionId" to liveMission.missionId,
                         "periodKey" to periodKey,
                         "rewardPoints" to reward.toLong(),
                         "seasonPointsReward" to seasonReward.toLong(),
-                        "createdAtMs" to System.currentTimeMillis(),
+                        "createdAtMs" to nowMs,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
@@ -244,10 +257,10 @@ class EconomyEngagementRepository(
                             amountDelta = reward,
                             balanceAfter = (currentAvailableBalance + reward).coerceAtLeast(0),
                             lifetimeAfter = (currentLifetimePoints + reward).coerceAtLeast(0),
-                            referenceId = mission.missionId,
-                            note = "Misión: ${mission.title}".take(180),
-                            seasonId = mission.seasonId,
-                            createdAtMs = System.currentTimeMillis(),
+                            referenceId = liveMission.missionId,
+                            note = "Misión: ${liveMission.title}".take(180),
+                            seasonId = liveMission.seasonId,
+                            createdAtMs = nowMs,
                         ),
                     ),
                 )
@@ -266,16 +279,18 @@ class EconomyEngagementRepository(
         optionId: String,
         votesToAdd: Int = 1,
         availableBalance: Int,
+        currentLifetimePoints: Int = 0,
         seasonId: String,
         expectedWalletExtNetDelta: Int = Int.MIN_VALUE,
     ): Result<Unit> {
         if (userId.isBlank()) return Result.failure(IllegalArgumentException("Inicia sesión para votar."))
-        val safeVotes = votesToAdd.coerceIn(1, poll.maxVotesPerUser)
+        val safeVotes = votesToAdd.coerceIn(1, poll.maxVotesPerUser.coerceAtLeast(1))
         val totalCost = safeVotes * poll.costPerVote.coerceAtLeast(0)
         if (totalCost > availableBalance) {
             return Result.failure(IllegalStateException("Saldo insuficiente ($availableBalance pts disponibles)."))
         }
-        if (!poll.isOpenAt(System.currentTimeMillis())) {
+        val nowMs = System.currentTimeMillis()
+        if (!poll.isOpenAt(nowMs)) {
             return Result.failure(IllegalStateException("Esta votación está cerrada."))
         }
         val voteId = PollVoteRecord.docId(poll.pollId, userId)
@@ -288,17 +303,23 @@ class EconomyEngagementRepository(
         return try {
             db.runTransaction { tx ->
                 val pollSnap = tx.get(pollRef)
+                if (!pollSnap.exists()) {
+                    throw IllegalStateException("Esta votación es de vista previa y aún no está publicada en el servidor.")
+                }
                 val voteSnap = tx.get(voteRef)
                 val wSnap = tx.get(wRef)
 
-                val existingVotes = voteSnap.getLong("votesCast")?.toInt() ?: 0
-                val livePoll = if (pollSnap.exists()) {
-                    pollSnap
-                        .toObject(CommunityPollDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        ?.toDomain() ?: poll
-                } else {
-                    poll
+                val livePoll = pollSnap
+                    .toObject(CommunityPollDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?.toDomain()
+                    ?: throw IllegalStateException("No se pudo leer la votación.")
+                if (!livePoll.isOpenAt(System.currentTimeMillis())) {
+                    throw IllegalStateException("Esta votación ya cerró.")
                 }
+                if (livePoll.options.none { it.optionId == optionId }) {
+                    throw IllegalStateException("Opción de voto inválida.")
+                }
+                val existingVotes = voteSnap.getLong("votesCast")?.toInt() ?: 0
                 if (existingVotes + safeVotes > livePoll.maxVotesPerUser) {
                     val left = (livePoll.maxVotesPerUser - existingVotes).coerceAtLeast(0)
                     throw IllegalStateException("Límite alcanzado. Te quedan $left votos en esta encuesta.")
@@ -317,35 +338,34 @@ class EconomyEngagementRepository(
                     throw IllegalStateException("Saldo insuficiente ($liveAvailable pts disponibles).")
                 }
 
-                if (pollSnap.exists()) {
-                    val updatedOptions = livePoll.options.map { opt ->
-                        mapOf<String, Any>(
-                            "optionId" to opt.optionId,
-                            "label" to opt.label,
-                            "description" to opt.description,
-                            "votesCount" to (opt.votesCount + if (opt.optionId == optionId) safeVotes else 0).toLong(),
-                        )
-                    }
-                    tx.update(
-                        pollRef,
-                        mapOf(
-                            "options" to updatedOptions,
-                            "totalVotes" to (livePoll.totalVotes + safeVotes).toLong(),
-                            "updatedAtMs" to System.currentTimeMillis(),
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        ),
+                val updatedOptions = livePoll.options.map { opt ->
+                    mapOf<String, Any>(
+                        "optionId" to opt.optionId,
+                        "label" to opt.label,
+                        "description" to opt.description,
+                        "votesCount" to (opt.votesCount + if (opt.optionId == optionId) safeVotes else 0).toLong(),
                     )
                 }
+                val txNowMs = System.currentTimeMillis()
+                tx.update(
+                    pollRef,
+                    mapOf(
+                        "options" to updatedOptions,
+                        "totalVotes" to (livePoll.totalVotes + safeVotes).toLong(),
+                        "updatedAtMs" to txNowMs,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
 
                 val existingSpent = voteSnap.getLong("pointsSpent")?.toInt() ?: 0
                 val voteMap = mutableMapOf<String, Any>(
                     "voteId" to voteId,
-                    "pollId" to poll.pollId,
+                    "pollId" to livePoll.pollId,
                     "userId" to userId,
                     "optionId" to optionId,
                     "votesCast" to (existingVotes + safeVotes).toLong(),
                     "pointsSpent" to (existingSpent + liveCost).toLong(),
-                    "updatedAtMs" to System.currentTimeMillis(),
+                    "updatedAtMs" to txNowMs,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
                 if (!voteSnap.exists()) {
@@ -357,7 +377,7 @@ class EconomyEngagementRepository(
                     userId = userId,
                     extraSpentPoints = currentWallet.extraSpentPoints + liveCost,
                     seasonPoints = currentWallet.seasonPoints + (safeVotes * 10),
-                    updatedAtMs = System.currentTimeMillis(),
+                    updatedAtMs = txNowMs,
                 )
                 tx.set(wRef, EconomyWalletExtDoc.toFullMap(nextWallet, includeCreatedAt = !wSnap.exists()))
                 if (liveCost > 0) {
@@ -370,11 +390,11 @@ class EconomyEngagementRepository(
                                 type = EconomyLedgerType.POLL_VOTE,
                                 amountDelta = -liveCost,
                                 balanceAfter = (liveAvailable - liveCost).coerceAtLeast(0),
-                                lifetimeAfter = 0,
-                                referenceId = poll.pollId,
-                                note = "Voto ($safeVotes): ${poll.title}".take(180),
+                                lifetimeAfter = currentLifetimePoints.coerceAtLeast(0),
+                                referenceId = livePoll.pollId,
+                                note = "Voto ($safeVotes): ${livePoll.title}".take(180),
                                 seasonId = seasonId,
-                                createdAtMs = System.currentTimeMillis(),
+                                createdAtMs = txNowMs,
                             ),
                         ),
                     )
@@ -395,6 +415,7 @@ class EconomyEngagementRepository(
         event: ExclusiveEvent,
         predictionNote: String,
         availableBalance: Int,
+        currentLifetimePoints: Int = 0,
         seasonId: String,
         expectedWalletExtNetDelta: Int = Int.MIN_VALUE,
     ): Result<Unit> {
@@ -419,12 +440,22 @@ class EconomyEngagementRepository(
                     throw IllegalStateException("Ya estás inscrito en este evento.")
                 }
                 val evtSnap = tx.get(eventRef)
-                val wSnap = tx.get(wRef)
-                val liveCost = if (evtSnap.exists()) {
-                    (evtSnap.getLong("entryCostPoints") ?: cost.toLong()).toInt().coerceAtLeast(0)
-                } else {
-                    cost
+                if (!evtSnap.exists()) {
+                    throw IllegalStateException("Este evento es de vista previa y aún no está publicado en el servidor.")
                 }
+                val liveEvent = evtSnap
+                    .toObject(ExclusiveEventDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?.toDomain()
+                    ?: throw IllegalStateException("No se pudo leer el evento.")
+                val txNowMs = System.currentTimeMillis()
+                if (!liveEvent.isOpenAt(txNowMs)) {
+                    throw IllegalStateException("Este evento no está disponible actualmente.")
+                }
+                if (userRank.ordinal < liveEvent.minRankRequired.ordinal) {
+                    throw IllegalStateException("Requiere rango ${liveEvent.minRankRequired.displayName} o superior.")
+                }
+                val wSnap = tx.get(wRef)
+                val liveCost = liveEvent.entryCostPoints.coerceAtLeast(0)
                 val currentWallet = wSnap
                     .toObject(EconomyWalletExtDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     ?.toDomain()
@@ -437,32 +468,28 @@ class EconomyEngagementRepository(
                 if (liveCost > liveAvailable) {
                     throw IllegalStateException("Saldo insuficiente ($liveAvailable pts disponibles).")
                 }
-                if (evtSnap.exists()) {
-                    val liveCount = evtSnap.getLong("participantsCount")?.toInt() ?: event.participantsCount
-                    val maxP = evtSnap.getLong("maxParticipants")?.toInt() ?: event.maxParticipants
-                    if (maxP > 0 && liveCount >= maxP) {
-                        throw IllegalStateException("Este evento alcanzó su cupo máximo.")
-                    }
-                    tx.update(
-                        eventRef,
-                        mapOf(
-                            "participantsCount" to (liveCount + 1).toLong(),
-                            "updatedAtMs" to System.currentTimeMillis(),
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        ),
-                    )
+                if (liveEvent.maxParticipants > 0 && liveEvent.participantsCount >= liveEvent.maxParticipants) {
+                    throw IllegalStateException("Este evento alcanzó su cupo máximo.")
                 }
+                tx.update(
+                    eventRef,
+                    mapOf(
+                        "participantsCount" to (liveEvent.participantsCount + 1).toLong(),
+                        "updatedAtMs" to txNowMs,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
                 tx.set(
                     entryRef,
                     mapOf(
                         "entryId" to entryId,
-                        "eventId" to event.eventId,
+                        "eventId" to liveEvent.eventId,
                         "userId" to userId,
                         "userName" to userName.trim().take(40).ifBlank { "Explorador" },
                         "entryCostPaid" to liveCost.toLong(),
                         "rewardClaimed" to false,
                         "predictionNote" to predictionNote.trim().take(200),
-                        "createdAtMs" to System.currentTimeMillis(),
+                        "createdAtMs" to txNowMs,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
@@ -471,7 +498,7 @@ class EconomyEngagementRepository(
                     userId = userId,
                     extraSpentPoints = currentWallet.extraSpentPoints + liveCost,
                     seasonPoints = currentWallet.seasonPoints + 40,
-                    updatedAtMs = System.currentTimeMillis(),
+                    updatedAtMs = txNowMs,
                 )
                 tx.set(wRef, EconomyWalletExtDoc.toFullMap(nextWallet, includeCreatedAt = !wSnap.exists()))
                 if (liveCost > 0) {
@@ -484,11 +511,11 @@ class EconomyEngagementRepository(
                                 type = EconomyLedgerType.EVENT_ENTRY,
                                 amountDelta = -liveCost,
                                 balanceAfter = (liveAvailable - liveCost).coerceAtLeast(0),
-                                lifetimeAfter = 0,
-                                referenceId = event.eventId,
-                                note = "Entrada: ${event.title}".take(180),
+                                lifetimeAfter = currentLifetimePoints.coerceAtLeast(0),
+                                referenceId = liveEvent.eventId,
+                                note = "Entrada: ${liveEvent.title}".take(180),
                                 seasonId = seasonId,
-                                createdAtMs = System.currentTimeMillis(),
+                                createdAtMs = txNowMs,
                             ),
                         ),
                     )

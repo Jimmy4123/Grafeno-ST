@@ -216,6 +216,7 @@ class AnimeRepository(
         episodeNumber: Int,
         preferredAudio: AudioTrackType? = null,
         preloadMedia: Boolean = false,
+        warmSockets: Boolean = true,
     ) {
         val settings = currentSettings()
         val targetAudio = preferredAudio ?: settings.preferredAudio
@@ -227,7 +228,7 @@ class AnimeRepository(
                 bypassCache = false,
             )
             val allEmbeds = epSources.subEmbeds + epSources.dubEmbeds
-            if (allEmbeds.isNotEmpty()) {
+            if (allEmbeds.isNotEmpty() && warmSockets && !videoPreloadManager.isPlaybackActive()) {
                 httpClient.prewarmHosts(allEmbeds.map { it.url }, warmSockets = true)
             }
             val audio = when {
@@ -260,6 +261,10 @@ class AnimeRepository(
 
     fun setActivePlaybackUrl(streamUrl: String?) {
         videoPreloadManager.setActivePlaybackUrl(streamUrl)
+    }
+
+    fun setPlaybackSessionActive(active: Boolean) {
+        videoPreloadManager.setPlaybackSessionActive(active)
     }
 
     fun preloadPreparedDirectStreams(
@@ -330,6 +335,7 @@ class AnimeRepository(
             episodeNumber = nextEpisode,
             preferredAudio = preferredAudio,
             preloadMedia = false,
+            warmSockets = false,
         )
     }
 

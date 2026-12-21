@@ -95,6 +95,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.compose.ContentFrame
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.media3.common.AudioAttributes
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import com.example.core.network.UrlSecurity
 import com.example.domain.model.PlayerPresentationMode
 import com.example.domain.model.ResolvedPlayback
@@ -102,6 +106,12 @@ import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.StyledDivider
 import kotlinx.coroutines.delay
+
+/**
+ * True mientras el reproductor principal (nativo o iframe) está reproduciendo activamente.
+ * Permite pausar decodificadores/prefetches secundarios en comentarios para evitar microcortes.
+ */
+val LocalMainPlaybackActive = compositionLocalOf { false }
 
 private val PlayerVideoBg = Color(0xFF000000)
 
@@ -123,8 +133,23 @@ fun PlayerScreen(
     var playbackSpeed by rememberSaveable { mutableFloatStateOf(1.0f) }
     var useCropScale by rememberSaveable { mutableStateOf(false) }
     var activeSheet by remember { mutableStateOf(PlayerModalSheet.NONE) }
+    var isMainPlaybackActivelyPlaying by remember { mutableStateOf(false) }
     val playbackPositionMsRef = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     var lastTrackedEpisodeRef by remember { mutableIntStateOf(state.episodeNumber) }
+
+    val hasActivePlaybackSession = state.resolvedPlayback != null
+    LaunchedEffect(hasActivePlaybackSession) {
+        viewModel.repository.setPlaybackSessionActive(hasActivePlaybackSession)
+        if (!hasActivePlaybackSession) {
+            isMainPlaybackActivelyPlaying = false
+        }
+    }
+    DisposableEffect(viewModel) {
+        onDispose {
+            viewModel.repository.setPlaybackSessionActive(false)
+            isMainPlaybackActivelyPlaying = false
+        }
+    }
 
     var brightness by remember {
         val current = context.findActivity()?.window?.attributes?.screenBrightness ?: -1f
@@ -302,6 +327,7 @@ fun PlayerScreen(
                             onEnterPip = ::requestEnterPip,
                             onNextEpisode = { viewModel.loadEpisode(state.episodeNumber + 1) },
                             onPlaybackIntentChanged = { viewModel.setPlaybackIntent(it) },
+                            onIsPlayingChanged = { isMainPlaybackActivelyPlaying = it },
                             onPositionChanged = { pos, dur ->
                                 playbackPositionMsRef.set(pos)
                                 viewModel.onLivePositionChanged(pos, dur, episodeNumber = state.episodeNumber)
@@ -368,6 +394,7 @@ fun PlayerScreen(
                                 onEnterPip = ::requestEnterPip,
                                 onNextEpisode = { viewModel.loadEpisode(state.episodeNumber + 1) },
                                 onPlaybackIntentChanged = { viewModel.setPlaybackIntent(it) },
+                                onIsPlayingChanged = { isMainPlaybackActivelyPlaying = it },
                                 onPositionChanged = { pos, dur ->
                                     playbackPositionMsRef.set(pos)
                                     viewModel.onLivePositionChanged(pos, dur, episodeNumber = state.episodeNumber)
@@ -434,6 +461,7 @@ fun PlayerScreen(
                                 },
                                 onLoaded = { viewModel.onPlaybackStarted(playback.source) },
                                 onPlaybackIntentChanged = { viewModel.setPlaybackIntent(it) },
+                                onIsPlayingChanged = { isMainPlaybackActivelyPlaying = it },
                                 onActiveTick = { deltaMs, speed -> viewModel.onEmbedActiveTick(deltaMs, speed) },
                                 onPersistProgress = { posMs, durMs ->
                                     viewModel.persistProgress(posMs, durMs, episodeNumber = activeEpForEmbed)
@@ -583,7 +611,9 @@ fun PlayerScreen(
                             .fillMaxSize()
                             .testTag("player_comments_slot"),
                     ) {
-                        commentsContent?.invoke(state.episodeNumber)
+                        CompositionLocalProvider(LocalMainPlaybackActive provides isMainPlaybackActivelyPlaying) {
+                            commentsContent?.invoke(state.episodeNumber)
+                        }
                     }
                 }
             }
@@ -764,6 +794,7 @@ private fun NativeExoPlayerSurface(
     onEnterPip: () -> Unit,
     onNextEpisode: () -> Unit,
     onPlaybackIntentChanged: (Boolean) -> Unit,
+    onIsPlayingChanged: (Boolean) -> Unit = {},
     onPositionChanged: (Long, Long) -> Unit,
     onExplicitSeek: (Long, Long) -> Unit = { _, _ -> },
     onBack: () -> Unit,
@@ -777,6 +808,7 @@ private fun NativeExoPlayerSurface(
     val currentAutoPlayNext by androidx.compose.runtime.rememberUpdatedState(autoPlayNext)
     val currentOnNextEpisode by androidx.compose.runtime.rememberUpdatedState(onNextEpisode)
     val currentOnStreamFailed by androidx.compose.runtime.rememberUpdatedState(onStreamFailed)
+    val currentOnIsPlayingChanged by androidx.compose.runtime.rememberUpdatedState(onIsPlayingChanged)
 
     var showControls by remember { mutableStateOf(true) }
     var interactionNonce by remember { mutableIntStateOf(0) }
@@ -796,10 +828,16 @@ private fun NativeExoPlayerSurface(
             }
             .build()
 
+        val loadErrorPolicy = DefaultLoadErrorHandlingPolicy(4)
         val mediaSource = if (playback.isHls) {
-            HlsMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
+            HlsMediaSource.Factory(dataSourceFactory)
+                .setAllowChunklessPreparation(true)
+                .setLoadErrorHandlingPolicy(loadErrorPolicy)
+                .createMediaSource(mediaItem)
         } else {
-            ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
+            ProgressiveMediaSource.Factory(dataSourceFactory)
+                .setLoadErrorHandlingPolicy(loadErrorPolicy)
+                .createMediaSource(mediaItem)
         }
 
         val profile = com.example.core.device.DevicePerformance.profile(appContext)
@@ -811,11 +849,19 @@ private fun NativeExoPlayerSurface(
                 profile.exoBufferForPlaybackAfterRebufferMs,
             )
             .setTargetBufferBytes(profile.exoTargetBufferBytes)
-            .setPrioritizeTimeOverSizeThresholds(false)
+            .setBackBuffer(profile.exoBackBufferMs, false)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
         ExoPlayer.Builder(appContext)
             .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+            .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
                 setMediaSource(mediaSource)
@@ -867,6 +913,7 @@ private fun NativeExoPlayerSurface(
             override fun onIsPlayingChanged(playing: Boolean) {
                 if (isDisposed) return
                 isPlaying = playing
+                currentOnIsPlayingChanged(playing)
                 if (playing && !reportedSuccess) {
                     reportedSuccess = true
                     viewModel.onPlaybackStarted(currentPlaybackSource)
@@ -898,6 +945,7 @@ private fun NativeExoPlayerSurface(
         exoPlayer.addListener(listener)
         onDispose {
             isDisposed = true
+            currentOnIsPlayingChanged(false)
             viewModel.persistProgress(
                 positionMs = exoPlayer.currentPosition,
                 durationMs = exoPlayer.duration.coerceAtLeast(0L),

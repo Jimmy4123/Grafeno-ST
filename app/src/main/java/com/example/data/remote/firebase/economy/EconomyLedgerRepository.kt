@@ -139,14 +139,19 @@ class EconomyLedgerRepository(
     }
 
     suspend fun syncLeaderboardEntry(entry: EconomyLeaderboardEntry): Result<Unit> {
-        if (entry.userId.isBlank()) return Result.failure(IllegalArgumentException("Usuario inválido."))
+        if (entry.userId.isBlank() || entry.userId == "guest") {
+            return Result.failure(IllegalArgumentException("Usuario inválido."))
+        }
         return try {
             val ref = leaderboardRef(entry.userId)
-            val exists = ref.get().await().exists()
-            ref.set(
-                EconomyLeaderboardDoc.toMap(entry, includeCreatedAt = !exists),
-                com.google.firebase.firestore.SetOptions.merge(),
-            ).await()
+            db.runTransaction { tx ->
+                val snap = tx.get(ref)
+                tx.set(
+                    ref,
+                    EconomyLeaderboardDoc.toMap(entry, includeCreatedAt = !snap.exists()),
+                    com.google.firebase.firestore.SetOptions.merge(),
+                )
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

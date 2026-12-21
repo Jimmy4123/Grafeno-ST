@@ -3,33 +3,31 @@ package com.example.ui.screens.economy
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Celebration
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.HowToVote
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -39,12 +37,17 @@ import com.example.domain.model.economy.EventEntryRecord
 import com.example.domain.model.economy.ExclusiveEvent
 import com.example.domain.model.economy.ExclusiveEventType
 import com.example.domain.model.economy.PollVoteRecord
-import com.example.ui.theme.GlassCard
+import com.example.ui.components.economy.EconomyAnimatedProgressBar
+import com.example.ui.components.economy.EconomyCountdownChip
 import com.example.ui.components.economy.EconomyEmptyState
 import com.example.ui.components.economy.formatEconomyPoints
 import com.example.ui.components.economy.parseEconomyHex
+import com.example.ui.theme.AppVisualStyle
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAppDesign
+import com.example.ui.theme.StyledButton
+import com.example.ui.theme.StyledCard
+import kotlinx.coroutines.delay
 
 @Composable
 fun EconomyCommunityTab(
@@ -55,22 +58,34 @@ fun EconomyCommunityTab(
     userRank: EconomicRank,
     isSignedIn: Boolean,
     isBusy: Boolean,
+    reduceMotion: Boolean,
+    contentPadding: PaddingValues,
     onVote: (poll: CommunityPoll, optionId: String, votes: Int) -> Unit,
     onJoinEvent: (event: ExclusiveEvent, predictionNote: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val design = LocalAppDesign.current
-    val nowMs = remember { System.currentTimeMillis() }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
+        contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "polls_header") {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
                     text = "Votaciones comunitarias",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                     color = design.colors.textPrimary,
                 )
                 Text(
@@ -96,11 +111,12 @@ fun EconomyCommunityTab(
                 val remainingVotes = (poll.maxVotesPerUser - usedVotes).coerceAtLeast(0)
                 val open = poll.isOpenAt(nowMs)
 
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                StyledCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(14.dp),
+                ) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
@@ -109,26 +125,29 @@ fun EconomyCommunityTab(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = design.colors.primaryAccent.copy(alpha = 0.14f),
+                                shape = design.shapes.badge,
+                                color = design.colors.primaryAccent.copy(alpha = if (design.isDark) 0.18f else 0.13f),
+                                border = if (design.style == AppVisualStyle.NEOBRUTALISM) {
+                                    BorderStroke(1.5.dp, design.colors.border)
+                                } else {
+                                    null
+                                },
                             ) {
                                 Text(
                                     text = poll.category.label,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = design.colors.primaryAccent,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                 )
                             }
-                            Text(
-                                text = "Usados $usedVotes/${poll.maxVotesPerUser} · ${poll.costPerVote} pts/voto",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                                color = design.colors.textSecondary,
-                            )
+                            if (poll.endsAtMs > 0L) {
+                                EconomyCountdownChip(remainingMs = (poll.endsAtMs - nowMs).coerceAtLeast(0L))
+                            }
                         }
 
                         Text(
                             text = poll.title,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                             color = design.colors.textPrimary,
                         )
                         Text(
@@ -136,36 +155,52 @@ fun EconomyCommunityTab(
                             style = MaterialTheme.typography.bodySmall,
                             color = design.colors.textSecondary,
                         )
+                        Text(
+                            text = "Usados $usedVotes/${poll.maxVotesPerUser} · ${poll.costPerVote} pts/voto · ${poll.totalVotes} votos totales",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = design.colors.textMuted,
+                        )
 
                         poll.options.forEach { option ->
                             val share = poll.voteShareFor(option)
                             val pct = (share * 100).toInt()
-                            Surface(
-                                onClick = { if (open && remainingVotes > 0) onVote(poll, option.optionId, 1) },
-                                enabled = isSignedIn && !isBusy && open && remainingVotes > 0,
+                            val canVoteOption = isSignedIn && !isBusy && open && remainingVotes > 0
+                            val isMyChoice = myVote?.optionId == option.optionId
+
+                            StyledCard(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("econ_vote_${poll.pollId}_${option.optionId}"),
-                                shape = RoundedCornerShape(12.dp),
-                                color = design.colors.surfaceElevated.copy(alpha = 0.6f),
-                                border = BorderStroke(0.75.dp, design.colors.dividerSubtle.copy(alpha = 0.55f)),
+                                shape = design.shapes.cardCompact,
+                                selected = isMyChoice,
+                                containerColor = design.colors.surfaceElevated.copy(
+                                    alpha = if (design.style == AppVisualStyle.GLASSMORPHISM) 0.62f else 1f,
+                                ),
+                                contentPadding = PaddingValues(12.dp),
+                                onClick = if (canVoteOption) {
+                                    { onVote(poll, option.optionId, 1) }
+                                } else {
+                                    null
+                                },
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
                                             text = option.label,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                             color = design.colors.textPrimary,
+                                            modifier = Modifier.weight(1f),
                                         )
                                         Text(
                                             text = "$pct% (${option.votesCount})",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontWeight = FontWeight.Bold,
+                                            ),
                                             color = design.colors.primaryAccent,
                                         )
                                     }
@@ -176,17 +211,28 @@ fun EconomyCommunityTab(
                                             color = design.colors.textSecondary,
                                         )
                                     }
-                                    LinearProgressIndicator(
-                                        progress = { share },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(5.dp)
-                                            .clip(RoundedCornerShape(999.dp)),
-                                        color = design.colors.primaryAccent,
-                                        trackColor = design.colors.dividerSubtle.copy(alpha = 0.35f),
+                                    EconomyAnimatedProgressBar(
+                                        progress = share,
+                                        color = if (isMyChoice) design.colors.badgeEmerald else design.colors.primaryAccent,
+                                        reduceMotion = reduceMotion,
+                                        height = 6.dp,
                                     )
                                 }
                             }
+                        }
+
+                        if (!open) {
+                            Text(
+                                text = "Esta votación ya finalizó.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = design.colors.textMuted,
+                            )
+                        } else if (!isSignedIn) {
+                            Text(
+                                text = "Inicia sesión para emitir tu voto.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = design.colors.textSecondary,
+                            )
                         }
                     }
                 }
@@ -195,12 +241,12 @@ fun EconomyCommunityTab(
 
         item(key = "events_header") {
             Column(
-                modifier = Modifier.padding(top = 6.dp),
+                modifier = Modifier.padding(top = 8.dp, start = 2.dp, end = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
                     text = "Eventos exclusivos",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                     color = design.colors.textPrimary,
                 )
                 Text(
@@ -221,16 +267,21 @@ fun EconomyCommunityTab(
             }
         } else {
             items(events, key = { it.eventId }) { event ->
-                val accent = remember(event.accentColorHex) { parseEconomyHex(event.accentColorHex) }
+                val accent = remember(event.accentColorHex, design.colors.badgeCyan) {
+                    parseEconomyHex(event.accentColorHex, design.colors.badgeCyan)
+                }
                 val enrolled = userEventEntries.containsKey(event.eventId)
                 val meetsRank = userRank.ordinal >= event.minRankRequired.ordinal
+                val open = event.isOpenAt(nowMs)
                 var predictionText by remember(event.eventId) { mutableStateOf("") }
 
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                StyledCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    borderColor = if (design.style == AppVisualStyle.NEOBRUTALISM) design.colors.border else accent.copy(alpha = 0.36f),
+                    contentPadding = PaddingValues(14.dp),
+                ) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
@@ -239,26 +290,31 @@ fun EconomyCommunityTab(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = accent.copy(alpha = 0.16f),
+                                shape = design.shapes.badge,
+                                color = accent.copy(alpha = if (design.isDark) 0.18f else 0.14f),
+                                border = if (design.style == AppVisualStyle.NEOBRUTALISM) {
+                                    BorderStroke(1.5.dp, design.colors.border)
+                                } else {
+                                    null
+                                },
                             ) {
                                 Text(
                                     text = event.type.label,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = accent,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                 )
                             }
                             Text(
                                 text = event.statusLabel(nowMs),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (event.isOpenAt(nowMs)) Color(0xFF22C55E) else design.colors.textSecondary,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (open) design.colors.badgeEmerald else design.colors.textMuted,
                             )
                         }
 
                         Text(
                             text = event.title,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                             color = design.colors.textPrimary,
                         )
                         Text(
@@ -283,11 +339,16 @@ fun EconomyCommunityTab(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Icon(Icons.Rounded.CheckCircle, contentDescription = "Inscrito", tint = Color(0xFF22C55E))
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "Inscrito",
+                                    tint = design.colors.badgeEmerald,
+                                    modifier = Modifier.size(18.dp),
+                                )
                                 Text(
                                     text = "Ya estás inscrito en este evento",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color(0xFF22C55E),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = design.colors.badgeEmerald,
                                 )
                             }
                         } else {
@@ -297,12 +358,13 @@ fun EconomyCommunityTab(
                                     onValueChange = { predictionText = it.take(180) },
                                     label = { Text("Tu predicción (opcional)") },
                                     singleLine = true,
+                                    shape = design.shapes.input,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
-                            Button(
+                            StyledButton(
                                 onClick = { onJoinEvent(event, predictionText) },
-                                enabled = isSignedIn && !isBusy && event.isOpenAt(nowMs) && meetsRank,
+                                enabled = isSignedIn && !isBusy && open && meetsRank,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("econ_join_event_${event.eventId}"),
@@ -310,11 +372,11 @@ fun EconomyCommunityTab(
                                 val label = when {
                                     !isSignedIn -> "Inicia sesión para participar"
                                     !meetsRank -> "Requiere rango ${event.minRankRequired.displayName}"
-                                    !event.isOpenAt(nowMs) -> "No disponible"
+                                    !open -> "No disponible"
                                     event.entryCostPoints == 0 -> "Inscribirme gratis"
                                     else -> "Inscribirme (${formatEconomyPoints(event.entryCostPoints)} pts)"
                                 }
-                                Text(label)
+                                Text(text = label, fontWeight = FontWeight.Bold)
                             }
                         }
                     }

@@ -857,6 +857,7 @@ fun AdminCosmeticEditorScreen(
                                     compactCommentMode = true,
                                     playCommentVideo = previewProfile.isVideoCommentBanner,
                                     animateCommentGif = true,
+                                    useLightweightCommentPool = false,
                                 )
                                 if (applyCommentBanner) {
                                     Text(

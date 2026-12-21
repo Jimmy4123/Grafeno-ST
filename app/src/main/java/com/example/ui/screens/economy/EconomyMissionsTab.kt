@@ -1,58 +1,77 @@
 package com.example.ui.screens.economy
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.TaskAlt
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.economy.EvaluatedMission
-import com.example.ui.theme.GlassCard
+import com.example.ui.components.economy.EconomyAnimatedProgressBar
 import com.example.ui.components.economy.EconomyEmptyState
 import com.example.ui.components.economy.formatEconomyPoints
+import com.example.ui.theme.AppVisualStyle
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAppDesign
+import com.example.ui.theme.StyledButton
+import com.example.ui.theme.StyledCard
+import com.example.ui.theme.StyledPill
 
 @Composable
 fun EconomyMissionsTab(
     missions: List<EvaluatedMission>,
     isBusy: Boolean,
     isSignedIn: Boolean,
+    reduceMotion: Boolean,
+    contentPadding: PaddingValues,
     onClaim: (EvaluatedMission) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val design = LocalAppDesign.current
+    val sortedMissions = remember(missions) {
+        missions.sortedBy {
+            when {
+                it.canClaim -> 0
+                !it.claimed -> 1
+                else -> 2
+            }
+        }
+    }
+    val readyCount = remember(missions) { missions.count { it.canClaim } }
+    val activeCount = remember(missions) { missions.count { !it.canClaim && !it.claimed } }
+    val claimedCount = remember(missions) { missions.count { it.claimed } }
+
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
+        contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "missions_header") {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
                     text = "Misiones y contratos",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                     color = design.colors.textPrimary,
                 )
                 Text(
@@ -60,10 +79,30 @@ fun EconomyMissionsTab(
                     style = MaterialTheme.typography.bodySmall,
                     color = design.colors.textSecondary,
                 )
+                if (missions.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 2.dp),
+                    ) {
+                        StyledPill(
+                            label = if (readyCount == 1) "1 lista" else "$readyCount listas",
+                            selected = readyCount > 0,
+                            accentColor = design.colors.badgeEmerald,
+                        )
+                        StyledPill(
+                            label = "$activeCount en curso",
+                            selected = false,
+                        )
+                        StyledPill(
+                            label = "$claimedCount hechas",
+                            selected = false,
+                        )
+                    }
+                }
             }
         }
 
-        if (missions.isEmpty()) {
+        if (sortedMissions.isEmpty()) {
             item(key = "missions_empty") {
                 EconomyEmptyState(
                     icon = Icons.Rounded.TaskAlt,
@@ -72,18 +111,24 @@ fun EconomyMissionsTab(
                 )
             }
         } else {
-            items(missions, key = { "${it.definition.missionId}_${it.periodKey}" }) { item ->
+            items(sortedMissions, key = { "${it.definition.missionId}_${it.periodKey}" }) { item ->
                 val def = item.definition
                 val accent = when {
-                    item.claimed -> Color(0xFF94A3B8)
-                    item.canClaim -> Color(0xFF22C55E)
+                    item.claimed -> design.colors.textMuted
+                    item.canClaim -> design.colors.badgeEmerald
                     else -> design.colors.primaryAccent
                 }
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                StyledCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    borderColor = when {
+                        design.style == AppVisualStyle.NEOBRUTALISM -> design.colors.border
+                        item.canClaim -> design.colors.badgeEmerald.copy(alpha = 0.58f)
+                        else -> design.colors.border
+                    },
+                    contentPadding = PaddingValues(14.dp),
+                ) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
@@ -93,15 +138,20 @@ fun EconomyMissionsTab(
                         ) {
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = accent.copy(alpha = 0.14f),
+                                    shape = design.shapes.badge,
+                                    color = accent.copy(alpha = if (design.isDark) 0.18f else 0.14f),
+                                    border = if (design.style == AppVisualStyle.NEOBRUTALISM) {
+                                        BorderStroke(1.5.dp, design.colors.border)
+                                    } else {
+                                        null
+                                    },
                                 ) {
                                     Text(
                                         text = def.period.label,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = accent,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                     )
@@ -117,14 +167,17 @@ fun EconomyMissionsTab(
                                     color = design.colors.textSecondary,
                                 )
                             }
-                            Column(horizontalAlignment = Alignment.End) {
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                modifier = Modifier.padding(start = 8.dp),
+                            ) {
                                 Text(
                                     text = "+${formatEconomyPoints(def.rewardPoints)} pts",
                                     style = MaterialTheme.typography.labelLarge.copy(
                                         fontFamily = JetBrainsMonoFamily,
                                         fontWeight = FontWeight.Bold,
                                     ),
-                                    color = Color(0xFF22C55E),
+                                    color = design.colors.badgeEmerald,
                                 )
                                 if (def.seasonPointsReward > 0) {
                                     Text(
@@ -141,18 +194,19 @@ fun EconomyMissionsTab(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            LinearProgressIndicator(
-                                progress = { item.progressFraction },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(999.dp)),
+                            EconomyAnimatedProgressBar(
+                                progress = item.progressFraction,
                                 color = accent,
-                                trackColor = design.colors.dividerSubtle.copy(alpha = 0.45f),
+                                reduceMotion = reduceMotion,
+                                height = 6.dp,
+                                modifier = Modifier.weight(1f),
                             )
                             Text(
                                 text = "${item.currentProgress}/${item.targetCount}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
                                 color = design.colors.textSecondary,
                             )
                         }
@@ -166,26 +220,30 @@ fun EconomyMissionsTab(
                                     Icon(
                                         imageVector = Icons.Rounded.CheckCircle,
                                         contentDescription = "Reclamada",
-                                        tint = Color(0xFF22C55E),
+                                        tint = design.colors.badgeEmerald,
                                         modifier = Modifier.size(16.dp),
                                     )
                                     Text(
                                         text = "Recompensa reclamada",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = Color(0xFF22C55E),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = design.colors.badgeEmerald,
                                     )
                                 }
                             }
                             item.canClaim -> {
-                                Button(
+                                StyledButton(
                                     onClick = { onClaim(item) },
                                     enabled = !isBusy && isSignedIn,
+                                    containerColor = design.colors.badgeEmerald,
+                                    contentColor = if (design.isDark) design.colors.bgBottom else design.colors.onPrimaryAccent,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("econ_claim_${def.missionId}"),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF22C55E)),
                                 ) {
-                                    Text(if (isSignedIn) "Reclamar recompensa" else "Inicia sesión para reclamar")
+                                    Text(
+                                        text = if (isSignedIn) "Reclamar recompensa" else "Inicia sesión para reclamar",
+                                        fontWeight = FontWeight.Bold,
+                                    )
                                 }
                             }
                             else -> {

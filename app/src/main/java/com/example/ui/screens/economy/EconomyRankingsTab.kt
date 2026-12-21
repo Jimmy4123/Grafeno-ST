@@ -1,7 +1,7 @@
 package com.example.ui.screens.economy
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,13 +15,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.EmojiEvents
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -39,14 +35,18 @@ import com.example.ui.components.economy.CompactRankChip
 import com.example.ui.components.economy.EconomyEmptyState
 import com.example.ui.components.economy.formatEconomyPoints
 import com.example.ui.components.economy.parseEconomyHex
+import com.example.ui.theme.AppVisualStyle
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAppDesign
+import com.example.ui.theme.StyledCard
+import com.example.ui.theme.StyledPill
 
 @Composable
 fun EconomyRankingsTab(
     selectedCategory: LeaderboardCategory,
     entries: List<EconomyLeaderboardEntry>,
     currentUserId: String,
+    contentPadding: PaddingValues,
     onSelectCategory: (LeaderboardCategory) -> Unit,
     onOpenProfile: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -62,13 +62,17 @@ fun EconomyRankingsTab(
 
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
+        contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "rank_header") {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Text(
                     text = "Salón de la fama",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                     color = design.colors.textPrimary,
                 )
                 Text(
@@ -85,15 +89,11 @@ fun EconomyRankingsTab(
                 contentPadding = PaddingValues(vertical = 2.dp),
             ) {
                 items(LeaderboardCategory.entries, key = { it.name }) { category ->
-                    FilterChip(
+                    StyledPill(
+                        label = category.shortName,
                         selected = category == selectedCategory,
                         onClick = { onSelectCategory(category) },
-                        label = { Text(category.shortName) },
                         modifier = Modifier.testTag("econ_rank_cat_${category.name.lowercase()}"),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = design.colors.primaryAccent.copy(alpha = 0.2f),
-                            selectedLabelColor = design.colors.primaryAccent,
-                        ),
                     )
                 }
             }
@@ -112,9 +112,9 @@ fun EconomyRankingsTab(
                 val isMe = entry.userId == currentUserId
                 val position = index + 1
                 val medalColor = when (position) {
-                    1 -> Color(0xFFF59E0B)
-                    2 -> Color(0xFF94A3B8)
-                    3 -> Color(0xFFCD7F32)
+                    1 -> design.colors.badgeAmber
+                    2 -> if (design.isDark) Color(0xFFCBD5E1) else Color(0xFF475569)
+                    3 -> if (design.isDark) Color(0xFFE09F63) else Color(0xFF9A5518)
                     else -> design.colors.textSecondary
                 }
                 val nameTint = remember(entry.equippedNameColorHex, design.colors.textPrimary) {
@@ -124,30 +124,41 @@ fun EconomyRankingsTab(
                         design.colors.textPrimary
                     }
                 }
-                Surface(
-                    onClick = { onOpenProfile(entry.userId) },
+                val badgeShape = if (design.style == AppVisualStyle.NEOBRUTALISM) design.shapes.badge else CircleShape
+
+                StyledCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("econ_rank_row_$position"),
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (isMe) design.colors.primaryAccent.copy(alpha = 0.1f) else design.colors.surfaceElevated.copy(alpha = 0.68f),
-                    border = BorderStroke(
-                        width = if (isMe || position <= 3) 1.dp else 0.75.dp,
-                        color = if (isMe) design.colors.primaryAccent.copy(alpha = 0.55f) else medalColor.copy(alpha = if (position <= 3) 0.45f else 0.22f),
-                    ),
+                    shape = design.shapes.cardCompact,
+                    selected = isMe,
+                    containerColor = if (isMe) design.colors.primaryAccent.copy(alpha = if (design.isDark) 0.14f else 0.10f) else null,
+                    borderColor = when {
+                        design.style == AppVisualStyle.NEOBRUTALISM -> design.colors.border
+                        isMe -> design.colors.primaryAccent.copy(alpha = 0.65f)
+                        position <= 3 -> medalColor.copy(alpha = 0.50f)
+                        else -> design.colors.border
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                    onClick = { onOpenProfile(entry.userId) },
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(medalColor.copy(alpha = 0.16f)),
+                                .size(38.dp)
+                                .clip(badgeShape)
+                                .background(medalColor.copy(alpha = if (design.isDark) 0.18f else 0.14f), badgeShape)
+                                .then(
+                                    if (design.style == AppVisualStyle.NEOBRUTALISM) {
+                                        Modifier.border(1.5.dp, design.colors.border, badgeShape)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -168,7 +179,7 @@ fun EconomyRankingsTab(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = entry.displayName,
+                                    text = if (isMe) "${entry.displayName} (Tú)" else entry.displayName,
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = nameTint,
                                     maxLines = 1,

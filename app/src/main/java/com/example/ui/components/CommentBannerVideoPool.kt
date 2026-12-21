@@ -56,10 +56,10 @@ import java.util.concurrent.atomic.AtomicReference
 @OptIn(UnstableApi::class)
 object CommentBannerVideoPool {
     private const val MAX_POOL_PLAYERS = 2
-    private const val COMMENT_VIDEO_MAX_WIDTH = 480
-    private const val COMMENT_VIDEO_MAX_HEIGHT = 160
-    private const val COMMENT_VIDEO_MAX_FPS = 24
-    private const val COMMENT_VIDEO_BUFFER_BYTES = 512 * 1024
+    private const val COMMENT_VIDEO_MAX_WIDTH = 960
+    private const val COMMENT_VIDEO_MAX_HEIGHT = 540
+    private const val COMMENT_VIDEO_MAX_FPS = 30
+    private const val COMMENT_VIDEO_BUFFER_BYTES = 2 * 1024 * 1024
     private const val COMMENT_POSTER_WIDTH_PX = 360
     private const val COMMENT_POSTER_HEIGHT_PX = 110
 
@@ -81,10 +81,15 @@ object CommentBannerVideoPool {
 
     @Synchronized
     fun acquire(context: Context, desiredMediaKey: String): AcquiredCommentPlayer? {
-        val allowedPlayers = com.example.core.device.DevicePerformance
+        val isActualLowRam = com.example.core.device.DevicePerformance.isLowRamDevice(context)
+        val profileMax = com.example.core.device.DevicePerformance
             .profile(context)
             .commentVideoPoolMaxPlayers
-            .coerceIn(0, MAX_POOL_PLAYERS)
+        val allowedPlayers = if (isActualLowRam) {
+            0
+        } else {
+            profileMax.coerceIn(1, MAX_POOL_PLAYERS)
+        }
         if (allowedPlayers <= 0) {
             return null
         }
@@ -246,7 +251,7 @@ fun CommentBannerVideoSurface(
     var videoWidth by remember(player, cacheKey) { mutableIntStateOf(acquired.cachedWidth) }
     var videoHeight by remember(player, cacheKey) { mutableIntStateOf(acquired.cachedHeight) }
     var firstFrameRendered by remember(player, cacheKey) {
-        mutableStateOf(acquired.alreadyLoadedSameMedia && acquired.cachedWidth > 0)
+        mutableStateOf(false)
     }
     val currentVideoWidth by rememberUpdatedState(videoWidth)
     val currentVideoHeight by rememberUpdatedState(videoHeight)
@@ -326,7 +331,6 @@ fun CommentBannerVideoSurface(
             player.volume = 0f
             player.repeatMode = Player.REPEAT_MODE_ONE
             player.playWhenReady = true
-            firstFrameRendered = true
             return@LaunchedEffect
         }
 
@@ -436,7 +440,15 @@ fun CommentBannerVideoSurface(
                         return true
                     }
 
-                    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                        if (!firstFrameRendered &&
+                            !hadError.get() &&
+                            currentVideoWidth > 0 &&
+                            boundTextureViewRef.get() === this@apply
+                        ) {
+                            firstFrameRendered = true
+                        }
+                    }
                 }
             }
         },

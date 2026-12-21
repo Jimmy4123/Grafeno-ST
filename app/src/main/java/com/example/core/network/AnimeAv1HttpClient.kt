@@ -194,8 +194,35 @@ class AnimeAv1HttpClient(context: Context) {
             .build()
     }
 
+    private val mediaConnectionPool by lazy {
+        ConnectionPool(6, 5, TimeUnit.MINUTES)
+    }
+
+    /**
+     * Cliente OkHttp dedicado exclusivamente a reproducción de video (ExoPlayer).
+     * - Sin caché HTTP de OkHttp (evita doble caché y corrupción de Range con SimpleCache).
+     * - Sin callTimeout global (los streams MP4/HLS largos o lentos nunca se cortan a los 12s).
+     * - Dispatcher y ConnectionPool aislados para que scraping, Coil o sondas no saturen el streaming.
+     */
+    val mediaStreamingOkHttpClient: OkHttpClient by lazy {
+        val mediaDispatcher = Dispatcher().apply {
+            maxRequests = 16
+            maxRequestsPerHost = 8
+        }
+        okHttpClient.newBuilder()
+            .cache(null)
+            .dispatcher(mediaDispatcher)
+            .connectionPool(mediaConnectionPool)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.SECONDS)
+            .build()
+    }
+
     private val probeClient: OkHttpClient by lazy {
         okHttpClient.newBuilder()
+            .cache(null)
             .callTimeout(3_500L, TimeUnit.MILLISECONDS)
             .connectTimeout(3_000L, TimeUnit.MILLISECONDS)
             .readTimeout(3_000L, TimeUnit.MILLISECONDS)

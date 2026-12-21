@@ -358,7 +358,10 @@ fun ProfileEditSheet(
                             GlobalCommentIdentityHeader(
                                 profile = previewProfile,
                                 subtitle = "",
+                                playCommentVideo = previewProfile.isVideoCommentBanner,
+                                animateCommentGif = true,
                                 compactCommentMode = true,
+                                useLightweightCommentPool = false,
                             )
                             Text(
                                 text = "En comentarios el sonido del banner nunca se reproduce.",
