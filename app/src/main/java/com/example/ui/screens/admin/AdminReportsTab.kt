@@ -415,7 +415,7 @@ private fun AdminReportCard(
     var confirmDeleteComment by remember(report.reportId) { mutableStateOf(false) }
 
     if (showResolveDialog) {
-        AlertDialog(
+        com.example.ui.theme.StyledAlertDialog(
             onDismissRequest = { showResolveDialog = false },
             title = { Text("Resolver reporte") },
             text = {
@@ -456,7 +456,7 @@ private fun AdminReportCard(
     }
 
     if (confirmDeleteComment) {
-        AlertDialog(
+        com.example.ui.theme.StyledAlertDialog(
             onDismissRequest = { confirmDeleteComment = false },
             title = { Text("Eliminar comentario") },
             text = { Text("Se ocultará el contenido del comentario reportado y el reporte quedará resuelto.") },
@@ -478,7 +478,7 @@ private fun AdminReportCard(
     }
 
     if (confirmDeleteReport) {
-        AlertDialog(
+        com.example.ui.theme.StyledAlertDialog(
             onDismissRequest = { confirmDeleteReport = false },
             title = { Text("Borrar reporte") },
             text = { Text("¿Eliminar definitivamente este reporte de la bandeja?") },

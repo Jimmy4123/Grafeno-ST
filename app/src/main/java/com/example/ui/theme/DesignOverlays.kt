@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.dp
 
 /**
  * Shared style-aware AlertDialog adapting geometry, container elevation,
- * border thickness, and hard-offset shadow to Glassmorphism, Neobrutalism, and M3.
+ * border thickness, and hard-offset shadow across all 5 visual styles.
  */
 @Composable
 fun StyledAlertDialog(
@@ -95,7 +95,7 @@ fun StyledAlertDialog(
 
 /**
  * Shared style-aware DropdownMenu so contextual menus stay visually cohesive
- * across all three styles and both luminance modes.
+ * across all 5 visual styles and both luminance modes.
  */
 @Composable
 fun StyledDropdownMenu(

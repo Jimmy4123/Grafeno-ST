@@ -79,9 +79,22 @@ import coil.request.ImageRequest
 import com.example.data.local.SavedAnimeEntity
 import com.example.domain.model.AnimeSummary
 import com.example.domain.model.WatchStatus
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.foundation.border
+import com.example.ui.theme.AppVisualStyle
 import com.example.ui.theme.GlassCard
+import com.example.ui.theme.HeroLayoutMode
 import com.example.ui.theme.KoriPalette
+import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.LocalArcticTheme
+import com.example.ui.theme.StyledButton
+import com.example.ui.theme.StyledDivider
+import com.example.ui.theme.StyledOutlinedButton
+import com.example.ui.theme.StyledSkeleton
+import com.example.ui.theme.rememberIridescentBorderBrush
 
 @Composable
 fun HeroSpotlightPager(
@@ -165,33 +178,91 @@ private fun HeroSpotlightCard(
     onToggleSave: () -> Unit,
 ) {
     val preset = LocalArcticTheme.current
+    val design = LocalAppDesign.current
+    val heroMode = design.layout.heroMode
+    val isFramedHero = heroMode == HeroLayoutMode.BLOCK_POSTER ||
+        heroMode == HeroLayoutMode.ASYMMETRIC_EXPRESSIVE ||
+        heroMode == HeroLayoutMode.CHAMFERED_FRAME
+    val heroShape = design.layout.heroCornerShape
+    val frameHorizontalPadding = if (isFramedHero) design.spacing.screenHorizontal else 0.dp
+    val frameTopPadding = if (isFramedHero) topSafePadding + 4.dp else 0.dp
+    val frameHeight = if (isFramedHero) 348.dp else topSafePadding + 332.dp
+    val neoOff = design.elevation.hardShadowOffsetX
+    val holoHeroBorder = if (heroMode == HeroLayoutMode.CHAMFERED_FRAME) {
+        rememberIridescentBorderBrush(isSelected = true)
+    } else {
+        null
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(topSafePadding + 332.dp)
+            .padding(start = frameHorizontalPadding, end = frameHorizontalPadding, top = frameTopPadding)
+            .then(
+                if (heroMode == HeroLayoutMode.BLOCK_POSTER) {
+                    Modifier
+                        .padding(end = neoOff, bottom = neoOff)
+                        .drawBehind {
+                            val outline = heroShape.createOutline(size, layoutDirection, this)
+                            translate(left = neoOff.toPx(), top = neoOff.toPx()) {
+                                drawOutline(
+                                    outline = outline,
+                                    color = design.colors.shadowColor,
+                                )
+                            }
+                        }
+                } else {
+                    Modifier
+                },
+            )
+            .height(frameHeight)
+            .clip(heroShape)
+            .then(
+                when {
+                    heroMode == HeroLayoutMode.BLOCK_POSTER -> Modifier.border(design.elevation.borderWidthSelected, design.colors.border, heroShape)
+                    holoHeroBorder != null -> Modifier.border(design.elevation.borderWidthSelected, holoHeroBorder, heroShape)
+                    heroMode == HeroLayoutMode.FULL_BLEED_EDITORIAL -> Modifier.drawBehind {
+                        val h = design.elevation.dividerThickness.toPx()
+                        drawLine(
+                            color = design.colors.borderStrong,
+                            start = Offset(0f, size.height - h * 0.5f),
+                            end = Offset(size.width, size.height - h * 0.5f),
+                            strokeWidth = h,
+                        )
+                    }
+                    else -> Modifier
+                },
+            )
             .clickable(onClick = onOpenDetail)
             .testTag("hero_card_${anime.slug}"),
     ) {
-        // Masked cover image: fades smoothly via alpha (DstIn) into the underlying backdrop with zero hard edge
+        // Masked cover image: edge-to-edge heroes fade smoothly via DstIn; framed heroes stay solid inside borders.
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                .drawWithContent {
-                    drawContent()
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Black,
-                                0.52f to Color.Black,
-                                0.76f to Color.Black.copy(alpha = 0.52f),
-                                0.92f to Color.Black.copy(alpha = 0.12f),
-                                1.0f to Color.Transparent,
-                            ),
-                        ),
-                        blendMode = BlendMode.DstIn,
-                    )
-                },
+                .then(
+                    if (!isFramedHero) {
+                        Modifier
+                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        colorStops = arrayOf(
+                                            0.0f to Color.Black,
+                                            0.52f to Color.Black,
+                                            0.76f to Color.Black.copy(alpha = 0.52f),
+                                            0.92f to Color.Black.copy(alpha = 0.12f),
+                                            1.0f to Color.Transparent,
+                                        ),
+                                    ),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             AsyncPosterImage(
                 model = anime.posterUrl,
@@ -204,12 +275,34 @@ private fun HeroSpotlightCard(
             )
         }
 
-        // Soft contrast scrim adapting to active luminance mode (fades to Transparent at bottom)
+        // Soft contrast scrim adapting to active luminance mode and framed vs full-bleed geometry
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
-                    if (preset.isDark) {
+                    if (isFramedHero) {
+                        if (preset.isDark) {
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to preset.bgTop.copy(alpha = 0.42f),
+                                    0.26f to Color.Transparent,
+                                    0.50f to Color.Transparent,
+                                    0.78f to Color(0xB805101A),
+                                    1.0f to Color(0xE805101A),
+                                ),
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to preset.bgTop.copy(alpha = 0.34f),
+                                    0.24f to Color.Transparent,
+                                    0.46f to Color.Transparent,
+                                    0.74f to preset.bgMid.copy(alpha = 0.86f),
+                                    1.0f to preset.bgMid.copy(alpha = 0.97f),
+                                ),
+                            )
+                        }
+                    } else if (preset.isDark) {
                         Brush.verticalGradient(
                             colorStops = arrayOf(
                                 0.0f to preset.bgTop.copy(alpha = 0.58f),
@@ -241,10 +334,10 @@ private fun HeroSpotlightCard(
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
                 .padding(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = topSafePadding + 12.dp,
-                    bottom = 12.dp,
+                    start = design.spacing.cardPadding,
+                    end = design.spacing.cardPadding,
+                    top = if (isFramedHero) 16.dp else topSafePadding + 12.dp,
+                    bottom = if (heroMode == HeroLayoutMode.BLOCK_POSTER) 16.dp else 14.dp,
                 ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -253,7 +346,7 @@ private fun HeroSpotlightCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = design.shapes.badge,
                     color = KoriPalette.MediaOverlaySurface,
                     border = BorderStroke(1.dp, KoriPalette.MediaOverlayBorder),
                 ) {
@@ -273,7 +366,7 @@ private fun HeroSpotlightCard(
 
                 if (anime.score != null && anime.score > 0.0) {
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = design.shapes.badge,
                         color = KoriPalette.MediaOverlaySurface,
                         border = BorderStroke(1.dp, KoriPalette.MediaOverlayBorder),
                     ) {
@@ -325,17 +418,11 @@ private fun HeroSpotlightCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Button(
+                StyledButton(
                     onClick = onPlay,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp)
                         .testTag("hero_play_${anime.slug}"),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = preset.primaryAccent,
-                        contentColor = preset.onPrimaryAccent,
-                    ),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
@@ -355,17 +442,11 @@ private fun HeroSpotlightCard(
                     )
                 }
 
-                OutlinedButton(
+                StyledOutlinedButton(
                     onClick = onOpenDetail,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("hero_info_${anime.slug}"),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = KoriPalette.MediaOverlaySurface,
-                        contentColor = KoriPalette.TextPrimary,
-                    ),
-                    border = BorderStroke(1.dp, KoriPalette.MediaOverlayBorder),
+                    modifier = Modifier.testTag("hero_info_${anime.slug}"),
+                    borderColor = KoriPalette.MediaOverlayBorder,
+                    contentColor = KoriPalette.TextPrimary,
                 ) {
                     Text(
                         text = "Ficha",
@@ -376,11 +457,13 @@ private fun HeroSpotlightCard(
 
                 Surface(
                     modifier = Modifier.size(48.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = design.shapes.button,
                     color = if (isSaved) preset.activePillBg else KoriPalette.MediaOverlaySurface,
                     border = BorderStroke(
-                        1.dp,
-                        if (isSaved) preset.primaryAccent.copy(alpha = 0.7f) else KoriPalette.MediaOverlayBorder,
+                        if (design.style == AppVisualStyle.NEOBRUTALISM) design.elevation.borderWidth else 1.dp,
+                        if (design.style == AppVisualStyle.NEOBRUTALISM) design.colors.border
+                        else if (isSaved) preset.primaryAccent.copy(alpha = 0.7f)
+                        else KoriPalette.MediaOverlayBorder,
                     ),
                 ) {
                     IconButton(
@@ -403,20 +486,14 @@ private fun HeroSpotlightCard(
 fun HeroSpotlightSkeleton(
     topSafePadding: Dp = 84.dp,
 ) {
-    val preset = LocalArcticTheme.current
-    val alphaState = rememberSkeletonAlpha()
-    Box(
+    val design = LocalAppDesign.current
+    StyledSkeleton(
         modifier = Modifier
             .fillMaxWidth()
-            .height(topSafePadding + 332.dp)
-            .graphicsLayer { alpha = alphaState.value }
-            .background(
-                Brush.verticalGradient(
-                    0.0f to preset.glassSurface,
-                    0.72f to preset.glassSurface.copy(alpha = 0.55f),
-                    1.0f to Color.Transparent,
-                ),
-            ),
+            .padding(horizontal = if (design.layout.heroMode == HeroLayoutMode.FULL_BLEED_EDITORIAL) 0.dp else design.spacing.screenHorizontal)
+            .padding(top = topSafePadding)
+            .height(312.dp),
+        shape = design.layout.heroCornerShape,
     )
 }
 
@@ -774,41 +851,21 @@ fun GenreCarouselSection(
 
 @Composable
 private fun LaneSkeletonRow() {
-    val preset = LocalArcticTheme.current
-    val design = com.example.ui.theme.LocalAppDesign.current
-    val alphaState = rememberSkeletonAlpha()
+    val design = LocalAppDesign.current
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(horizontal = design.spacing.screenHorizontal),
+        horizontalArrangement = Arrangement.spacedBy(design.spacing.cardGap),
         userScrollEnabled = false,
     ) {
         items(4) {
-            Box(
+            StyledSkeleton(
                 modifier = Modifier
                     .width(132.dp)
-                    .aspectRatio(0.68f)
-                    .clip(design.shapes.cardCompact)
-                    .graphicsLayer { alpha = alphaState.value }
-                    .background(preset.glassSurface),
+                    .aspectRatio(0.68f),
+                shape = design.shapes.cardCompact,
             )
         }
     }
-}
-
-@Composable
-private fun rememberSkeletonAlpha(): androidx.compose.runtime.State<Float> {
-    if (com.example.ui.theme.LocalAppDesign.current.reducedMotion) {
-        return remember { androidx.compose.runtime.mutableFloatStateOf(0.52f) }
-    }
-    return rememberInfiniteTransition(label = "skeleton_pulse").animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.72f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "skeleton_alpha",
-    )
 }
 
 @Composable
@@ -868,7 +925,7 @@ fun MinimalPosterCard(
                 ) {
                     if (watchStatus != null) {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
+                            shape = design.shapes.badge,
                             color = KoriPalette.MediaOverlaySurface,
                             border = BorderStroke(0.8.dp, KoriPalette.MediaOverlayBorder),
                         ) {
@@ -885,7 +942,7 @@ fun MinimalPosterCard(
 
                     if (anime.score != null && anime.score > 0.0) {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
+                            shape = design.shapes.badge,
                             color = KoriPalette.MediaOverlaySurface,
                             border = BorderStroke(0.8.dp, KoriPalette.MediaOverlayBorder),
                         ) {

@@ -349,14 +349,10 @@ internal fun VideoBannerImportStudioBody(
                                 color = KoriPalette.TextMuted,
                             )
                         }
-                        Switch(
+                        com.example.ui.theme.StyledSwitch(
                             checked = includeAudio && metadata.hasAudio,
                             enabled = metadata.hasAudio && !isCompressing,
                             onCheckedChange = { includeAudio = it },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = presetTheme.onPrimaryAccent,
-                                checkedTrackColor = presetTheme.primaryAccent,
-                            ),
                         )
                     }
                 }

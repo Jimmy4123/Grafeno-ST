@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
@@ -9,13 +10,16 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -28,12 +32,15 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.graphics.RectangleShape
+import com.example.ui.theme.NotificationLayoutMode
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -83,6 +90,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -555,6 +563,8 @@ class AppNotificationHub(
 fun NotificationPillOverlay(
     hub: AppNotificationHub,
     modifier: Modifier = Modifier,
+    bottomInsetPadding: Dp = 12.dp,
+    applyBottomNavBarInsets: Boolean = true,
 ) {
     val tokens = LocalAppDesign.current
     val accessibilityManager = LocalAccessibilityManager.current
@@ -608,29 +618,65 @@ fun NotificationPillOverlay(
         return
     }
 
-    val enterTransition = if (tokens.reducedMotion) {
-        fadeIn(tween(tokens.motion.overlayDurationMs))
-    } else {
-        slideInVertically(
+    val mode = tokens.layout.notificationMode
+    val enterTransition = when {
+        tokens.reducedMotion -> fadeIn(tween(tokens.motion.overlayDurationMs))
+        mode == NotificationLayoutMode.BOTTOM_SNACKBAR -> slideInVertically(
+            animationSpec = tween(tokens.motion.overlayDurationMs),
+            initialOffsetY = { it },
+        ) + fadeIn(tween(tokens.motion.overlayDurationMs))
+        mode == NotificationLayoutMode.SIDE_PANEL -> slideInHorizontally(
+            animationSpec = tween(tokens.motion.overlayDurationMs),
+            initialOffsetX = { it },
+        ) + fadeIn(tween(tokens.motion.overlayDurationMs))
+        else -> slideInVertically(
             animationSpec = tween(tokens.motion.overlayDurationMs),
             initialOffsetY = { -it },
         ) + fadeIn(tween(tokens.motion.overlayDurationMs))
     }
-    val exitTransition = if (tokens.reducedMotion) {
-        fadeOut(tween(tokens.motion.overlayDurationMs))
-    } else {
-        slideOutVertically(
+    val exitTransition = when {
+        tokens.reducedMotion -> fadeOut(tween(tokens.motion.overlayDurationMs))
+        mode == NotificationLayoutMode.BOTTOM_SNACKBAR -> slideOutVertically(
+            animationSpec = tween(tokens.motion.overlayDurationMs),
+            targetOffsetY = { it },
+        ) + fadeOut(tween(tokens.motion.overlayDurationMs))
+        mode == NotificationLayoutMode.SIDE_PANEL -> slideOutHorizontally(
+            animationSpec = tween(tokens.motion.overlayDurationMs),
+            targetOffsetX = { it },
+        ) + fadeOut(tween(tokens.motion.overlayDurationMs))
+        else -> slideOutVertically(
             animationSpec = tween(tokens.motion.overlayDurationMs),
             targetOffsetY = { -it },
         ) + fadeOut(tween(tokens.motion.overlayDurationMs))
     }
 
-    Box(
-        modifier = modifier
+    val containerModifier = when (mode) {
+        NotificationLayoutMode.BOTTOM_SNACKBAR -> modifier
+            .fillMaxWidth()
+            .then(if (applyBottomNavBarInsets) Modifier.navigationBarsPadding() else Modifier)
+            .padding(start = 16.dp, end = 16.dp, bottom = bottomInsetPadding)
+        NotificationLayoutMode.TOP_BANNER -> modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        contentAlignment = Alignment.TopCenter,
+            .padding(0.dp)
+        NotificationLayoutMode.SIDE_PANEL -> modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .padding(start = 48.dp, end = 12.dp, top = 12.dp)
+        else -> modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    }
+    val contentAlignment = when (mode) {
+        NotificationLayoutMode.BOTTOM_SNACKBAR -> Alignment.BottomCenter
+        NotificationLayoutMode.SIDE_PANEL -> Alignment.TopEnd
+        else -> Alignment.TopCenter
+    }
+
+    Box(
+        modifier = containerModifier,
+        contentAlignment = contentAlignment,
     ) {
         AnimatedVisibility(
             visible = activeNotification != null,
@@ -643,6 +689,12 @@ fun NotificationPillOverlay(
                 transitionSpec = {
                     val contentTransform = if (tokens.reducedMotion) {
                         fadeIn(tween(110)).togetherWith(fadeOut(tween(90)))
+                    } else if (mode == NotificationLayoutMode.SIDE_PANEL) {
+                        (slideInHorizontally(initialOffsetX = { it / 2 }) + fadeIn(tween(180)))
+                            .togetherWith(slideOutHorizontally(targetOffsetX = { it / 2 }) + fadeOut(tween(140)))
+                    } else if (mode == NotificationLayoutMode.BOTTOM_SNACKBAR) {
+                        (slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(tween(180)))
+                            .togetherWith(slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(140)))
                     } else {
                         (slideInVertically(initialOffsetY = { -it / 2 }) + fadeIn(tween(180)))
                             .togetherWith(slideOutVertically(targetOffsetY = { -it / 2 }) + fadeOut(tween(140)))
@@ -720,11 +772,14 @@ private fun NotificationPillCard(
         LiveRegionMode.Polite
     }
 
-    val pillShape = tokens.shapes.notification
+    val notificationMode = tokens.layout.notificationMode
     val isGlass = tokens.style == AppVisualStyle.GLASSMORPHISM
     val isNeo = tokens.style == AppVisualStyle.NEOBRUTALISM
+    val isM3 = tokens.style == AppVisualStyle.MATERIAL_3
     val isHolo = tokens.style == AppVisualStyle.HOLOGRAPHIC
     val isObsidian = tokens.style == AppVisualStyle.OBSIDIAN
+    val pillShape = if (notificationMode == NotificationLayoutMode.TOP_BANNER) RectangleShape else tokens.shapes.notification
+    val offsetX = remember(notification.id) { Animatable(0f) }
 
     val borderBrush = remember(tokens.style, tokens.isDark, accentColor, c.border, c.specularTop, c.specularBottom, c.secondaryAccent) {
         when (tokens.style) {
@@ -736,7 +791,7 @@ private fun NotificationPillCard(
                 ),
             )
             AppVisualStyle.MATERIAL_3 -> Brush.linearGradient(
-                listOf(accentColor.copy(alpha = 0.42f), accentColor.copy(alpha = 0.42f)),
+                listOf(Color.Transparent, Color.Transparent),
             )
             AppVisualStyle.HOLOGRAPHIC -> com.example.ui.theme.buildIridescentBorderBrush(
                 primary = accentColor,
@@ -756,12 +811,30 @@ private fun NotificationPillCard(
         }
     }
 
+    // M3 snackbar uses inverted high-contrast tonal colors for unmistakable identity
+    val canUseOpticalBlur = isGlass &&
+        tokens.elevation.useOpticalBlur &&
+        !tokens.reducedMotion &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        backdropCapture?.layer != null
+    val glassNoBlurAlpha = if (tokens.isDark) {
+        tokens.lighting.noBlurSurfaceAlphaDark
+    } else {
+        tokens.lighting.noBlurSurfaceAlphaLight
+    }
     val containerTint = when (tokens.style) {
-        AppVisualStyle.GLASSMORPHISM -> c.surfaceElevated.copy(alpha = if (backdropCapture?.layer != null) 0.68f else 0.92f)
+        AppVisualStyle.GLASSMORPHISM -> c.surfaceElevated.copy(alpha = if (canUseOpticalBlur) 0.68f else glassNoBlurAlpha)
         AppVisualStyle.NEOBRUTALISM -> c.surface
-        AppVisualStyle.MATERIAL_3 -> c.surfaceContainerHigh
+        AppVisualStyle.MATERIAL_3 -> c.textPrimary
         AppVisualStyle.HOLOGRAPHIC -> c.surfaceContainerHigh.copy(alpha = if (tokens.isDark) 0.95f else 0.97f)
         AppVisualStyle.OBSIDIAN -> c.surfaceContainerHigh
+    }
+    val primaryTextColor = if (isM3) c.bgBottom else c.textPrimary
+    val secondaryIconColor = if (isM3) c.bgBottom.copy(alpha = 0.80f) else c.textSecondary
+    val resolvedAccentOnSurface = if (isM3) {
+        com.example.ui.theme.DesignContrast.ensureReadableAccentOn(accentColor, containerTint)
+    } else {
+        accentColor
     }
 
     val neoShadowX = tokens.elevation.hardShadowOffsetX
@@ -796,20 +869,106 @@ private fun NotificationPillCard(
             spotColor = c.secondaryAccent.copy(alpha = 0.24f),
             clip = false,
         )
-        AppVisualStyle.OBSIDIAN -> Modifier.shadow(
-            elevation = 8.dp,
-            shape = pillShape,
-            ambientColor = c.shadowColor,
-            spotColor = c.shadowColor,
-            clip = false,
-        )
+        AppVisualStyle.OBSIDIAN -> Modifier
+    }
+
+    val maxCardWidth = when (notificationMode) {
+        NotificationLayoutMode.SIDE_PANEL -> 360.dp
+        NotificationLayoutMode.TOP_BANNER -> 1200.dp
+        else -> 520.dp
+    }
+    val tiltDeg = if (tokens.reducedMotion) 0f else tokens.layout.notificationTiltDegrees
+
+    val dragGestureMod = if (notificationMode == NotificationLayoutMode.SIDE_PANEL) {
+        Modifier.pointerInput(notification.id, tokens.reducedMotion) {
+            val velocityTracker = VelocityTracker()
+            detectHorizontalDragGestures(
+                onDragStart = {
+                    velocityTracker.resetTracking()
+                    onSetPaused(NotificationPauseReason.PRESS, true)
+                },
+                onHorizontalDrag = { change, dragAmount ->
+                    change.consume()
+                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                    val next = offsetX.value + if (dragAmount < 0f && offsetX.value <= 0f) dragAmount * 0.15f else dragAmount
+                    scope.launch { offsetX.snapTo(next.coerceAtLeast(-dismissThresholdPx * 0.5f)) }
+                },
+                onDragCancel = {
+                    onSetPaused(NotificationPauseReason.PRESS, false)
+                    scope.launch { if (tokens.reducedMotion) offsetX.snapTo(0f) else offsetX.animateTo(0f, spring()) }
+                },
+                onDragEnd = {
+                    val vx = velocityTracker.calculateVelocity().x
+                    onSetPaused(NotificationPauseReason.PRESS, false)
+                    if (offsetX.value >= dismissThresholdPx || vx >= flingVelocityPx) {
+                        scope.launch { onDismiss() }
+                    } else {
+                        scope.launch { if (tokens.reducedMotion) offsetX.snapTo(0f) else offsetX.animateTo(0f, spring()) }
+                    }
+                },
+            )
+        }
+    } else {
+        val isBottomSnackbar = notificationMode == NotificationLayoutMode.BOTTOM_SNACKBAR
+        Modifier.pointerInput(notification.id, tokens.reducedMotion, isBottomSnackbar) {
+            val velocityTracker = VelocityTracker()
+            detectVerticalDragGestures(
+                onDragStart = {
+                    velocityTracker.resetTracking()
+                    onSetPaused(NotificationPauseReason.PRESS, true)
+                },
+                onVerticalDrag = { change, dragAmount ->
+                    change.consume()
+                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                    val signedDrag = if (isBottomSnackbar) -dragAmount else dragAmount
+                    val signedVal = if (isBottomSnackbar) -offsetY.value else offsetY.value
+                    val next = signedVal + if (signedDrag > 0f && signedVal >= 0f) signedDrag * 0.15f else signedDrag
+                    val clamped = next.coerceAtMost(dismissThresholdPx * 0.5f)
+                    scope.launch { offsetY.snapTo(if (isBottomSnackbar) -clamped else clamped) }
+                },
+                onDragCancel = {
+                    onSetPaused(NotificationPauseReason.PRESS, false)
+                    scope.launch {
+                        if (tokens.reducedMotion) {
+                            offsetY.snapTo(0f)
+                        } else {
+                            offsetY.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium))
+                        }
+                    }
+                },
+                onDragEnd = {
+                    val vy = velocityTracker.calculateVelocity().y
+                    onSetPaused(NotificationPauseReason.PRESS, false)
+                    val shouldDismiss = if (isBottomSnackbar) {
+                        offsetY.value >= dismissThresholdPx || vy >= flingVelocityPx
+                    } else {
+                        offsetY.value <= -dismissThresholdPx || vy <= -flingVelocityPx
+                    }
+                    if (shouldDismiss) {
+                        scope.launch { onDismiss() }
+                    } else {
+                        scope.launch {
+                            if (tokens.reducedMotion) {
+                                offsetY.snapTo(0f)
+                            } else {
+                                offsetY.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium))
+                            }
+                        }
+                    }
+                },
+            )
+        }
     }
 
     Box(
         modifier = Modifier
-            .widthIn(max = 520.dp)
+            .widthIn(max = maxCardWidth)
             .fillMaxWidth()
-            .graphicsLayer { translationY = offsetY.value }
+            .graphicsLayer {
+                translationX = offsetX.value
+                translationY = offsetY.value
+                rotationZ = tiltDeg
+            }
             .then(shadowMod)
             .onGloballyPositioned { coords ->
                 if (isGlass) {
@@ -822,64 +981,7 @@ private fun NotificationPillCard(
                 liveRegion = liveRegionMode
                 stateDescription = stateDesc
             }
-            .pointerInput(notification.id, tokens.reducedMotion) {
-                val velocityTracker = VelocityTracker()
-                detectVerticalDragGestures(
-                    onDragStart = {
-                        velocityTracker.resetTracking()
-                        onSetPaused(NotificationPauseReason.PRESS, true)
-                    },
-                    onVerticalDrag = { change, dragAmount ->
-                        change.consume()
-                        velocityTracker.addPosition(change.uptimeMillis, change.position)
-                        val next = offsetY.value + if (dragAmount > 0f && offsetY.value >= 0f) {
-                            dragAmount * 0.15f
-                        } else {
-                            dragAmount
-                        }
-                        val clamped = next.coerceAtMost(dismissThresholdPx * 0.5f)
-                        scope.launch { offsetY.snapTo(clamped) }
-                    },
-                    onDragCancel = {
-                        onSetPaused(NotificationPauseReason.PRESS, false)
-                        scope.launch {
-                            if (tokens.reducedMotion) {
-                                offsetY.snapTo(0f)
-                            } else {
-                                offsetY.animateTo(
-                                    0f,
-                                    spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMedium,
-                                    ),
-                                )
-                            }
-                        }
-                    },
-                    onDragEnd = {
-                        val vy = velocityTracker.calculateVelocity().y
-                        onSetPaused(NotificationPauseReason.PRESS, false)
-                        val shouldDismiss = offsetY.value <= -dismissThresholdPx || vy <= -flingVelocityPx
-                        if (shouldDismiss) {
-                            scope.launch { onDismiss() }
-                        } else {
-                            scope.launch {
-                                if (tokens.reducedMotion) {
-                                    offsetY.snapTo(0f)
-                                } else {
-                                    offsetY.animateTo(
-                                        0f,
-                                        spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessMedium,
-                                        ),
-                                    )
-                                }
-                            }
-                        }
-                    },
-                )
-            }
+            .then(dragGestureMod)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -895,7 +997,7 @@ private fun NotificationPillCard(
                 rootOriginInWindow = backdropCapture?.rootOriginProvider ?: { Offset.Unspecified },
                 targetOriginInWindow = {
                     val base = cardOriginState.value
-                    if (base == Offset.Unspecified) base else Offset(base.x, base.y + offsetY.value)
+                    if (base == Offset.Unspecified) base else Offset(base.x + offsetX.value, base.y + offsetY.value)
                 },
                 tintColor = containerTint,
                 borderBrush = borderBrush,
@@ -924,14 +1026,22 @@ private fun NotificationPillCard(
                     .matchParentSize()
                     .background(containerTint, pillShape)
                     .background(obsidianSheen, pillShape)
-                    .border(tokens.elevation.borderWidth, borderBrush, pillShape),
+                    .drawBehind {
+                        val linePx = 2.dp.toPx()
+                        drawLine(
+                            color = accentColor,
+                            start = Offset(0f, size.height - linePx * 0.5f),
+                            end = Offset(size.width, size.height - linePx * 0.5f),
+                            strokeWidth = linePx,
+                        )
+                    },
             )
         } else {
             Surface(
                 modifier = Modifier.matchParentSize(),
                 shape = pillShape,
                 color = containerTint,
-                border = BorderStroke(tokens.elevation.borderWidth, borderBrush),
+                border = if (isM3) null else BorderStroke(tokens.elevation.borderWidth, borderBrush),
                 content = {},
             )
         }
@@ -955,7 +1065,7 @@ private fun NotificationPillCard(
                     Icon(
                         imageVector = icon,
                         contentDescription = severityLabel,
-                        tint = accentColor,
+                        tint = resolvedAccentOnSurface,
                         modifier = Modifier
                             .padding(6.dp)
                             .size(18.dp),
@@ -971,7 +1081,7 @@ private fun NotificationPillCard(
                             text = notification.title,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = accentColor,
+                            color = resolvedAccentOnSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -980,7 +1090,7 @@ private fun NotificationPillCard(
                         text = notification.message,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (isNeo) FontWeight.Bold else FontWeight.Medium,
-                        color = c.textPrimary,
+                        color = primaryTextColor,
                         maxLines = if (isExpanded) 8 else 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -991,7 +1101,7 @@ private fun NotificationPillCard(
                     NotificationCountBadge(
                         text = stringResource(R.string.notification_repeat_badge, notification.repeatCount),
                         description = repeatDesc,
-                        accentColor = accentColor,
+                        accentColor = resolvedAccentOnSurface,
                         isNeo = isNeo,
                     )
                 }
@@ -1001,7 +1111,7 @@ private fun NotificationPillCard(
                     NotificationCountBadge(
                         text = stringResource(R.string.notification_queued_badge, queuedCount),
                         description = queuedDesc,
-                        accentColor = c.textSecondary,
+                        accentColor = secondaryIconColor,
                         isNeo = isNeo,
                     )
                 }
@@ -1013,7 +1123,7 @@ private fun NotificationPillCard(
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = closeDescription,
-                        tint = c.textSecondary,
+                        tint = secondaryIconColor,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -1035,10 +1145,10 @@ private fun NotificationPillCard(
                             scope.launch { onDismiss() }
                         },
                         shape = tokens.shapes.button,
-                        color = accentColor.copy(alpha = if (isNeo) 0.24f else 0.16f),
+                        color = resolvedAccentOnSurface.copy(alpha = if (isNeo) 0.24f else 0.16f),
                         border = BorderStroke(
                             width = if (isNeo) 2.dp else 1.dp,
-                            color = if (isNeo) c.border else accentColor.copy(alpha = 0.55f),
+                            color = if (isNeo) c.border else resolvedAccentOnSurface.copy(alpha = 0.55f),
                         ),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -1053,7 +1163,7 @@ private fun NotificationPillCard(
                                 text = actionLabel,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isNeo) c.textPrimary else accentColor,
+                                color = if (isNeo) c.textPrimary else resolvedAccentOnSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )

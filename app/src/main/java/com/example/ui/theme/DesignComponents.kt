@@ -620,14 +620,14 @@ fun StyledSwitch(
     val tokens = LocalAppDesign.current
     val trackShape = when (tokens.style) {
         AppVisualStyle.NEOBRUTALISM -> RoundedCornerShape(4.dp)
-        AppVisualStyle.HOLOGRAPHIC -> RoundedCornerShape(8.dp)
-        AppVisualStyle.OBSIDIAN -> RoundedCornerShape(6.dp)
+        AppVisualStyle.HOLOGRAPHIC -> androidx.compose.foundation.shape.CutCornerShape(6.dp)
+        AppVisualStyle.OBSIDIAN -> RoundedCornerShape(4.dp)
         else -> CircleShape
     }
     val thumbShape = when (tokens.style) {
         AppVisualStyle.NEOBRUTALISM -> RoundedCornerShape(2.dp)
-        AppVisualStyle.HOLOGRAPHIC -> RoundedCornerShape(6.dp)
-        AppVisualStyle.OBSIDIAN -> RoundedCornerShape(4.dp)
+        AppVisualStyle.HOLOGRAPHIC -> androidx.compose.foundation.shape.CutCornerShape(4.dp)
+        AppVisualStyle.OBSIDIAN -> RoundedCornerShape(3.dp)
         else -> CircleShape
     }
     val trackColor by animateColorAsState(

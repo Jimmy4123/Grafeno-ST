@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,14 +24,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -70,18 +68,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import com.example.R
-import com.example.ui.theme.KoriPalette
-
-private val AuthBgTop = Color(0xFF040A19)
-private val AuthBgMid = Color(0xFF030712)
-private val AuthBgBottom = Color(0xFF02040B)
-private val AuthCyan = Color(0xFF1ED6FF)
-private val AuthBlue = Color(0xFF3A7BFF)
-private val AuthViolet = Color(0xFF7B4DFF)
-private val AuthCardSurface = Color(0xDF0A1326)
-private val AuthCardBorder = Color(0xFF1B2B4B)
-private val AuthSubtleText = Color(0xFF8E9DBB)
-private val AuthMutedText = Color(0xFF7C92B8)
+import com.example.ui.theme.AppVisualStyle
+import com.example.ui.theme.LocalAppDesign
+import com.example.ui.theme.StyledButton
+import com.example.ui.theme.StyledCard
+import com.example.ui.theme.StyledDivider
+import com.example.ui.theme.StyledProgressRing
 
 @Composable
 fun AuthScreen(
@@ -92,6 +84,8 @@ fun AuthScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val tokens = LocalAppDesign.current
+    val c = tokens.colors
 
     var isCheckingAutoSignIn by remember { mutableStateOf(true) }
     var isSigningIn by remember { mutableStateOf(false) }
@@ -119,69 +113,39 @@ fun AuthScreen(
             .drawBehind {
                 drawRect(
                     brush = Brush.verticalGradient(
-                        colors = listOf(AuthBgTop, AuthBgMid, AuthBgBottom),
+                        colors = listOf(c.bgTop, c.bgMid, c.bgBottom),
                     ),
                 )
-                // Upper curved indigo horizon glow
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xFF132D68).copy(alpha = 0.52f),
-                            Color(0xFF09183B).copy(alpha = 0.28f),
-                            Color.Transparent,
+                if (tokens.elevation.useAmbientMesh) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                c.ambientGlowPrimary.copy(alpha = 0.42f),
+                                c.ambientGlowSecondary.copy(alpha = 0.22f),
+                                Color.Transparent,
+                            ),
+                            center = Offset(size.width * 0.42f, -size.height * 0.08f),
+                            radius = size.maxDimension * 0.68f,
                         ),
                         center = Offset(size.width * 0.42f, -size.height * 0.08f),
                         radius = size.maxDimension * 0.68f,
-                    ),
-                    center = Offset(size.width * 0.42f, -size.height * 0.08f),
-                    radius = size.maxDimension * 0.68f,
-                )
-                // Crisp luminous cyan sweeping arc across upper-left
-                val primaryArcRadius = size.width * 0.92f
-                val primaryArcCenter = Offset(size.width * 0.12f, -size.height * 0.14f)
-                drawCircle(
-                    brush = Brush.sweepGradient(
-                        0.0f to Color.Transparent,
-                        0.16f to AuthCyan.copy(alpha = 0.85f),
-                        0.32f to AuthBlue.copy(alpha = 0.42f),
-                        0.48f to Color.Transparent,
-                        1.0f to Color.Transparent,
-                        center = primaryArcCenter,
-                    ),
-                    radius = primaryArcRadius,
-                    center = primaryArcCenter,
-                    style = Stroke(width = 2.4.dp.toPx()),
-                )
-                // Soft outer bloom on the primary arc
-                drawCircle(
-                    brush = Brush.sweepGradient(
-                        0.0f to Color.Transparent,
-                        0.16f to AuthCyan.copy(alpha = 0.22f),
-                        0.34f to AuthViolet.copy(alpha = 0.12f),
-                        0.50f to Color.Transparent,
-                        1.0f to Color.Transparent,
-                        center = primaryArcCenter,
-                    ),
-                    radius = primaryArcRadius,
-                    center = primaryArcCenter,
-                    style = Stroke(width = 16.dp.toPx()),
-                )
-                // Subtle diagonal ambient ribbon below header
-                drawLine(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color(0xFF173D7A).copy(alpha = 0.35f),
-                            Color(0xFF142D5C).copy(alpha = 0.18f),
-                            Color.Transparent,
+                    )
+                    val primaryArcRadius = size.width * 0.92f
+                    val primaryArcCenter = Offset(size.width * 0.12f, -size.height * 0.14f)
+                    drawCircle(
+                        brush = Brush.sweepGradient(
+                            0.0f to Color.Transparent,
+                            0.16f to c.primaryAccent.copy(alpha = 0.72f),
+                            0.32f to c.secondaryAccent.copy(alpha = 0.36f),
+                            0.48f to Color.Transparent,
+                            1.0f to Color.Transparent,
+                            center = primaryArcCenter,
                         ),
-                        start = Offset(0f, size.height * 0.44f),
-                        end = Offset(size.width, size.height * 0.17f),
-                    ),
-                    start = Offset(0f, size.height * 0.44f),
-                    end = Offset(size.width, size.height * 0.17f),
-                    strokeWidth = 1.6.dp.toPx(),
-                )
+                        radius = primaryArcRadius,
+                        center = primaryArcCenter,
+                        style = Stroke(width = 2.4.dp.toPx()),
+                    )
+                }
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -190,7 +154,7 @@ fun AuthScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .safeDrawingPadding()
-                .padding(horizontal = 24.dp, vertical = 20.dp),
+                .padding(horizontal = tokens.spacing.screenHorizontal + 8.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -212,8 +176,8 @@ fun AuthScreen(
                     text = buildAnnotatedString {
                         withStyle(
                             SpanStyle(
-                                color = Color.White,
-                                fontWeight = FontWeight.ExtraBold,
+                                color = c.textPrimary,
+                                fontWeight = FontWeight.Bold,
                             ),
                         ) {
                             append(brandPrimary)
@@ -222,9 +186,9 @@ fun AuthScreen(
                         withStyle(
                             SpanStyle(
                                 brush = Brush.linearGradient(
-                                    colors = listOf(AuthCyan, AuthBlue, AuthViolet),
+                                    colors = listOf(c.primaryAccent, c.secondaryAccent),
                                 ),
-                                fontWeight = FontWeight.ExtraBold,
+                                fontWeight = FontWeight.Bold,
                             ),
                         ) {
                             append(brandAccent)
@@ -234,6 +198,7 @@ fun AuthScreen(
                         fontSize = 36.sp,
                         letterSpacing = (-0.6).sp,
                         textAlign = TextAlign.Center,
+                        fontFamily = MaterialTheme.typography.displaySmall.fontFamily,
                     ),
                     textAlign = TextAlign.Center,
                 )
@@ -244,14 +209,14 @@ fun AuthScreen(
                 val titleHighlight = stringResource(R.string.auth_title_highlight)
                 Text(
                     text = buildAnnotatedString {
-                        withStyle(SpanStyle(color = Color(0xFFEBF2FF), fontWeight = FontWeight.SemiBold)) {
+                        withStyle(SpanStyle(color = c.textPrimary, fontWeight = FontWeight.SemiBold)) {
                             append(titlePrefix)
                         }
-                        withStyle(SpanStyle(color = Color(0xFF38BDF8), fontWeight = FontWeight.SemiBold)) {
+                        withStyle(SpanStyle(color = c.accentText, fontWeight = FontWeight.SemiBold)) {
                             append(titleHighlight)
                         }
                     },
-                    style = TextStyle(
+                    style = MaterialTheme.typography.titleMedium.copy(
                         fontSize = 18.sp,
                         textAlign = TextAlign.Center,
                     ),
@@ -266,7 +231,7 @@ fun AuthScreen(
                         fontSize = 13.5.sp,
                         lineHeight = 20.sp,
                     ),
-                    color = AuthSubtleText,
+                    color = c.textSecondary,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.widthIn(max = 336.dp),
                 )
@@ -275,9 +240,7 @@ fun AuthScreen(
 
                 AuthFeatureGlassCard(
                     icon = Icons.Rounded.LiveTv,
-                    badgeBackground = Color(0xFF0E2654),
-                    badgeBorder = Color(0xFF285DB4),
-                    iconTint = Color(0xFF5FB8FF),
+                    accentColor = c.badgeBlue,
                     title = stringResource(R.string.auth_card_streaming_title),
                     subtitle = stringResource(R.string.auth_card_streaming_subtitle),
                     expandedDetail = stringResource(R.string.auth_card_streaming_detail),
@@ -292,9 +255,7 @@ fun AuthScreen(
 
                 AuthFeatureGlassCard(
                     icon = Icons.Rounded.VerifiedUser,
-                    badgeBackground = Color(0xFF221447),
-                    badgeBorder = Color(0xFF5C35BD),
-                    iconTint = Color(0xFFB37BFF),
+                    accentColor = c.badgeViolet,
                     title = stringResource(R.string.auth_card_privacy_title),
                     subtitle = stringResource(R.string.auth_card_privacy_subtitle),
                     expandedDetail = stringResource(R.string.auth_card_privacy_detail),
@@ -312,14 +273,14 @@ fun AuthScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 14.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        color = KoriPalette.ErrorRed.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, KoriPalette.ErrorRed.copy(alpha = 0.45f)),
+                        shape = tokens.shapes.cardCompact,
+                        color = c.errorRed.copy(alpha = 0.14f),
+                        border = BorderStroke(tokens.elevation.borderWidth, c.errorRed.copy(alpha = 0.50f)),
                     ) {
                         Text(
                             text = errorMessage.orEmpty(),
                             style = MaterialTheme.typography.labelMedium,
-                            color = KoriPalette.ErrorRed,
+                            color = c.errorRed,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         )
@@ -374,35 +335,38 @@ fun AuthScreen(
 
 @Composable
 private fun GrafenoLogoMark(modifier: Modifier = Modifier) {
-    val squircleShape = RoundedCornerShape(24.dp)
+    val tokens = LocalAppDesign.current
+    val c = tokens.colors
+    val markShape = tokens.shapes.panel
     Box(
         modifier = modifier
-            .shadow(
-                elevation = 18.dp,
-                shape = squircleShape,
-                ambientColor = AuthCyan.copy(alpha = 0.45f),
-                spotColor = AuthBlue.copy(alpha = 0.5f),
+            .then(
+                if (tokens.elevation.useHardShadow) {
+                    Modifier
+                } else {
+                    Modifier.shadow(
+                        elevation = 16.dp,
+                        shape = markShape,
+                        ambientColor = c.primaryAccent.copy(alpha = 0.40f),
+                        spotColor = c.secondaryAccent.copy(alpha = 0.45f),
+                    )
+                },
             )
-            .clip(squircleShape)
+            .clip(markShape)
             .background(
                 brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFF0E1D3F),
-                        Color(0xFF081024),
-                        Color(0xFF060B18),
-                    ),
+                    colors = listOf(c.surfaceContainerHigh, c.bgBottom),
                 ),
             )
             .border(
-                width = 1.4.dp,
+                width = if (tokens.style == AppVisualStyle.NEOBRUTALISM) tokens.elevation.borderWidth else 1.4.dp,
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        AuthCyan.copy(alpha = 0.85f),
-                        AuthBlue.copy(alpha = 0.45f),
-                        Color.White.copy(alpha = 0.14f),
+                        if (tokens.style == AppVisualStyle.NEOBRUTALISM) c.border else c.primaryAccent.copy(alpha = 0.85f),
+                        if (tokens.style == AppVisualStyle.NEOBRUTALISM) c.border else c.secondaryAccent.copy(alpha = 0.55f),
                     ),
                 ),
-                shape = squircleShape,
+                shape = markShape,
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -414,7 +378,7 @@ private fun GrafenoLogoMark(modifier: Modifier = Modifier) {
             val arcSize = Size(w - inset * 2f, h - inset * 2f)
 
             val brandGradient = Brush.linearGradient(
-                colors = listOf(AuthCyan, AuthBlue, AuthViolet),
+                colors = listOf(c.primaryAccent, c.secondaryAccent),
                 start = Offset(0f, 0f),
                 end = Offset(w, h),
             )
@@ -432,7 +396,6 @@ private fun GrafenoLogoMark(modifier: Modifier = Modifier) {
                 ),
             )
 
-            // Play-inspired crossbar wedge on the right side of the G
             val wedgePath = Path().apply {
                 moveTo(w * 0.48f, h * 0.48f)
                 lineTo(w * 0.90f, h * 0.48f)
@@ -443,7 +406,7 @@ private fun GrafenoLogoMark(modifier: Modifier = Modifier) {
             drawPath(
                 path = wedgePath,
                 brush = Brush.linearGradient(
-                    colors = listOf(Color(0xFF42A5F5), AuthViolet),
+                    colors = listOf(c.primaryAccent, c.secondaryAccent),
                     start = Offset(w * 0.48f, h * 0.48f),
                     end = Offset(w * 0.90f, h * 0.72f),
                 ),
@@ -455,9 +418,7 @@ private fun GrafenoLogoMark(modifier: Modifier = Modifier) {
 @Composable
 private fun AuthFeatureGlassCard(
     icon: ImageVector,
-    badgeBackground: Color,
-    badgeBorder: Color,
-    iconTint: Color,
+    accentColor: Color,
     title: String,
     subtitle: String,
     expandedDetail: String,
@@ -465,31 +426,24 @@ private fun AuthFeatureGlassCard(
     onClick: () -> Unit,
     testTag: String,
 ) {
+    val tokens = LocalAppDesign.current
+    val c = tokens.colors
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
         label = "feature_card_chevron",
     )
-    val shape = RoundedCornerShape(20.dp)
 
-    Surface(
+    StyledCard(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 76.dp)
-            .clip(shape)
-            .clickable(onClick = onClick)
             .testTag(testTag),
-        shape = shape,
-        color = AuthCardSurface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (expanded) badgeBorder.copy(alpha = 0.75f) else AuthCardBorder,
-        ),
+        selected = expanded,
+        borderColor = if (expanded) accentColor else null,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        onClick = onClick,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 16.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -497,15 +451,18 @@ private fun AuthFeatureGlassCard(
             ) {
                 Surface(
                     modifier = Modifier.size(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    color = badgeBackground,
-                    border = BorderStroke(1.dp, badgeBorder.copy(alpha = 0.8f)),
+                    shape = tokens.shapes.badge,
+                    color = accentColor.copy(alpha = if (tokens.isDark) 0.18f else 0.14f),
+                    border = BorderStroke(
+                        width = if (tokens.style == AppVisualStyle.NEOBRUTALISM) 2.dp else 1.dp,
+                        color = if (tokens.style == AppVisualStyle.NEOBRUTALISM) c.border else accentColor.copy(alpha = 0.65f),
+                    ),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
-                            tint = iconTint,
+                            tint = accentColor,
                             modifier = Modifier.size(24.dp),
                         )
                     }
@@ -521,7 +478,7 @@ private fun AuthFeatureGlassCard(
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.Bold,
                         ),
-                        color = Color(0xFFF3F7FF),
+                        color = c.textPrimary,
                     )
                     Text(
                         text = subtitle,
@@ -529,14 +486,14 @@ private fun AuthFeatureGlassCard(
                             fontSize = 12.5.sp,
                             lineHeight = 17.5.sp,
                         ),
-                        color = AuthSubtleText,
+                        color = c.textSecondary,
                     )
                 }
 
                 Icon(
                     imageVector = Icons.Rounded.ChevronRight,
                     contentDescription = null,
-                    tint = Color(0xFF4F6790),
+                    tint = c.textMuted,
                     modifier = Modifier
                         .size(20.dp)
                         .rotate(chevronRotation),
@@ -546,7 +503,7 @@ private fun AuthFeatureGlassCard(
             AnimatedVisibility(visible = expanded) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Spacer(modifier = Modifier.height(12.dp))
-                    HorizontalDivider(color = AuthCardBorder.copy(alpha = 0.8f))
+                    StyledDivider()
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = expandedDetail,
@@ -554,7 +511,7 @@ private fun AuthFeatureGlassCard(
                             fontSize = 12.5.sp,
                             lineHeight = 18.sp,
                         ),
-                        color = Color(0xFFB8C7E3),
+                        color = c.textSecondary,
                     )
                 }
             }
@@ -569,98 +526,65 @@ internal fun GoogleGradientContinueButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val pillBrush = Brush.horizontalGradient(
-        colors = listOf(
-            Color(0xFF1CB4FF),
-            Color(0xFF396BFF),
-            Color(0xFF6B4BFF),
-        ),
-    )
+    val tokens = LocalAppDesign.current
+    val c = tokens.colors
 
-    Box(
+    StyledButton(
+        onClick = onClick,
+        enabled = !busy,
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .shadow(
-                elevation = 18.dp,
-                shape = CircleShape,
-                ambientColor = AuthBlue.copy(alpha = 0.55f),
-                spotColor = AuthCyan.copy(alpha = 0.5f),
-            )
-            .clip(CircleShape)
-            .background(
-                brush = pillBrush,
-                alpha = if (busy) 0.72f else 1f,
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.45f),
-                        Color.White.copy(alpha = 0.18f),
-                        Color.White.copy(alpha = 0.35f),
-                    ),
-                ),
-                shape = CircleShape,
-            )
-            .clickable(enabled = !busy, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        contentAlignment = Alignment.Center,
+            .heightIn(min = 56.dp),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
     ) {
         if (busy) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    color = Color.White,
-                    strokeWidth = 2.2.dp,
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = Color.White,
-                )
-            }
+            StyledProgressRing(
+                size = 20.dp,
+                strokeWidth = 2.2.dp,
+                accentColor = c.onPrimaryAccent,
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+            )
         } else {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                GoogleRingMark(modifier = Modifier.size(30.dp))
-                Spacer(modifier = Modifier.width(12.dp))
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(22.dp)
-                        .background(Color.White.copy(alpha = 0.35f)),
-                )
-                Spacer(modifier = Modifier.width(14.dp))
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = Color.White,
-                )
-            }
+            GoogleRingMark(
+                tint = c.onPrimaryAccent,
+                modifier = Modifier.size(30.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(22.dp)
+                    .background(c.onPrimaryAccent.copy(alpha = 0.35f)),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+            )
         }
     }
 }
 
 @Composable
-private fun GoogleRingMark(modifier: Modifier = Modifier) {
+private fun GoogleRingMark(
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
     Box(
         modifier = modifier
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.12f))
-            .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape),
+            .background(tint.copy(alpha = 0.14f))
+            .border(1.dp, tint.copy(alpha = 0.30f), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.fillMaxSize(0.58f)) {
@@ -670,7 +594,7 @@ private fun GoogleRingMark(modifier: Modifier = Modifier) {
             val inset = stroke * 0.5f
 
             drawArc(
-                color = Color.White,
+                color = tint,
                 startAngle = 20f,
                 sweepAngle = 295f,
                 useCenter = false,
@@ -679,14 +603,14 @@ private fun GoogleRingMark(modifier: Modifier = Modifier) {
                 style = Stroke(width = stroke, cap = StrokeCap.Butt, join = StrokeJoin.Round),
             )
             drawLine(
-                color = Color.White,
+                color = tint,
                 start = Offset(w * 0.52f, h * 0.52f),
                 end = Offset(w * 0.94f, h * 0.52f),
                 strokeWidth = stroke,
                 cap = StrokeCap.Butt,
             )
             drawLine(
-                color = Color.White,
+                color = tint,
                 start = Offset(w * 0.85f, h * 0.50f),
                 end = Offset(w * 0.85f, h * 0.72f),
                 strokeWidth = stroke,
@@ -703,11 +627,13 @@ private fun SkipAuthRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tokens = LocalAppDesign.current
+    val c = tokens.colors
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(tokens.shapes.button)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.Center,
@@ -716,8 +642,8 @@ private fun SkipAuthRow(
         Box(
             modifier = Modifier
                 .width(24.dp)
-                .height(1.dp)
-                .background(Color(0xFF27395C)),
+                .height(tokens.elevation.dividerThickness)
+                .background(c.dividerSubtle),
         )
         Spacer(modifier = Modifier.width(14.dp))
         Text(
@@ -726,14 +652,14 @@ private fun SkipAuthRow(
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
             ),
-            color = AuthMutedText,
+            color = c.textMuted,
         )
         Spacer(modifier = Modifier.width(14.dp))
         Box(
             modifier = Modifier
                 .width(24.dp)
-                .height(1.dp)
-                .background(Color(0xFF27395C)),
+                .height(tokens.elevation.dividerThickness)
+                .background(c.dividerSubtle),
         )
     }
 }

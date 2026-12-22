@@ -242,7 +242,7 @@ fun EpisodeCommentsSection(
                 onOpenRules = viewModel::openRulesDialog,
             )
 
-            HorizontalDivider(color = KoriPalette.DividerSubtle)
+            com.example.ui.theme.StyledDivider()
 
             if (state.isBanned) {
                 Surface(

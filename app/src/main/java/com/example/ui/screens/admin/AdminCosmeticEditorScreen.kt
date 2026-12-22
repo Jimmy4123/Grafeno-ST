@@ -1622,13 +1622,9 @@ fun AdminCosmeticEditorScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text("Repetir en bucle", style = MaterialTheme.typography.labelMedium, color = KoriPalette.TextPrimary)
-                                        Switch(
+                                        com.example.ui.theme.StyledSwitch(
                                             checked = bannerAudio.loop,
                                             onCheckedChange = { loop -> bannerDraft = bannerDraft.copy(bannerAudio = bannerAudio.copy(loop = loop)) },
-                                            colors = SwitchDefaults.colors(
-                                                checkedThumbColor = presetTheme.onPrimaryAccent,
-                                                checkedTrackColor = presetTheme.primaryAccent,
-                                            ),
                                         )
                                     }
                                 }
@@ -1671,13 +1667,9 @@ fun AdminCosmeticEditorScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text("Visible en catálogo", style = MaterialTheme.typography.labelMedium, color = KoriPalette.TextPrimary)
-                            Switch(
+                            com.example.ui.theme.StyledSwitch(
                                 checked = activeFlag,
                                 onCheckedChange = { activeFlag = it },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = presetTheme.onPrimaryAccent,
-                                    checkedTrackColor = presetTheme.primaryAccent,
-                                ),
                             )
                         }
                         Row(
@@ -1686,13 +1678,9 @@ fun AdminCosmeticEditorScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text("Destacado arriba", style = MaterialTheme.typography.labelMedium, color = KoriPalette.TextPrimary)
-                            Switch(
+                            com.example.ui.theme.StyledSwitch(
                                 checked = featuredFlag,
                                 onCheckedChange = { featuredFlag = it },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = presetTheme.onPrimaryAccent,
-                                    checkedTrackColor = presetTheme.primaryAccent,
-                                ),
                             )
                         }
 

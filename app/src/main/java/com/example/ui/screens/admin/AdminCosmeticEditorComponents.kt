@@ -30,8 +30,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -343,16 +341,12 @@ internal fun AdminMediaUrlInputField(
                         color = KoriPalette.TextSecondary,
                     )
                 }
-                Switch(
+                com.example.ui.theme.StyledSwitch(
                     checked = videoHintActive,
                     onCheckedChange = { enabled ->
                         val base = analysis.resolvedUrl ?: value.trim()
                         onValueChange(MediaUrlNormalizer.applyVideoHint(base, enabled))
                     },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = presetTheme.onPrimaryAccent,
-                        checkedTrackColor = presetTheme.primaryAccent,
-                    ),
                 )
             }
         }

@@ -174,7 +174,7 @@ private fun AdminEventsFilteredList(
             filtered.forEach { event ->
                 var confirmDelete by remember(event.eventId) { mutableStateOf(false) }
                 if (confirmDelete) {
-                    AlertDialog(
+                    com.example.ui.theme.StyledAlertDialog(
                         onDismissRequest = { confirmDelete = false },
                         title = { Text("Eliminar evento") },
                         text = { Text("¿Eliminar el evento \"${event.title}\"?") },
@@ -511,10 +511,9 @@ private fun AdminEventComposerCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Activo (habilitado)", style = MaterialTheme.typography.labelMedium, color = KoriPalette.TextPrimary)
-                Switch(
+                com.example.ui.theme.StyledSwitch(
                     checked = active,
                     onCheckedChange = { active = it },
-                    colors = SwitchDefaults.colors(checkedThumbColor = presetTheme.onPrimaryAccent, checkedTrackColor = presetTheme.primaryAccent),
                 )
             }
 
@@ -524,10 +523,9 @@ private fun AdminEventComposerCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Fijar arriba en Inicio/Perfil", style = MaterialTheme.typography.labelMedium, color = KoriPalette.TextPrimary)
-                Switch(
+                com.example.ui.theme.StyledSwitch(
                     checked = pinned,
                     onCheckedChange = { pinned = it },
-                    colors = SwitchDefaults.colors(checkedThumbColor = presetTheme.onPrimaryAccent, checkedTrackColor = presetTheme.primaryAccent),
                 )
             }
 

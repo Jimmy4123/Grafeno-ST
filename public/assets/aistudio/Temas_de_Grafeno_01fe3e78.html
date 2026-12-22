@@ -1,0 +1,60 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Temas de Grafeno</title>
+<meta name="claude:search" content="Vista previa de cinco identidades visuales para Grafeno, una app de streaming. Se cambia de tema, paleta y modo claro u oscuro y cambian formas, dock, botones, paneles, avisos y movimiento.">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700&family=Space+Grotesk:wght@500;700&family=Plus+Jakarta+Sans:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}*{box-sizing:border-box}
+body{margin:0;background:#8883;font-family:Inter,sans-serif}main{max-width:420px;margin:auto;padding:12px}
+.ctl{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}button{font:inherit;cursor:pointer;border:1px solid #8886;background:none;color:inherit;border-radius:8px;padding:7px 10px}
+.ctl button{background:Canvas;color:CanvasText}.ctl [aria-pressed=true]{background:CanvasText;color:Canvas}
+#app{position:relative;height:600px;overflow:hidden;border-radius:30px;background:var(--bg);color:var(--tx);padding:18px 16px;--e:cubic-bezier(.3,1.5,.5,1);--d:.45s}
+h2{margin:0 0 12px;font-size:22px}small{color:var(--sub)}
+.hero{height:170px;padding:14px;display:flex;flex-direction:column;justify-content:flex-end;background:linear-gradient(150deg,color-mix(in srgb,var(--p) 40%,var(--s)),color-mix(in srgb,var(--p2) 30%,var(--s)));border-radius:30px}
+.acts{display:flex;gap:10px;margin-top:10px}.b{border:0;border-radius:99px;padding:11px 18px;font-weight:700;background:var(--p);color:var(--on);transition:transform var(--d) var(--e),box-shadow .07s}.b+.b{background:#8883;color:var(--tx)}.b:active{transform:scale(.92)}
+.row{display:flex;gap:12px;align-items:center;margin-top:12px;padding:10px;background:var(--s);border-radius:22px}.row i{width:54px;height:40px;border-radius:14px;background:var(--p2);opacity:.6}
+#dock{position:absolute;left:18px;right:18px;bottom:16px;display:flex;padding:6px;background:var(--s);border-radius:99px;box-shadow:0 10px 30px #0005}
+#dock button{flex:1;border:0;position:relative;z-index:1;font-size:19px;height:50px;padding:0;color:var(--sub)}#dock span{display:block;font-size:10px}#dock .on{color:var(--p)}
+#ind{position:absolute;top:6px;height:50px;left:0;border-radius:99px;background:color-mix(in srgb,var(--p) 22%,transparent);transition:all var(--d) var(--e)}
+#note{position:absolute;top:12px;left:60px;right:60px;padding:12px 16px;text-align:center;background:var(--s);border-radius:99px;box-shadow:0 8px 24px #0006;z-index:3;transform:translateY(-200%);visibility:hidden;transition:all var(--d) var(--e)}#note.show{transform:none;visibility:visible}
+#fab{display:none}
+[data-t=glass] :is(.row,#dock,#note){background:color-mix(in srgb,var(--s) 80%,transparent);backdrop-filter:blur(20px);border:1px solid #fff4}
+[data-t=neo]{font-family:'Space Grotesk';--d:.07s;--e:linear;border-radius:12px!important}
+[data-t=neo] :is(.hero,.row,.b,#note,.row i){border:3px solid var(--tx);border-radius:4px;box-shadow:5px 5px 0 var(--tx)}
+[data-t=neo] .hero{background:var(--p2);color:#000}[data-t=neo] .hero small{color:#000}[data-t=neo] .b+.b{background:var(--s)}[data-t=neo] .b:active{transform:translate(5px,5px);box-shadow:none}
+[data-t=neo] #dock{left:0;right:0;bottom:0;border-radius:0;border-top:3px solid var(--tx);padding:0;box-shadow:none}[data-t=neo] #ind{top:0;border-radius:0;background:var(--p)}[data-t=neo] #dock button{height:62px}[data-t=neo] #dock .on{color:var(--on)}
+[data-t=neo] #note{left:12px;right:16px;text-align:left;rotate:-1.5deg;background:var(--p);color:var(--on)}
+[data-t=m3]{font-family:'Plus Jakarta Sans';--e:cubic-bezier(.2,0,0,1);--d:.4s}
+[data-t=m3] .hero{border-radius:28px 28px 8px 8px}[data-t=m3] .row{border-radius:8px;margin-top:3px}[data-t=m3] .b{border-radius:16px}
+[data-t=m3] #dock{left:0;right:0;bottom:0;border-radius:0;box-shadow:none;height:80px;padding:8px 6px}[data-t=m3] #ind{top:10px;height:30px}
+[data-t=m3] #note{top:auto;bottom:92px;left:12px;right:12px;border-radius:8px;text-align:left;background:var(--tx);color:var(--bg);transform:translateY(400%)}[data-t=m3] #note.show{transform:none}
+[data-t=m3] #fab{display:block;position:absolute;right:16px;bottom:148px;border:0;border-radius:18px;padding:16px 20px;background:var(--p);color:var(--on);font-weight:700}
+[data-t=holo]{font-family:'Space Grotesk';--e:cubic-bezier(.18,.95,.3,1);--d:.35s}
+[data-t=holo] :is(.hero,.row,.b,#note){border-radius:0;clip-path:polygon(14px 0,100% 0,100% calc(100% - 14px),calc(100% - 14px) 100%,0 100%,0 14px)}
+[data-t=holo] :is(.row,#note){border-left:3px solid var(--p);background:linear-gradient(110deg,var(--s),color-mix(in srgb,var(--p2) 18%,var(--s)))}
+[data-t=holo] #dock{background:none;box-shadow:none;gap:10px}[data-t=holo] #dock button{background:var(--s);border-radius:16px;box-shadow:0 0 0 1px var(--p2)}[data-t=holo] #dock .on{transform:translateY(-12px);box-shadow:0 8px 22px var(--p);transition:.35s var(--e)}[data-t=holo] #ind{display:none}
+[data-t=holo] #note{left:14px;right:14px;text-align:left;transform:translateX(120%)}[data-t=holo] #note.show{transform:none}
+[data-t=obsidian]{--e:cubic-bezier(.4,0,.1,1);--d:.28s;border-radius:18px!important}
+[data-t=obsidian] .hero{margin:0 -16px;height:200px;border-radius:0;border-bottom:1px solid var(--p)}[data-t=obsidian] .row{background:none;border-radius:0;border-bottom:1px solid #8884;margin:0;padding:14px 0}[data-t=obsidian] .row i{border-radius:2px}
+[data-t=obsidian] .b{border-radius:4px;box-shadow:inset 0 1px #fff6}[data-t=obsidian] .b:active{transform:translateY(1px)}
+[data-t=obsidian] #dock{left:0;right:0;bottom:0;border-radius:0;box-shadow:0 -1px #8885;padding:4px}[data-t=obsidian] #ind{top:0;height:2px;border-radius:0;background:var(--p)}[data-t=obsidian] #dock span{display:none}[data-t=obsidian] #dock .on span{display:block}
+[data-t=obsidian] #note{top:0;left:0;right:0;border-radius:0;border-bottom:2px solid var(--p);text-align:left}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style></head><body><main>
+<div class="ctl" id="th"></div><div class="ctl" id="pa"></div>
+<div id="app"><div id="note" role="status">✓ Añadido a tu lista</div><h2>Grafeno</h2>
+<div class="hero"><b>Episodio 12</b><small>Continúa en 08:41</small><div class="acts"><button class="b">▶ Reproducir</button><button class="b" id="add">＋ Mi lista</button></div></div>
+<div class="row"><i></i><div><b>Episodio 13</b><br><small>24 min</small></div></div><div class="row"><i></i><div><b>Episodio 14</b><br><small>23 min</small></div></div>
+<button id="fab">▶ Continuar</button><nav id="dock"><div id="ind"></div></nav></div></main>
+<script>
+const D={"glass": {"p": [["Glaciar", "#56CEFF", "#041C2B", "#A78BFF", "#0064C8", "#FFFFFF", "#5B3BC4"], ["Aurora", "#3CE3BA", "#03211B", "#68B0FF", "#047457", "#FFFFFF", "#1D4ED8"], ["Prisma", "#B79EFF", "#180A3C", "#4EDCE4", "#6228C4", "#FFFFFF", "#0C748C"], ["Solaris", "#FFC159", "#291800", "#FF8FA6", "#A34C04", "#FFFFFF", "#AE1B42"]], "dark": ["#071221", "#1E354E", "#F3F8FD", "#B3C6D9"], "light": ["#F0F4FA", "#F4F8FE", "#0D1B2A", "#354A60"]}, "neo": {"p": [["Voltio", "#C6FF00", "#0B0B0D", "#FF6B81", "#FFD60A", "#0B0B0D", "#FF4D6D"], ["Cobalto", "#56C2FF", "#0B0B0D", "#FFA52E", "#1D4ED8", "#FFFFFF", "#FF8811"], ["Carmesí", "#FF5C8A", "#0B0B0D", "#FFE047", "#C81442", "#FFFFFF", "#FFD426"], ["Jade", "#4AF2A1", "#0B0B0D", "#C19EFF", "#10B981", "#0B0B0D", "#7C3AED"]], "dark": ["#111114", "#2E2E36", "#F5F5EE", "#D0D0C6"], "light": ["#FFFBF0", "#FFF2CC", "#0B0B0D", "#28282D"]}, "m3": {"p": [["Zafiro", "#96BDFB", "#072554", "#7CD4C8", "#2457D6", "#FFFFFF", "#00796B"], ["Salvia", "#8CD6A6", "#062E18", "#E0C592", "#1B6B43", "#FFFFFF", "#7A5410"], ["Terracota", "#FFB59B", "#421204", "#8CD2D8", "#9F3D22", "#FFFFFF", "#166972"], ["Amatista", "#D0BCFF", "#2B125E", "#F2B8C8", "#6046A6", "#FFFFFF", "#8C3B58"]], "dark": ["#0F1218", "#29303E", "#EAEFF7", "#B3BCCB"], "light": ["#F4F6FA", "#E4E9F3", "#171B26", "#424B61"]}, "holo": {"p": [["Aurora", "#4BE8FF", "#031B24", "#9F86FF", "#00649E", "#FFFFFF", "#5634C4"], ["Spectrum", "#5EB8FF", "#041A33", "#E578C8", "#1C4EC4", "#FFFFFF", "#9B1D77"], ["Polar", "#CDE6FF", "#091A2E", "#8BD8EA", "#28507A", "#FFFFFF", "#1D6274"], ["Nebula", "#B594FF", "#1C0A42", "#FF79B8", "#5D2CC2", "#FFFFFF", "#A61B60"]], "dark": ["#060913", "#18233E", "#EEF4FF", "#B4C3DC"], "light": ["#E9EFF9", "#FFFFFF", "#0E1626", "#37445C"]}, "obsidian": {"p": [["Obsidian Silver", "#D8DEE6", "#101215", "#9BA6B5", "#39414D", "#FFFFFF", "#525C6A"], ["Titanium Blue", "#7EB0E2", "#0A1624", "#B1BFCE", "#245080", "#FFFFFF", "#47586B"], ["Champagne", "#D9BC8C", "#1F170B", "#A6ABB5", "#6B4C1A", "#FFFFFF", "#4E5661"], ["Ruby", "#E67387", "#24070D", "#BBA8AE", "#961A36", "#FFFFFF", "#5C454D"]], "dark": ["#0D0F12", "#252A32", "#F0F3F7", "#B4BCC7"], "light": ["#E7EAEE", "#E3E7EC", "#15181C", "#3B424B"]}},N={glass:'Cristal',neo:'Neobrutal',m3:'Material 3',holo:'Holográfico',obsidian:'Obsidiana'},$=i=>document.getElementById(i);
+let t='glass',p=0,dark=true,tab=0,tm;
+const tabs=[['⌂','Inicio'],['⌕','Buscar'],['▤','Colección'],['▥','Datos'],['☺','Perfil']].map(([a,b],i)=>{const e=document.createElement('button');e.innerHTML=a+'<span>'+b+'</span>';e.onclick=()=>{tab=i;move()};$('dock').append(e);return e});
+function move(){tabs.forEach((e,i)=>{e.classList.toggle('on',i===tab);e.setAttribute('aria-current',i===tab)});const e=tabs[tab];$('ind').style.left=e.offsetLeft+'px';$('ind').style.width=e.offsetWidth+'px'}
+function btn(box,text,on,fn){const e=document.createElement('button');e.textContent=text;e.setAttribute('aria-pressed',on);e.onclick=fn;$(box).append(e)}
+function draw(){const s=D[t],c=s[dark?'dark':'light'],q=s.p[p],o=dark?1:4,a=$('app');a.dataset.t=t;
+['bg','s','tx','sub'].forEach((k,i)=>a.style.setProperty('--'+k,c[i]));['p','on','p2'].forEach((k,i)=>a.style.setProperty('--'+k,q[o+i]));
+$('th').textContent='';$('pa').textContent='';for(const k in N)btn('th',N[k],k===t,()=>{t=k;p=0;draw()});
+s.p.forEach((x,i)=>btn('pa',x[0],i===p,()=>{p=i;draw()}));btn('pa',dark?'Ver claro':'Ver oscuro',false,()=>{dark=!dark;draw()});
+$('note').classList.remove('show');requestAnimationFrame(move);setTimeout(move,450)}
+$('add').onclick=()=>{$('note').classList.add('show');clearTimeout(tm);tm=setTimeout(()=>$('note').classList.remove('show'),3000)};
+addEventListener('resize',move);draw();
+</script></body></html>

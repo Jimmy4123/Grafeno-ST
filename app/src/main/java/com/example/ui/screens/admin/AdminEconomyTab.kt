@@ -434,13 +434,9 @@ private fun AdminEconomyConfigCard(
                                     color = KoriPalette.TextSecondary,
                                 )
                             }
-                            Switch(
+                            com.example.ui.theme.StyledSwitch(
                                 checked = multiplierActive,
                                 onCheckedChange = { multiplierActive = it },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = presetTheme.onPrimaryAccent,
-                                    checkedTrackColor = KoriPalette.BadgeAmber,
-                                ),
                             )
                         }
                         if (multiplierActive) {

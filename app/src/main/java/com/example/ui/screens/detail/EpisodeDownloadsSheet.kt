@@ -132,7 +132,7 @@ fun EpisodeDownloadsSheet(
                 }
             }
 
-            HorizontalDivider(color = KoriPalette.DividerSubtle)
+            com.example.ui.theme.StyledDivider()
 
             when {
                 state.isLoading -> {

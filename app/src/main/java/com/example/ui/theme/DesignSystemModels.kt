@@ -269,6 +269,67 @@ data class DesignMotionTokens(
     val chromeVisibilitySpec: FiniteAnimationSpec<Float>,
 )
 
+enum class DockLayoutMode {
+    FLOATING_CAPSULE,
+    DOCKED_FLUSH,
+    M3_NAV_BAR,
+    FLOATING_ISLANDS,
+    FLAT_HAIRLINE,
+}
+
+enum class NotificationLayoutMode {
+    TOP_ISLAND,
+    TILTED_STICKER,
+    BOTTOM_SNACKBAR,
+    SIDE_PANEL,
+    TOP_BANNER,
+}
+
+enum class HeroLayoutMode {
+    LAYERED_CARD,
+    BLOCK_POSTER,
+    ASYMMETRIC_EXPRESSIVE,
+    CHAMFERED_FRAME,
+    FULL_BLEED_EDITORIAL,
+}
+
+@Immutable
+data class DesignSpacingTokens(
+    val screenHorizontal: Dp,
+    val screenVertical: Dp,
+    val sectionGap: Dp,
+    val cardGap: Dp,
+    val cardPadding: Dp,
+    val cardCompactPadding: Dp,
+    val panelPadding: Dp,
+    val listRowHorizontal: Dp,
+    val listRowVertical: Dp,
+    val topBarHeight: Dp,
+    val densityScale: Float,
+)
+
+@Immutable
+data class DesignLayoutTokens(
+    val dockMode: DockLayoutMode,
+    val notificationMode: NotificationLayoutMode,
+    val heroMode: HeroLayoutMode,
+    val heroCornerShape: CornerBasedShape,
+    val dockHeight: Dp,
+    val showContinueFab: Boolean,
+    val showEditorialDividers: Boolean,
+    val notificationTiltDegrees: Float,
+)
+
+@Immutable
+data class DesignLightingTokens(
+    val noBlurSurfaceAlphaDark: Float,
+    val noBlurSurfaceAlphaLight: Float,
+    val sheenIntensity: Float,
+    val iridescentStrength: Float,
+    val metallicHighlightStrength: Float,
+    val ambientGlowIntensity: Float,
+)
+
 @Immutable
 data class AppDesignTokens(
     val selection: ThemeSelection,
@@ -280,6 +341,9 @@ data class AppDesignTokens(
     val elevation: DesignElevationTokens,
     val motion: DesignMotionTokens,
     val typography: Typography,
+    val spacing: DesignSpacingTokens,
+    val layout: DesignLayoutTokens,
+    val lighting: DesignLightingTokens,
 ) {
     val style: AppVisualStyle get() = selection.style
     val mode: ThemeMode get() = selection.mode

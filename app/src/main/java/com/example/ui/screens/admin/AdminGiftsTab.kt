@@ -197,7 +197,7 @@ fun LazyListScope.adminGiftsTabItems(
             var confirmReset by remember(grant.userId) { mutableStateOf(false) }
 
             if (confirmReset) {
-                AlertDialog(
+                com.example.ui.theme.StyledAlertDialog(
                     onDismissRequest = { confirmReset = false },
                     title = { Text("Reiniciar puntos bonus") },
                     text = { Text("¿Dejar en 0 pts el saldo bonus de $matchedLabel?") },
@@ -302,7 +302,7 @@ private fun AdminGiftComposerCard(
     }
 
     pendingMassConfirm?.let { (message, onConfirm) ->
-        AlertDialog(
+        com.example.ui.theme.StyledAlertDialog(
             onDismissRequest = { pendingMassConfirm = null },
             title = { Text("Confirmar envío") },
             text = { Text(message) },

@@ -124,7 +124,7 @@ fun LazyListScope.adminCatalogTabItems(
             val isStarter = StarterCosmeticsCatalog.storeStarterItems.any { it.itemId == item.itemId }
             var confirmDelete by remember(item.itemId) { mutableStateOf(false) }
             if (confirmDelete) {
-                androidx.compose.material3.AlertDialog(
+                com.example.ui.theme.StyledAlertDialog(
                     onDismissRequest = { confirmDelete = false },
                     title = { Text("Eliminar artículo") },
                     text = {

@@ -720,7 +720,7 @@ fun ProfileEditSheet(
                 }
             }
 
-            HorizontalDivider(color = KoriPalette.DividerSubtle)
+            com.example.ui.theme.StyledDivider()
 
             // Public library privacy
             Row(
@@ -751,14 +751,10 @@ fun ProfileEditSheet(
                         )
                     }
                 }
-                Switch(
+                com.example.ui.theme.StyledSwitch(
                     checked = showPublicLibrary,
                     onCheckedChange = { showPublicLibrary = it },
                     modifier = Modifier.testTag("toggle_public_library"),
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = presetTheme.onPrimaryAccent,
-                        checkedTrackColor = presetTheme.primaryAccent,
-                    ),
                 )
             }
 

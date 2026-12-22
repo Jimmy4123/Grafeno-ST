@@ -83,6 +83,7 @@ import com.example.ui.theme.AppDesignTokens
 import com.example.ui.theme.AppVisualStyle
 import com.example.ui.theme.buildIridescentBorderBrush
 import com.example.ui.theme.buildMetallicBorderBrush
+import com.example.ui.theme.navigationLabelFontForStyle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -364,9 +365,44 @@ internal fun DrawScope.drawLiquidIndicator(
         AppVisualStyle.NEOBRUTALISM -> tokens.colors.primaryAccent
         else -> tokens.colors.activePillBg
     }
+
+    // Obsidian horizontal bar: crisp 2 dp top indicator line across the active tab slot
+    if (tokens.style == AppVisualStyle.OBSIDIAN && !vertical) {
+        val barH = 2.dp.toPx()
+        val inset = (pillSize.width * 0.18f).coerceAtMost(14.dp.toPx())
+        drawRect(
+            color = tokens.colors.primaryAccent,
+            topLeft = Offset(offsetX + inset, 0f),
+            size = Size((pillSize.width - inset * 2f).coerceAtLeast(12.dp.toPx()), barH),
+        )
+        drawRect(
+            color = tokens.colors.primaryAccent.copy(alpha = if (tokens.isDark) 0.10f else 0.08f),
+            topLeft = Offset(offsetX, barH),
+            size = Size(pillSize.width, (pillSize.height - barH).coerceAtLeast(0f)),
+        )
+        return
+    }
+
+    // Material 3 horizontal bar: compact 64x32 dp capsule pill indicator centered directly on the icon
+    if (tokens.style == AppVisualStyle.MATERIAL_3 && !vertical) {
+        val m3W = (pillSize.width * 0.80f).coerceIn(48.dp.toPx(), 64.dp.toPx())
+        val m3H = 32.dp.toPx().coerceAtMost(size.height * 0.65f)
+        val cx = offsetX + (pillSize.width - m3W) * 0.5f
+        val labelLines = if (density.fontScale > 1.3f) 2 else 1
+        val labelHeightPx = with(density) { (13.sp * labelLines).toPx() }
+        val columnHeightPx = 20.dp.toPx() + 2.dp.toPx() + labelHeightPx
+        val iconCenterY = (size.height - columnHeightPx) * 0.5f + 10.dp.toPx()
+        val topY = (iconCenterY - m3H * 0.5f).coerceIn(0f, (size.height - m3H).coerceAtLeast(0f))
+        val m3Outline = CircleShape.createOutline(Size(m3W, m3H), layoutDirection, density)
+        translate(left = cx, top = topY) {
+            drawOutline(outline = m3Outline, color = bg)
+        }
+        return
+    }
+
     val outline = itemShape.createOutline(pillSize, layoutDirection, density)
 
-    // Holographic style: soft radial glow tracking the indicator's live center across the bar
+    // Holographic style (vertical rail): soft radial glow tracking the indicator's live center
     if (tokens.style == AppVisualStyle.HOLOGRAPHIC) {
         val center = Offset(offsetX + pillSize.width * 0.5f, offsetY + pillSize.height * 0.5f)
         val radius = maxOf(pillSize.width, pillSize.height) * 1.15f
@@ -413,6 +449,100 @@ internal fun DrawScope.drawLiquidIndicator(
                 style = Stroke(width = borderWidth),
             )
         }
+    }
+}
+
+/**
+ * Individual floating chamfered dock island used exclusively by the Holographic UI theme.
+ * Selected island elevates upward with an iridescent border and soft accent glow.
+ */
+@Composable
+internal fun HolographicDockIsland(
+    tab: TopLevelTab,
+    isSelected: Boolean,
+    isPressed: Boolean,
+    badge: DockBadge?,
+    tokens: AppDesignTokens,
+    onSelect: () -> Unit,
+    onLongPress: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val elevationShift by animateFloatAsState(
+        targetValue = when {
+            tokens.reducedMotion -> 0f
+            isPressed -> 1f
+            isSelected -> -5f
+            else -> 0f
+        },
+        animationSpec = tokens.motion.spatialFastSpec,
+        label = "holo_island_shift_${tab.name}",
+    )
+    val islandShape = tokens.shapes.dockItem
+    val borderBrush = remember(
+        tokens.isDark,
+        tokens.colors.primaryAccent,
+        tokens.colors.secondaryAccent,
+        tokens.colors.specularTop,
+        isSelected,
+    ) {
+        buildIridescentBorderBrush(
+            primary = tokens.colors.primaryAccent,
+            secondary = tokens.colors.secondaryAccent,
+            specular = tokens.colors.specularTop,
+            isDark = tokens.isDark,
+            emphasized = isSelected,
+        )
+    }
+    val islandBg by animateColorAsState(
+        targetValue = if (isSelected) {
+            tokens.colors.activePillBg.copy(alpha = if (tokens.isDark) 0.96f else 0.98f)
+        } else {
+            tokens.colors.floatingGlassTint
+        },
+        animationSpec = tokens.motion.colorEffectSpec,
+        label = "holo_island_bg_${tab.name}",
+    )
+    val density = LocalDensity.current
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                translationY = with(density) { elevationShift.dp.toPx() }
+            }
+            .clip(islandShape)
+            .background(islandBg, islandShape)
+            .drawBehind {
+                if (isSelected) {
+                    val glow = Brush.radialGradient(
+                        colors = listOf(
+                            tokens.colors.primaryAccent.copy(alpha = if (tokens.isDark) 0.34f else 0.22f),
+                            tokens.colors.secondaryAccent.copy(alpha = if (tokens.isDark) 0.14f else 0.08f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width * 0.5f, size.height * 0.5f),
+                        radius = size.maxDimension * 0.85f,
+                    )
+                    drawRect(brush = glow)
+                }
+            }
+            .border(
+                width = if (isSelected) tokens.elevation.borderWidthSelected else tokens.elevation.borderWidth,
+                brush = borderBrush,
+                shape = islandShape,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        DockItem(
+            tab = tab,
+            isSelected = isSelected,
+            isPressed = isPressed,
+            badge = badge,
+            compactVertical = false,
+            tokens = tokens,
+            onSelect = onSelect,
+            onLongPress = onLongPress,
+            modifier = Modifier.heightIn(min = 56.dp),
+        )
     }
 }
 
@@ -542,9 +672,11 @@ internal fun DockItem(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = if (compactVertical) 9.5.sp else 10.sp,
-                    lineHeight = 12.sp,
+                    fontFamily = navigationLabelFontForStyle(tokens.style),
+                    fontSize = if (compactVertical) 10.sp else 11.sp,
+                    lineHeight = 13.sp,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    letterSpacing = (-0.1).sp,
                 ),
                 color = tint,
                 maxLines = if (fontScale > 1.3f) 2 else 1,

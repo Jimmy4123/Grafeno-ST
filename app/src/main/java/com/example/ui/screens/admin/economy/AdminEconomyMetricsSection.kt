@@ -232,7 +232,7 @@ fun AdminEconomyMetricsSection(
                             )
                         }
                         if (idx < flaggedGifts.take(15).lastIndex) {
-                            HorizontalDivider(color = design.colors.dividerSubtle.copy(alpha = 0.35f))
+                            com.example.ui.theme.StyledDivider(color = design.colors.dividerSubtle.copy(alpha = 0.35f))
                         }
                     }
                 }
@@ -305,7 +305,7 @@ fun AdminEconomyMetricsSection(
                             )
                         }
                         if (idx < adjustments.take(15).lastIndex) {
-                            HorizontalDivider(color = design.colors.dividerSubtle.copy(alpha = 0.35f))
+                            com.example.ui.theme.StyledDivider(color = design.colors.dividerSubtle.copy(alpha = 0.35f))
                         }
                     }
                 }

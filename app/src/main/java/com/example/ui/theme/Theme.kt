@@ -7,9 +7,31 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.example.BuildConfig
 import com.example.core.device.rememberPrefersReducedMotion
+
+/**
+ * Debug-only comparison flag allowing developers to toggle between the previous
+ * flat presentation and the evolved per-style system. Inert in release builds.
+ */
+object DesignComparisonController {
+    private var _useLegacyDesign by mutableStateOf(false)
+
+    var useLegacyDesign: Boolean
+        get() = BuildConfig.DEBUG && _useLegacyDesign
+        set(value) {
+            if (BuildConfig.DEBUG) {
+                _useLegacyDesign = value
+            }
+        }
+}
+
+val LocalLegacyDesignComparison = staticCompositionLocalOf { false }
 
 fun buildDesignTokens(
     selection: ThemeSelection,
@@ -27,6 +49,9 @@ fun buildDesignTokens(
         elevation = elevationTokensFor(selection.style),
         motion = motionTokensForStyle(selection.style, reducedMotion = reducedMotion),
         typography = typographyForStyle(selection.style),
+        spacing = spacingTokensFor(selection.style),
+        layout = layoutTokensFor(selection.style),
+        lighting = lightingTokensFor(selection.style),
     )
 }
 
@@ -36,7 +61,7 @@ val LocalAppDesign = staticCompositionLocalOf { DefaultDarkTokens }
 
 /**
  * Alias synchronized with [LocalAppDesign] so existing screens seamlessly
- * pick up colors, borders, palettes, and surfaces for all 3 styles and Light/Dark modes.
+ * pick up colors, borders, palettes, and surfaces for all 5 styles and Light/Dark modes.
  */
 val LocalArcticTheme = LocalAppDesign
 
@@ -58,12 +83,22 @@ fun KoriAnimeTheme(
     val systemReducedMotion = rememberPrefersReducedMotion()
     val reducedMotion = reducedMotionOverride ?: systemReducedMotion
 
-    val tokens = remember(selection, isDark, reducedMotion) {
-        buildDesignTokens(
+    val legacyComparison = DesignComparisonController.useLegacyDesign
+    val tokens = remember(selection, isDark, reducedMotion, legacyComparison) {
+        val base = buildDesignTokens(
             selection = selection,
             isDark = isDark,
             reducedMotion = reducedMotion,
         )
+        if (legacyComparison && BuildConfig.DEBUG) {
+            base.copy(
+                layout = layoutTokensFor(AppVisualStyle.GLASSMORPHISM),
+                shapes = shapeTokensFor(AppVisualStyle.GLASSMORPHISM),
+                spacing = spacingTokensFor(AppVisualStyle.GLASSMORPHISM),
+            )
+        } else {
+            base
+        }
     }
     val c = tokens.colors
     val colorScheme = remember(tokens) {
@@ -135,6 +170,7 @@ fun KoriAnimeTheme(
 
     CompositionLocalProvider(
         LocalAppDesign provides tokens,
+        LocalLegacyDesignComparison provides legacyComparison,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

@@ -256,10 +256,9 @@ private fun AdminRedeemCodeComposerCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Sin fecha de expiración", style = MaterialTheme.typography.labelMedium, color = KoriPalette.TextPrimary)
-                Switch(
+                com.example.ui.theme.StyledSwitch(
                     checked = neverExpires,
                     onCheckedChange = { neverExpires = it },
-                    colors = SwitchDefaults.colors(checkedThumbColor = presetTheme.onPrimaryAccent, checkedTrackColor = presetTheme.primaryAccent),
                 )
             }
 
@@ -282,10 +281,9 @@ private fun AdminRedeemCodeComposerCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Código activo", style = MaterialTheme.typography.labelMedium, color = KoriPalette.TextPrimary)
-                Switch(
+                com.example.ui.theme.StyledSwitch(
                     checked = active,
                     onCheckedChange = { active = it },
-                    colors = SwitchDefaults.colors(checkedThumbColor = presetTheme.onPrimaryAccent, checkedTrackColor = presetTheme.primaryAccent),
                 )
             }
 
@@ -433,7 +431,7 @@ private fun AdminRedeemCodeRow(
     }
 
     if (confirmDelete) {
-        AlertDialog(
+        com.example.ui.theme.StyledAlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Eliminar código") },
             text = { Text("¿Eliminar permanentemente el código ${codeItem.code}?") },
@@ -455,7 +453,7 @@ private fun AdminRedeemCodeRow(
     }
 
     if (editing) {
-        AlertDialog(
+        com.example.ui.theme.StyledAlertDialog(
             onDismissRequest = { editing = false },
             title = { Text("Editar código") },
             text = {

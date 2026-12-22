@@ -68,8 +68,9 @@ import com.example.ui.theme.LocalAppDesign
  * Floating translucent top bar for Economía y Prestigio:
  * - Far left: back/exit circular pill (48.dp touch target)
  * - Right: floating pill containing a horizontal scrollable carousel of the 7 sections
- * Adapts to Glassmorphism (real optical backdrop blur), Neobrutalism (flat + hard shadow),
- * and Material Design 3 (tonal elevation + spring ripple).
+ * Adapts to all 5 visual styles: Glassmorphism (optical blur with opaque fallback),
+ * Neobrutalismo (flat + hard shadow), Material Design 3 (tonal elevation),
+ * Holographic UI (iridescent border), and Obsidian UI (metallic sheen).
  */
 @Composable
 fun EconomyFloatingHeader(
@@ -147,10 +148,15 @@ fun EconomyFloatingHeader(
         )
     }
 
-    val containerTint = remember(tokens.style, tokens.isDark, tokens.colors.floatingGlassTint) {
+    val hasBlur = backdropCapture?.layer != null
+    val containerTint = remember(tokens.style, tokens.isDark, tokens.colors.floatingGlassTint, hasBlur) {
         when (tokens.style) {
             AppVisualStyle.GLASSMORPHISM -> tokens.colors.floatingGlassTint.copy(
-                alpha = if (tokens.isDark) 0.62f else 0.68f,
+                alpha = if (hasBlur) {
+                    if (tokens.isDark) 0.62f else 0.68f
+                } else {
+                    if (tokens.isDark) 0.92f else 0.95f
+                },
             )
             AppVisualStyle.NEOBRUTALISM -> tokens.colors.floatingGlassTint
             AppVisualStyle.MATERIAL_3 -> tokens.colors.floatingGlassTint.copy(alpha = 0.92f)

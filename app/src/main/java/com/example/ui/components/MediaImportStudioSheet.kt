@@ -1370,7 +1370,7 @@ private fun AudioImportStudioBody(
                         onValueChange = { audio = audio.copy(volume = it).clamped() },
                     )
 
-                    HorizontalDivider(color = KoriPalette.DividerSubtle)
+                    com.example.ui.theme.StyledDivider()
 
                     Row(
                         modifier = Modifier
@@ -1385,13 +1385,9 @@ private fun AudioImportStudioBody(
                             style = MaterialTheme.typography.labelLarge,
                             color = KoriPalette.TextPrimary,
                         )
-                        Switch(
+                        com.example.ui.theme.StyledSwitch(
                             checked = audio.loop,
                             onCheckedChange = { audio = audio.copy(loop = it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = presetTheme.onPrimaryAccent,
-                                checkedTrackColor = presetTheme.primaryAccent,
-                            ),
                         )
                     }
                 }

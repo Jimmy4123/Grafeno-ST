@@ -200,7 +200,7 @@ private fun AdminRoleTemplatesSection(
     }
 
     pendingDelete?.let { tpl ->
-        AlertDialog(
+        com.example.ui.theme.StyledAlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text("Eliminar plantilla") },
             text = { Text("¿Eliminar la plantilla '${tpl.name}'? Las asignaciones existentes conservarán sus permisos actuales.") },
@@ -464,7 +464,7 @@ private fun AdminRoleAssignmentsSection(
     }
 
     pendingRevokeRole?.let { target ->
-        AlertDialog(
+        com.example.ui.theme.StyledAlertDialog(
             onDismissRequest = { pendingRevokeRole = null },
             title = { Text("Revocar rol delegado") },
             text = { Text("Se eliminarán los privilegios de ${target.displayLabel} (${target.email.ifBlank { target.userId }}).") },
@@ -996,13 +996,9 @@ private fun RoleToggleRow(
             color = KoriPalette.TextPrimary,
             modifier = Modifier.weight(1f),
         )
-        Switch(
+        com.example.ui.theme.StyledSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = presetTheme.onPrimaryAccent,
-                checkedTrackColor = presetTheme.primaryAccent,
-            ),
         )
     }
 }

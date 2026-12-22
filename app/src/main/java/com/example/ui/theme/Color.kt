@@ -7,8 +7,9 @@ import androidx.compose.ui.graphics.Color
 /**
  * Dynamic semantic color facade backed by the active [AppDesignTokens].
  * Reading any property inside a Composable automatically adapts to the active
- * visual style (Glassmorphism, Neobrutalism, Material Design 3), accent palette,
- * and luminance mode (Light, Dark, System) with verified contrast.
+ * visual style (Glassmorphism, Neobrutalismo, Material Design 3, Holographic UI,
+ * Obsidian UI), accent palette, and luminance mode (Light, Dark, System) with
+ * verified contrast.
  */
 object KoriPalette {
     val TextPrimary: Color
@@ -70,7 +71,7 @@ object KoriPalette {
     val MediaOverlaySurfaceSubtle: Color
         @Composable @ReadOnlyComposable get() = LocalAppDesign.current.colors.mediaOverlaySurfaceSubtle
 
-    /** Rim border for controls floating over artwork across all 3 styles. */
+    /** Rim border for controls floating over artwork across all 5 styles. */
     val MediaOverlayBorder: Color
         @Composable @ReadOnlyComposable get() = LocalAppDesign.current.colors.mediaOverlayBorder
 

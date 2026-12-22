@@ -246,18 +246,26 @@ class NavigationAndDockTest {
             ),
         )
 
-        // Search hides dock when IME keyboard is open
+        // All 5 top-level roots hide dock/rail when IME keyboard is open
         composeTestRule.runOnIdle {
-            navController.navigate(SearchRoute) {
-                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                launchSingleTop = true
-                restoreState = true
-            }
+            navController.popBackStack(HomeRoute, inclusive = false)
         }
         composeTestRule.waitForIdle()
-        assertEquals(TopLevelTab.SEARCH, NavigationPolicy.topLevelTabFor(navController.currentDestination))
-        assertTrue(NavigationPolicy.shouldShowChrome(navController.currentDestination, isImeVisible = false))
-        assertFalse(NavigationPolicy.shouldShowChrome(navController.currentDestination, isImeVisible = true))
+        for (tab in TopLevelTab.entries) {
+            if (tab != TopLevelTab.HOME) {
+                composeTestRule.runOnIdle {
+                    navController.navigate(tab.route) {
+                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
+                composeTestRule.waitForIdle()
+            }
+            assertEquals(tab, NavigationPolicy.topLevelTabFor(navController.currentDestination))
+            assertTrue("Dock must show on $tab without IME", NavigationPolicy.shouldShowChrome(navController.currentDestination, isImeVisible = false))
+            assertFalse("Dock must hide on $tab when IME is open", NavigationPolicy.shouldShowChrome(navController.currentDestination, isImeVisible = true))
+        }
 
         // Typed enum routes survive saveState bundle round-trip (process death simulation)
         composeTestRule.runOnIdle {

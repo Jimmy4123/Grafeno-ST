@@ -802,7 +802,7 @@ private fun KoriAnimeRoot(
                         onLongPressProfile = {
                             navigateSingleTopGuarded(SettingsRoute, "settings")
                         },
-                        isVisible = chromeVisible,
+                        isVisible = true,
                         badges = dockBadges,
                         modifier = Modifier
                             .align(Alignment.CenterStart)
@@ -824,10 +824,14 @@ private fun KoriAnimeRoot(
                 }
             }
 
+            val isBottomSnackbar = tokens.layout.notificationMode == com.example.ui.theme.NotificationLayoutMode.BOTTOM_SNACKBAR
+            val hasVisibleBottomDock = shouldShowChrome && !useRail && isChromeScrollVisible
             NotificationPillOverlay(
                 hub = app.container.notificationHub,
+                bottomInsetPadding = if (hasVisibleBottomDock) dockReservedPadding + 8.dp else 12.dp,
+                applyBottomNavBarInsets = !hasVisibleBottomDock,
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
+                    .align(if (isBottomSnackbar) Alignment.BottomCenter else Alignment.TopCenter)
                     .zIndex(50f),
             )
 

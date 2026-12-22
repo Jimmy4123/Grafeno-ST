@@ -166,6 +166,8 @@ class AppearanceSystemTest {
                     val tag = "${style.id}/${if (isDark) "dark" else "light"}/${palette.id}"
 
                     val surfaceBg = c.surface.compositeOver(c.bgMid)
+                    val elevatedBg = c.surfaceElevated.compositeOver(c.bgMid)
+                    val highBg = c.surfaceContainerHigh.compositeOver(c.bgMid)
                     val activePillEffective = c.activePillBg.compositeOver(surfaceBg)
 
                     fun check(name: String, ratio: Double, min: Double) {
@@ -177,8 +179,14 @@ class AppearanceSystemTest {
                     check("onPrimary/primary", DesignContrast.contrastRatio(c.onPrimaryAccent, c.primaryAccent), DesignContrast.WCAG_AA_NORMAL_TEXT)
                     check("onSecondary/secondary", DesignContrast.contrastRatio(c.onSecondaryAccent, c.secondaryAccent), DesignContrast.WCAG_AA_NORMAL_TEXT)
                     check("textPrimary/surface", DesignContrast.contrastRatio(c.textPrimary, surfaceBg), DesignContrast.WCAG_AA_NORMAL_TEXT)
+                    check("textPrimary/elevated", DesignContrast.contrastRatio(c.textPrimary, elevatedBg), DesignContrast.WCAG_AA_NORMAL_TEXT)
+                    check("textPrimary/high", DesignContrast.contrastRatio(c.textPrimary, highBg), DesignContrast.WCAG_AA_NORMAL_TEXT)
                     check("textSecondary/surface", DesignContrast.contrastRatio(c.textSecondary, surfaceBg), DesignContrast.WCAG_AA_NORMAL_TEXT)
-                    check("textMuted/surface", DesignContrast.contrastRatio(c.textMuted, surfaceBg), DesignContrast.WCAG_AA_LARGE_OR_UI)
+                    check("textSecondary/elevated", DesignContrast.contrastRatio(c.textSecondary, elevatedBg), DesignContrast.WCAG_AA_NORMAL_TEXT)
+                    check("textSecondary/high", DesignContrast.contrastRatio(c.textSecondary, highBg), DesignContrast.WCAG_AA_NORMAL_TEXT)
+                    check("textMuted/surface", DesignContrast.contrastRatio(c.textMuted, surfaceBg), DesignContrast.WCAG_AA_NORMAL_TEXT)
+                    check("textMuted/elevated", DesignContrast.contrastRatio(c.textMuted, elevatedBg), DesignContrast.WCAG_AA_NORMAL_TEXT)
+                    check("textMuted/high", DesignContrast.contrastRatio(c.textMuted, highBg), DesignContrast.WCAG_AA_NORMAL_TEXT)
                     check("accentText/surface", DesignContrast.contrastRatio(c.accentText, surfaceBg), DesignContrast.WCAG_AA_NORMAL_TEXT)
                     check("onActivePill/activePill", DesignContrast.contrastRatio(c.onActivePill, activePillEffective), DesignContrast.WCAG_AA_NORMAL_TEXT)
                     check("onError/errorRed", DesignContrast.contrastRatio(c.onError, c.errorRed), DesignContrast.WCAG_AA_NORMAL_TEXT)
@@ -417,4 +425,101 @@ class AppearanceSystemTest {
         assertEquals(StyleAccentPalettes.ObsidianRuby.id, observedPaletteId)
         assertEquals(true, observedReducedMotion)
     }
+
+    @Test
+    fun `spacing, layout, and lighting tokens transform each style structurally`() {
+        val glass = buildDesignTokens(ThemeSelection(AppVisualStyle.GLASSMORPHISM, ThemeMode.DARK), isDark = true)
+        val neo = buildDesignTokens(ThemeSelection(AppVisualStyle.NEOBRUTALISM, ThemeMode.LIGHT), isDark = false)
+        val m3 = buildDesignTokens(ThemeSelection(AppVisualStyle.MATERIAL_3, ThemeMode.DARK), isDark = true)
+        val holo = buildDesignTokens(ThemeSelection(AppVisualStyle.HOLOGRAPHIC, ThemeMode.DARK), isDark = true)
+        val obsidian = buildDesignTokens(ThemeSelection(AppVisualStyle.OBSIDIAN, ThemeMode.DARK), isDark = true)
+
+        assertEquals(com.example.ui.theme.DockLayoutMode.FLOATING_CAPSULE, glass.layout.dockMode)
+        assertEquals(com.example.ui.theme.DockLayoutMode.DOCKED_FLUSH, neo.layout.dockMode)
+        assertEquals(com.example.ui.theme.DockLayoutMode.M3_NAV_BAR, m3.layout.dockMode)
+        assertEquals(com.example.ui.theme.DockLayoutMode.FLOATING_ISLANDS, holo.layout.dockMode)
+        assertEquals(com.example.ui.theme.DockLayoutMode.FLAT_HAIRLINE, obsidian.layout.dockMode)
+
+        assertEquals(com.example.ui.theme.NotificationLayoutMode.TOP_ISLAND, glass.layout.notificationMode)
+        assertEquals(com.example.ui.theme.NotificationLayoutMode.TILTED_STICKER, neo.layout.notificationMode)
+        assertEquals(com.example.ui.theme.NotificationLayoutMode.BOTTOM_SNACKBAR, m3.layout.notificationMode)
+        assertEquals(com.example.ui.theme.NotificationLayoutMode.SIDE_PANEL, holo.layout.notificationMode)
+        assertEquals(com.example.ui.theme.NotificationLayoutMode.TOP_BANNER, obsidian.layout.notificationMode)
+
+        assertEquals(com.example.ui.theme.HeroLayoutMode.LAYERED_CARD, glass.layout.heroMode)
+        assertEquals(com.example.ui.theme.HeroLayoutMode.BLOCK_POSTER, neo.layout.heroMode)
+        assertEquals(com.example.ui.theme.HeroLayoutMode.ASYMMETRIC_EXPRESSIVE, m3.layout.heroMode)
+        assertEquals(com.example.ui.theme.HeroLayoutMode.CHAMFERED_FRAME, holo.layout.heroMode)
+        assertEquals(com.example.ui.theme.HeroLayoutMode.FULL_BLEED_EDITORIAL, obsidian.layout.heroMode)
+
+        // Material 3 is the only style displaying the extended Continue FAB
+        assertFalse(glass.layout.showContinueFab)
+        assertFalse(neo.layout.showContinueFab)
+        assertTrue(m3.layout.showContinueFab)
+        assertFalse(holo.layout.showContinueFab)
+        assertFalse(obsidian.layout.showContinueFab)
+
+        // Neobrutal is the only style with tilted sticker notifications
+        assertEquals(-1.5f, neo.layout.notificationTiltDegrees, 0.001f)
+        assertEquals(0f, glass.layout.notificationTiltDegrees, 0.001f)
+        assertEquals(0f, m3.layout.notificationTiltDegrees, 0.001f)
+        assertEquals(0f, holo.layout.notificationTiltDegrees, 0.001f)
+        assertEquals(0f, obsidian.layout.notificationTiltDegrees, 0.001f)
+
+        // Holographic uses real cut corners
+        assertTrue(holo.shapes.card is androidx.compose.foundation.shape.CutCornerShape)
+        assertTrue(holo.shapes.dialog is androidx.compose.foundation.shape.CutCornerShape)
+        assertTrue(holo.layout.heroCornerShape is androidx.compose.foundation.shape.CutCornerShape)
+
+        // Obsidian is editorial/dense with thin dividers
+        assertTrue(obsidian.layout.showEditorialDividers)
+        assertTrue(obsidian.spacing.sectionGap < glass.spacing.sectionGap)
+
+        // Glass no-blur fallback alphas stay opaque enough for readability
+        assertTrue(glass.lighting.noBlurSurfaceAlphaDark >= 0.88f)
+        assertTrue(glass.lighting.noBlurSurfaceAlphaLight >= 0.90f)
+    }
+
+    @Test
+    fun `design comparison controller respects BuildConfig DEBUG guard and swaps layout tokens`() {
+        val initial = com.example.ui.theme.DesignComparisonController.useLegacyDesign
+        var observedDockMode: com.example.ui.theme.DockLayoutMode? = null
+        var observedNotifMode: com.example.ui.theme.NotificationLayoutMode? = null
+        var observedShowFab: Boolean? = null
+        try {
+            com.example.ui.theme.DesignComparisonController.useLegacyDesign = true
+            assertEquals(
+                BuildConfig.DEBUG,
+                com.example.ui.theme.DesignComparisonController.useLegacyDesign,
+            )
+            composeTestRule.setContent {
+                KoriAnimeTheme(
+                    selection = ThemeSelection(AppVisualStyle.MATERIAL_3, ThemeMode.DARK),
+                    reducedMotionOverride = true,
+                ) {
+                    val design = LocalAppDesign.current
+                    observedDockMode = design.layout.dockMode
+                    observedNotifMode = design.layout.notificationMode
+                    observedShowFab = design.layout.showContinueFab
+                }
+            }
+            composeTestRule.waitForIdle()
+            if (BuildConfig.DEBUG) {
+                assertEquals(com.example.ui.theme.DockLayoutMode.FLOATING_CAPSULE, observedDockMode)
+                assertEquals(com.example.ui.theme.NotificationLayoutMode.TOP_ISLAND, observedNotifMode)
+                assertEquals(false, observedShowFab)
+            }
+            composeTestRule.runOnIdle {
+                com.example.ui.theme.DesignComparisonController.useLegacyDesign = false
+            }
+            composeTestRule.waitForIdle()
+            assertFalse(com.example.ui.theme.DesignComparisonController.useLegacyDesign)
+            assertEquals(com.example.ui.theme.DockLayoutMode.M3_NAV_BAR, observedDockMode)
+            assertEquals(com.example.ui.theme.NotificationLayoutMode.BOTTOM_SNACKBAR, observedNotifMode)
+            assertEquals(true, observedShowFab)
+        } finally {
+            com.example.ui.theme.DesignComparisonController.useLegacyDesign = initial
+        }
+    }
 }
+

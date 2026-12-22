@@ -87,14 +87,14 @@ object NavigationPolicy {
      * Controls whether the adaptive floating dock / vertical rail should be visible.
      * - Visible strictly on the 5 top-level destinations.
      * - Hidden on all detail, player, settings, studio, economy, public profile, and admin routes.
-     * - Hidden on [SearchRoute] while the IME software keyboard is visible.
+     * - Hidden while the IME software keyboard is visible on any top-level destination.
      */
     fun shouldShowChrome(
         destination: NavDestination?,
         isImeVisible: Boolean,
     ): Boolean {
-        val tab = topLevelTabFor(destination) ?: return false
-        if (tab == TopLevelTab.SEARCH && isImeVisible) return false
+        topLevelTabFor(destination) ?: return false
+        if (isImeVisible) return false
         return true
     }
 

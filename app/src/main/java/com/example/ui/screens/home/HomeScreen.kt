@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -45,19 +46,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.example.ui.theme.StyledButton
+import com.example.ui.theme.StyledOutlinedButton
+import com.example.ui.theme.StyledProgressRing
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -183,7 +187,7 @@ fun HomeScreen(
                             top = 0.dp,
                             bottom = contentBottomPadding + 20.dp,
                         ),
-                        verticalArrangement = Arrangement.spacedBy(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(design.spacing.sectionGap),
                     ) {
                         item(key = "hero_spotlight", contentType = "hero") {
                             when {
@@ -395,6 +399,45 @@ fun HomeScreen(
                 }
             }
         }
+
+        // Material 3 extended FAB: only rendered when M3 layout is active AND real saved progress exists.
+        val firstContinue = continueWatching.firstOrNull()
+        if (design.layout.showContinueFab && firstContinue != null && state.displayMode == HomeDisplayMode.CAROUSELS) {
+            ExtendedFloatingActionButton(
+                onClick = {
+                    onPlayEpisode(
+                        firstContinue.slug,
+                        firstContinue.targetEpisodeNumber,
+                        firstContinue.animeTitle,
+                        firstContinue.posterUrl,
+                        firstContinue.categoryId,
+                    )
+                },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Continuar",
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
+                containerColor = design.colors.primaryAccent,
+                contentColor = design.colors.onPrimaryAccent,
+                shape = design.shapes.cardCompact,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .then(if (contentBottomPadding <= 24.dp) Modifier.navigationBarsPadding() else Modifier)
+                    .padding(
+                        end = 16.dp,
+                        bottom = if (contentBottomPadding > 24.dp) contentBottomPadding + 14.dp else 16.dp,
+                    )
+                    .testTag("home_continue_fab"),
+            )
+        }
     }
 
     if (showDirectLinkDialog) {
@@ -507,7 +550,7 @@ private fun FilteredCatalogGrid(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        CircularProgressIndicator(color = preset.primaryAccent)
+                        StyledProgressRing()
                         Text(
                             text = "Cargando títulos del catálogo…",
                             style = MaterialTheme.typography.bodyMedium,
@@ -558,18 +601,11 @@ private fun FilteredCatalogGrid(
                         contentAlignment = Alignment.Center,
                     ) {
                         if (state.isGridLoadingMore) {
-                            CircularProgressIndicator(
-                                color = preset.primaryAccent,
-                                modifier = Modifier.size(28.dp),
-                            )
+                            StyledProgressRing(size = 28.dp, strokeWidth = 3.dp)
                         } else {
-                            OutlinedButton(
+                            StyledOutlinedButton(
                                 onClick = onLoadNextPage,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("load_more_button"),
-                                shape = RoundedCornerShape(18.dp),
-                                border = BorderStroke(1.dp, preset.primaryAccent.copy(alpha = 0.6f)),
+                                modifier = Modifier.testTag("load_more_button"),
                             ) {
                                 Text(
                                     text = "Cargar página ${state.gridPagination.currentPage + 1}",
@@ -594,17 +630,17 @@ fun CatalogFallbackHeroCard(
     onLinkClick: () -> Unit,
 ) {
     val preset = LocalArcticTheme.current
+    val design = com.example.ui.theme.LocalAppDesign.current
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(26.dp),
-        contentPadding = PaddingValues(24.dp),
+        shape = design.shapes.card,
+        contentPadding = PaddingValues(design.spacing.panelPadding + 6.dp),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            val design = com.example.ui.theme.LocalAppDesign.current
             Box(
                 modifier = Modifier
                     .size(56.dp)
@@ -638,17 +674,11 @@ fun CatalogFallbackHeroCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Button(
+                StyledButton(
                     onClick = onPrimaryClick,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp)
                         .testTag("fallback_retry_button"),
-                    shape = design.shapes.button,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = preset.primaryAccent,
-                        contentColor = preset.onPrimaryAccent,
-                    ),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
@@ -658,13 +688,9 @@ fun CatalogFallbackHeroCard(
                     Spacer(Modifier.width(6.dp))
                     Text(text = if (isError) "Reintentar" else "Ver todo")
                 }
-                OutlinedButton(
+                StyledOutlinedButton(
                     onClick = onSearchClick,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, preset.glassBorder),
+                    modifier = Modifier.weight(1f),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Search,
@@ -676,13 +702,9 @@ fun CatalogFallbackHeroCard(
                     Text(text = "Buscar", color = KoriPalette.TextPrimary)
                 }
             }
-            OutlinedButton(
+            StyledOutlinedButton(
                 onClick = onLinkClick,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, preset.glassBorder),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Link,

@@ -121,15 +121,34 @@ fun FloatingBottomDock(
         label = "dock_visibility",
     )
 
+    val dockMode = tokens.layout.dockMode
     val dockShape = tokens.shapes.dock
     val itemShape = tokens.shapes.dockItem
     val brushes = rememberDockVisualBrushes(tokens)
 
+    val outerHorizontalPadding = when (dockMode) {
+        com.example.ui.theme.DockLayoutMode.FLOATING_CAPSULE -> 12.dp
+        com.example.ui.theme.DockLayoutMode.FLOATING_ISLANDS -> 10.dp
+        com.example.ui.theme.DockLayoutMode.DOCKED_FLUSH,
+        com.example.ui.theme.DockLayoutMode.M3_NAV_BAR,
+        com.example.ui.theme.DockLayoutMode.FLAT_HAIRLINE -> 0.dp
+    }
+    val outerVerticalPadding = when (dockMode) {
+        com.example.ui.theme.DockLayoutMode.FLOATING_CAPSULE,
+        com.example.ui.theme.DockLayoutMode.FLOATING_ISLANDS -> 10.dp
+        com.example.ui.theme.DockLayoutMode.DOCKED_FLUSH,
+        com.example.ui.theme.DockLayoutMode.M3_NAV_BAR,
+        com.example.ui.theme.DockLayoutMode.FLAT_HAIRLINE -> 0.dp
+    }
+    val isFullWidthFlush = dockMode == com.example.ui.theme.DockLayoutMode.DOCKED_FLUSH ||
+        dockMode == com.example.ui.theme.DockLayoutMode.M3_NAV_BAR ||
+        dockMode == com.example.ui.theme.DockLayoutMode.FLAT_HAIRLINE
+
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .then(if (isFullWidthFlush) Modifier else Modifier.navigationBarsPadding())
+            .padding(horizontal = outerHorizontalPadding, vertical = outerVerticalPadding)
             .graphicsLayer {
                 val hiddenShift = (size.height + 28.dp.toPx()) * (1f - visibilityProgress)
                 translationOffsetState.floatValue = hiddenShift
@@ -139,46 +158,13 @@ fun FloatingBottomDock(
             .then(if (!isVisible) Modifier.clearAndSetSemantics {} else Modifier),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .widthIn(max = 580.dp)
-                .fillMaxWidth()
-                .themeDockShadow(tokens = tokens, shape = dockShape, density = density)
-                .onGloballyPositioned { coords ->
-                    if (tokens.elevation.useOpticalBlur) {
-                        val pos = coords.positionInWindow()
-                        if (dockOriginState.value != pos) dockOriginState.value = pos
-                    }
-                }
-                .clip(dockShape),
-        ) {
-            DockSurfaceBackground(
-                tokens = tokens,
-                shape = dockShape,
-                brushes = brushes,
-                backdropCapture = backdropCapture,
-                originProvider = {
-                    val base = dockOriginState.value
-                    if (base == Offset.Unspecified) base else Offset(base.x, base.y + translationOffsetState.floatValue)
-                },
-            )
-
+        if (dockMode == com.example.ui.theme.DockLayoutMode.FLOATING_ISLANDS) {
+            // Holographic UI: individual floating chamfered islands that elevate on selection
             Row(
                 modifier = Modifier
+                    .widthIn(max = 580.dp)
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp)
-                    .drawBehind {
-                        drawLiquidIndicator(
-                            indicator = indicator,
-                            tabCount = tabs.size,
-                            vertical = false,
-                            tokens = tokens,
-                            itemShape = itemShape,
-                            activeBorderBrush = brushes.activeIndicatorBorder,
-                            density = density,
-                            layoutDirection = layoutDirection,
-                        )
-                    }
+                    .heightIn(min = tokens.layout.dockHeight)
                     .selectableGroup()
                     .dockPointerGestures(
                         tabs = tabs,
@@ -191,21 +177,148 @@ fun FloatingBottomDock(
                         onLongPressProfileState = onLongPressProfileState,
                         scope = scope,
                     ),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.Bottom,
             ) {
                 tabs.forEachIndexed { index, tab ->
-                    DockItem(
+                    val islandSelected = if (indicator.isScrubbing > 0f) indicator.hoveredIndex == index else tab == selectedTab
+                    HolographicDockIsland(
                         tab = tab,
-                        isSelected = if (indicator.isScrubbing > 0f) indicator.hoveredIndex == index else tab == selectedTab,
+                        isSelected = islandSelected,
                         isPressed = pressedIndex == index,
                         badge = badges[tab],
-                        compactVertical = false,
                         tokens = tokens,
                         onSelect = { onSelectTab(tab) },
                         onLongPress = if (tab == TopLevelTab.PROFILE) onLongPressProfile else null,
                         modifier = Modifier.weight(1f),
                     )
+                }
+            }
+        } else {
+            val containerShape = if (isFullWidthFlush) androidx.compose.ui.graphics.RectangleShape else dockShape
+            val containerBgModifier = if (isFullWidthFlush) {
+                val topBorderColor = when (dockMode) {
+                    com.example.ui.theme.DockLayoutMode.DOCKED_FLUSH -> tokens.colors.border
+                    com.example.ui.theme.DockLayoutMode.FLAT_HAIRLINE -> tokens.colors.dividerSubtle
+                    else -> tokens.colors.dividerSubtle.copy(alpha = 0.6f)
+                }
+                val topBorderWidth = when (dockMode) {
+                    com.example.ui.theme.DockLayoutMode.DOCKED_FLUSH -> tokens.elevation.borderWidthSelected
+                    com.example.ui.theme.DockLayoutMode.FLAT_HAIRLINE -> tokens.elevation.dividerThickness
+                    else -> 0.5.dp
+                }
+                val barColor = when (dockMode) {
+                    com.example.ui.theme.DockLayoutMode.M3_NAV_BAR -> tokens.colors.surfaceContainerHigh
+                    com.example.ui.theme.DockLayoutMode.DOCKED_FLUSH -> tokens.colors.surface
+                    else -> tokens.colors.bgTop
+                }
+                Modifier
+                    .background(barColor)
+                    .drawBehind {
+                        val px = topBorderWidth.toPx()
+                        drawLine(
+                            color = topBorderColor,
+                            start = Offset(0f, px * 0.5f),
+                            end = Offset(size.width, px * 0.5f),
+                            strokeWidth = px,
+                        )
+                    }
+            } else {
+                Modifier
+            }
+            Box(
+                modifier = Modifier
+                    .then(if (isFullWidthFlush) Modifier.fillMaxWidth() else Modifier.widthIn(max = 580.dp).fillMaxWidth())
+                    .then(
+                        if (!isFullWidthFlush) {
+                            Modifier.themeDockShadow(tokens = tokens, shape = containerShape, density = density)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .onGloballyPositioned { coords ->
+                        if (tokens.elevation.useOpticalBlur) {
+                            val pos = coords.positionInWindow()
+                            if (dockOriginState.value != pos) dockOriginState.value = pos
+                        }
+                    }
+                    .then(containerBgModifier)
+                    .then(if (isFullWidthFlush) Modifier.navigationBarsPadding() else Modifier)
+                    .clip(containerShape),
+            ) {
+                if (!isFullWidthFlush) {
+                    DockSurfaceBackground(
+                        tokens = tokens,
+                        shape = containerShape,
+                        brushes = brushes,
+                        backdropCapture = backdropCapture,
+                        originProvider = {
+                            val base = dockOriginState.value
+                            if (base == Offset.Unspecified) base else Offset(base.x, base.y + translationOffsetState.floatValue)
+                        },
+                    )
+                }
+
+                val trackPaddingH = when (dockMode) {
+                    com.example.ui.theme.DockLayoutMode.FLOATING_CAPSULE -> 6.dp
+                    com.example.ui.theme.DockLayoutMode.DOCKED_FLUSH -> 4.dp
+                    com.example.ui.theme.DockLayoutMode.M3_NAV_BAR -> 4.dp
+                    com.example.ui.theme.DockLayoutMode.FLAT_HAIRLINE -> 0.dp
+                    com.example.ui.theme.DockLayoutMode.FLOATING_ISLANDS -> 0.dp
+                }
+                val trackPaddingV = when (dockMode) {
+                    com.example.ui.theme.DockLayoutMode.FLOATING_CAPSULE -> 6.dp
+                    com.example.ui.theme.DockLayoutMode.DOCKED_FLUSH -> 4.dp
+                    com.example.ui.theme.DockLayoutMode.M3_NAV_BAR -> 6.dp
+                    com.example.ui.theme.DockLayoutMode.FLAT_HAIRLINE -> 0.dp
+                    com.example.ui.theme.DockLayoutMode.FLOATING_ISLANDS -> 0.dp
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = tokens.layout.dockHeight)
+                        .padding(horizontal = trackPaddingH, vertical = trackPaddingV)
+                        .drawBehind {
+                            drawLiquidIndicator(
+                                indicator = indicator,
+                                tabCount = tabs.size,
+                                vertical = false,
+                                tokens = tokens,
+                                itemShape = itemShape,
+                                activeBorderBrush = brushes.activeIndicatorBorder,
+                                density = density,
+                                layoutDirection = layoutDirection,
+                            )
+                        }
+                        .selectableGroup()
+                        .dockPointerGestures(
+                            tabs = tabs,
+                            vertical = false,
+                            indicator = indicator,
+                            tokensState = tokensState,
+                            hapticState = hapticState,
+                            onPressedIndexChangedState = onPressedIndexChangedState,
+                            onSelectTabState = onSelectTabState,
+                            onLongPressProfileState = onLongPressProfileState,
+                            scope = scope,
+                        ),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    tabs.forEachIndexed { index, tab ->
+                        DockItem(
+                            tab = tab,
+                            isSelected = if (indicator.isScrubbing > 0f) indicator.hoveredIndex == index else tab == selectedTab,
+                            isPressed = pressedIndex == index,
+                            badge = badges[tab],
+                            compactVertical = false,
+                            tokens = tokens,
+                            onSelect = { onSelectTab(tab) },
+                            onLongPress = if (tab == TopLevelTab.PROFILE) onLongPressProfile else null,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
         }
@@ -357,11 +470,17 @@ private fun androidx.compose.foundation.layout.BoxScope.DockSurfaceBackground(
 ) {
     when (tokens.style) {
         AppVisualStyle.GLASSMORPHISM -> {
+            val hasBlur = backdropCapture?.layer != null
+            val glassTint = if (hasBlur) {
+                tokens.colors.floatingGlassTint
+            } else {
+                tokens.colors.floatingGlassTint.copy(alpha = if (tokens.isDark) 0.92f else 0.95f)
+            }
             FrostedBackdropOverlay(
                 backdropLayer = backdropCapture?.layer,
                 rootOriginInWindow = backdropCapture?.rootOriginProvider ?: { Offset.Unspecified },
                 targetOriginInWindow = originProvider,
-                tintColor = tokens.colors.floatingGlassTint,
+                tintColor = glassTint,
                 borderBrush = brushes.outerBorder,
                 borderWidth = 1.dp,
                 shape = shape,

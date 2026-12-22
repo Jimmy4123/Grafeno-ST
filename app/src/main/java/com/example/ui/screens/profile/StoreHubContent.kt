@@ -1349,14 +1349,10 @@ private fun InventoryLiveCustomizerSection(
                             color = KoriPalette.TextSecondary,
                         )
                     }
-                    Switch(
+                    com.example.ui.theme.StyledSwitch(
                         checked = bannerGradient.enabled,
                         onCheckedChange = { bannerGradient = bannerGradient.copy(enabled = it) },
                         modifier = Modifier.testTag("gradient_enabled_switch"),
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = presetTheme.onPrimaryAccent,
-                            checkedTrackColor = presetTheme.primaryAccent,
-                        ),
                     )
                 }
 
@@ -1464,7 +1460,7 @@ private fun InventoryLiveCustomizerSection(
                     }
                 }
 
-                HorizontalDivider(color = KoriPalette.DividerSubtle)
+                com.example.ui.theme.StyledDivider()
 
                 // Color layer selector + Swatches + Full HSV Custom Color Picker
                 Text(
@@ -1548,7 +1544,7 @@ private fun InventoryLiveCustomizerSection(
                     onHexChanged = updateSlotHex,
                 )
 
-                HorizontalDivider(color = KoriPalette.DividerSubtle)
+                com.example.ui.theme.StyledDivider()
 
                 LabeledSlider(
                     label = "Alcance del degradado",
@@ -1599,16 +1595,12 @@ private fun InventoryLiveCustomizerSection(
                             color = KoriPalette.TextSecondary,
                         )
                     }
-                    Switch(
+                    com.example.ui.theme.StyledSwitch(
                         checked = bannerGradient.foregroundOverlay,
                         onCheckedChange = {
                             bannerGradient = bannerGradient.copy(foregroundOverlay = it)
                         },
                         modifier = Modifier.testTag("gradient_foreground_overlay_switch"),
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = presetTheme.onPrimaryAccent,
-                            checkedTrackColor = presetTheme.primaryAccent,
-                        ),
                     )
                 }
                 Row(
@@ -1633,14 +1625,10 @@ private fun InventoryLiveCustomizerSection(
                             color = KoriPalette.TextSecondary,
                         )
                     }
-                    Switch(
+                    com.example.ui.theme.StyledSwitch(
                         checked = bannerGradient.animated,
                         onCheckedChange = { bannerGradient = bannerGradient.copy(animated = it) },
                         modifier = Modifier.testTag("gradient_animated_switch"),
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = presetTheme.onPrimaryAccent,
-                            checkedTrackColor = presetTheme.primaryAccent,
-                        ),
                     )
                 }
                     }
@@ -1702,7 +1690,7 @@ private fun InventoryLiveCustomizerSection(
                     onSelectHex = { frameSecondaryHex = it },
                 )
 
-                HorizontalDivider(color = KoriPalette.DividerSubtle)
+                com.example.ui.theme.StyledDivider()
 
                 if (previewMode == InventoryPreviewMode.PROFILE) {
                     LabeledSlider(
@@ -1793,7 +1781,7 @@ private fun InventoryLiveCustomizerSection(
                 }
 
                 if (bannerAudio.hasAudio) {
-                    HorizontalDivider(color = KoriPalette.DividerSubtle)
+                    com.example.ui.theme.StyledDivider()
                     LabeledSlider(
                         label = "Volumen del sonido de banner (Perfil)",
                         valueText = "${(bannerAudio.volume * 100).roundToInt()}%",
@@ -1814,13 +1802,9 @@ private fun InventoryLiveCustomizerSection(
                             style = MaterialTheme.typography.labelLarge,
                             color = KoriPalette.TextPrimary,
                         )
-                        Switch(
+                        com.example.ui.theme.StyledSwitch(
                             checked = bannerAudio.loop,
                             onCheckedChange = { bannerAudio = bannerAudio.copy(loop = it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = presetTheme.onPrimaryAccent,
-                                checkedTrackColor = presetTheme.primaryAccent,
-                            ),
                         )
                     }
                 }
@@ -2188,7 +2172,7 @@ fun StorePurchaseConfirmationDialog(
                         color = KoriPalette.TextSecondary,
                     )
                 }
-                HorizontalDivider(color = KoriPalette.DividerSubtle)
+                com.example.ui.theme.StyledDivider()
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

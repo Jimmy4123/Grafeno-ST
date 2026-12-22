@@ -26,8 +26,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -592,13 +590,9 @@ private fun ToggleOptionRow(
             color = KoriPalette.TextPrimary,
             modifier = Modifier.weight(1f),
         )
-        Switch(
+        com.example.ui.theme.StyledSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = KoriPalette.TextPrimary,
-                checkedTrackColor = KoriPalette.BadgeAmber.copy(alpha = 0.72f),
-            ),
         )
     }
 }

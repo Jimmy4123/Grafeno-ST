@@ -351,7 +351,7 @@ fun AnimeDetailScreen(
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        HorizontalDivider(color = KoriPalette.DividerSubtle)
+                        com.example.ui.theme.StyledDivider()
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),

@@ -66,8 +66,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.R
 import com.example.ui.theme.AppVisualStyle
+import com.example.ui.theme.DesignComparisonController
 import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.StyleAccentPalette
 import com.example.ui.theme.StyledButton
@@ -84,11 +86,12 @@ import com.example.ui.theme.palettesForStyle
 import com.example.ui.theme.shapeTokensFor
 
 /**
- * Simplified, authoritative appearance settings screen exposing strictly:
+ * Authoritative appearance settings screen exposing:
  * 1. Mode selector (Sistema / Claro / Oscuro)
- * 2. Visual style selector (Glassmorphism / Neobrutalismo / Material Design 3)
+ * 2. Visual style selector (Glassmorphism / Neobrutalismo / Material Design 3 / Holographic / Obsidian)
  * 3. Style-specific accent palette selector
  * 4. Compact catalog grid toggle
+ * 5. Debug-only comparison toggle (never shown in release builds)
  */
 @Composable
 fun AppearanceStudioScreen(
@@ -217,7 +220,7 @@ fun AppearanceStudioScreen(
             }
         }
 
-        // 2. Selector de estilo (Glassmorphism / Neobrutalismo / Material Design 3)
+        // 2. Selector de estilo (Cristal / Neobrutal / Material Design 3 / Holográfico / Obsidiana)
         item {
             Column(
                 modifier = Modifier
@@ -300,6 +303,46 @@ fun AppearanceStudioScreen(
                         onCheckedChange = viewModel::setCompactGrid,
                         modifier = Modifier.testTag("studio_compact_grid_switch"),
                     )
+                }
+            }
+        }
+
+        // 5. Interruptor de comparación (exclusivo de compilaciones debug)
+        if (BuildConfig.DEBUG) {
+            item(key = "debug_legacy_comparison") {
+                StyledCard(
+                    modifier = Modifier
+                        .widthIn(max = 640.dp)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Modo de comparación (Debug)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = tokens.colors.textPrimary,
+                            )
+                            Text(
+                                text = if (DesignComparisonController.useLegacyDesign) {
+                                    "Activo • Referencia anterior sin transformaciones nuevas"
+                                } else {
+                                    "Desactivado • Sistema nuevo de 5 estilos activo"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = tokens.colors.textSecondary,
+                            )
+                        }
+                        StyledSwitch(
+                            checked = DesignComparisonController.useLegacyDesign,
+                            onCheckedChange = { DesignComparisonController.useLegacyDesign = it },
+                            modifier = Modifier.testTag("debug_legacy_comparison_switch"),
+                        )
+                    }
                 }
             }
         }

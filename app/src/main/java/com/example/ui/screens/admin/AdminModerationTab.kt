@@ -231,7 +231,7 @@ fun LazyListScope.adminModerationTabItems(
                 isTargetSelf = ban.userId == currentUserId,
             )
             if (confirmUnban) {
-                AlertDialog(
+                com.example.ui.theme.StyledAlertDialog(
                     onDismissRequest = { confirmUnban = false },
                     title = { Text("Levantar sanción") },
                     text = { Text("¿Retirar las restricciones de ${ban.username.ifBlank { ban.userId }}?") },
@@ -380,7 +380,7 @@ private fun AdminManualBanCard(
     var pendingManualConfirm by remember { mutableStateOf<String?>(null) }
 
     pendingManualConfirm?.let { cleanUid ->
-        AlertDialog(
+        com.example.ui.theme.StyledAlertDialog(
             onDismissRequest = { pendingManualConfirm = null },
             title = { Text("Confirmar sanción ${draft.level.label}") },
             text = {
@@ -666,13 +666,9 @@ private fun SanctionToggleRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = KoriPalette.TextPrimary, modifier = Modifier.weight(1f))
-        Switch(
+        com.example.ui.theme.StyledSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = presetTheme.onPrimaryAccent,
-                checkedTrackColor = KoriPalette.ErrorRed,
-            ),
         )
     }
 }
@@ -771,7 +767,7 @@ private fun AdminCommunityAccountsDirectory(
     banDialogTarget?.let { user ->
         var dialogDraft by remember(user.userId) { mutableStateOf(SanctionDraft()) }
         val accent = parseHexColorOrFallback(dialogDraft.level.accentHex, KoriPalette.ErrorRed)
-        AlertDialog(
+        com.example.ui.theme.StyledAlertDialog(
             onDismissRequest = { banDialogTarget = null },
             title = { Text("Sancionar a ${user.username}") },
             text = {
@@ -1284,7 +1280,7 @@ private fun ForceRenameHandleDialog(
     val normalized = HandleValidator.normalize(newHandleInput)
     val formatError = HandleValidator.validateFormat(normalized)
 
-    AlertDialog(
+    com.example.ui.theme.StyledAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Renombrar @usuario") },
         text = {

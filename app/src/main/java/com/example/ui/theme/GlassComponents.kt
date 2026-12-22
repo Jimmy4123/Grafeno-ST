@@ -38,8 +38,10 @@ import androidx.compose.ui.unit.dp
  * so gradient brushes are allocated only on size or token changes (never per frame).
  *
  * - Glassmorphism: multi-stop optical gradient with soft ambient radial orbs.
- * - Neobrutalism: clean flat editorial canvas with crisp graphic contrast.
+ * - Neobrutalismo: clean flat editorial canvas with crisp graphic contrast.
  * - Material Design 3: refined neutral tonal wash.
+ * - Holographic UI: deep iridescent ambient mesh with subtle chromatic orbs.
+ * - Obsidian UI: matte graphite base with a subtle overhead metallic sheen.
  */
 @Composable
 fun ArcticBackdrop(
@@ -273,10 +275,19 @@ fun BoxScope.FrostedBackdropOverlay(
                 },
         )
     }
+    val effectiveTint = if (
+        !shouldBlur &&
+        tokens.style == AppVisualStyle.GLASSMORPHISM &&
+        tintColor.alpha < 0.88f
+    ) {
+        tintColor.copy(alpha = if (tokens.isDark) 0.92f else 0.95f)
+    } else {
+        tintColor
+    }
     Box(
         modifier = Modifier
             .matchParentSize()
-            .background(tintColor, resolvedShape)
+            .background(effectiveTint, resolvedShape)
             .then(if (extraOverlay != null) Modifier.background(extraOverlay, resolvedShape) else Modifier)
             .border(
                 width = if (tokens.style == AppVisualStyle.NEOBRUTALISM) tokens.elevation.borderWidth else borderWidth,

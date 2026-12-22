@@ -1,6 +1,7 @@
 package com.example.ui.theme
 
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -576,20 +577,20 @@ internal fun shapeTokensFor(style: AppVisualStyle): DesignShapeTokens = when (st
     )
 
     AppVisualStyle.HOLOGRAPHIC -> DesignShapeTokens(
-        card = RoundedCornerShape(18.dp),
-        cardCompact = RoundedCornerShape(12.dp),
-        panel = RoundedCornerShape(20.dp),
-        sheet = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-        pill = RoundedCornerShape(10.dp),
-        button = RoundedCornerShape(12.dp),
-        chip = RoundedCornerShape(10.dp),
-        input = RoundedCornerShape(12.dp),
-        badge = RoundedCornerShape(8.dp),
-        dock = RoundedCornerShape(22.dp),
-        dockItem = RoundedCornerShape(14.dp),
-        dialog = RoundedCornerShape(20.dp),
-        notification = RoundedCornerShape(16.dp),
-        dropdown = RoundedCornerShape(14.dp),
+        card = CutCornerShape(14.dp),
+        cardCompact = CutCornerShape(10.dp),
+        panel = CutCornerShape(16.dp),
+        sheet = CutCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        pill = CutCornerShape(8.dp),
+        button = CutCornerShape(10.dp),
+        chip = CutCornerShape(8.dp),
+        input = CutCornerShape(10.dp),
+        badge = CutCornerShape(6.dp),
+        dock = CutCornerShape(14.dp),
+        dockItem = CutCornerShape(10.dp),
+        dialog = CutCornerShape(18.dp),
+        notification = CutCornerShape(12.dp),
+        dropdown = CutCornerShape(12.dp),
     )
 
     AppVisualStyle.OBSIDIAN -> DesignShapeTokens(
@@ -702,6 +703,170 @@ internal fun elevationTokensFor(style: AppVisualStyle): DesignElevationTokens = 
         useAmbientMesh = false,
         useIridescentBorder = false,
         useMetallicMaterial = true,
+    )
+}
+
+internal fun spacingTokensFor(style: AppVisualStyle): DesignSpacingTokens = when (style) {
+    AppVisualStyle.GLASSMORPHISM -> DesignSpacingTokens(
+        screenHorizontal = 16.dp,
+        screenVertical = 14.dp,
+        sectionGap = 22.dp,
+        cardGap = 14.dp,
+        cardPadding = 16.dp,
+        cardCompactPadding = 12.dp,
+        panelPadding = 18.dp,
+        listRowHorizontal = 16.dp,
+        listRowVertical = 12.dp,
+        topBarHeight = 60.dp,
+        densityScale = 1.06f,
+    )
+    AppVisualStyle.NEOBRUTALISM -> DesignSpacingTokens(
+        screenHorizontal = 14.dp,
+        screenVertical = 12.dp,
+        sectionGap = 20.dp,
+        cardGap = 14.dp,
+        cardPadding = 16.dp,
+        cardCompactPadding = 12.dp,
+        panelPadding = 16.dp,
+        listRowHorizontal = 14.dp,
+        listRowVertical = 12.dp,
+        topBarHeight = 62.dp,
+        densityScale = 1.0f,
+    )
+    AppVisualStyle.MATERIAL_3 -> DesignSpacingTokens(
+        screenHorizontal = 16.dp,
+        screenVertical = 12.dp,
+        sectionGap = 20.dp,
+        cardGap = 12.dp,
+        cardPadding = 16.dp,
+        cardCompactPadding = 12.dp,
+        panelPadding = 16.dp,
+        listRowHorizontal = 16.dp,
+        listRowVertical = 12.dp,
+        topBarHeight = 64.dp,
+        densityScale = 1.0f,
+    )
+    AppVisualStyle.HOLOGRAPHIC -> DesignSpacingTokens(
+        screenHorizontal = 14.dp,
+        screenVertical = 12.dp,
+        sectionGap = 18.dp,
+        cardGap = 12.dp,
+        cardPadding = 14.dp,
+        cardCompactPadding = 10.dp,
+        panelPadding = 16.dp,
+        listRowHorizontal = 14.dp,
+        listRowVertical = 10.dp,
+        topBarHeight = 58.dp,
+        densityScale = 0.96f,
+    )
+    AppVisualStyle.OBSIDIAN -> DesignSpacingTokens(
+        screenHorizontal = 12.dp,
+        screenVertical = 10.dp,
+        sectionGap = 16.dp,
+        cardGap = 10.dp,
+        cardPadding = 12.dp,
+        cardCompactPadding = 10.dp,
+        panelPadding = 14.dp,
+        listRowHorizontal = 12.dp,
+        listRowVertical = 9.dp,
+        topBarHeight = 54.dp,
+        densityScale = 0.90f,
+    )
+}
+
+internal fun layoutTokensFor(style: AppVisualStyle): DesignLayoutTokens = when (style) {
+    AppVisualStyle.GLASSMORPHISM -> DesignLayoutTokens(
+        dockMode = DockLayoutMode.FLOATING_CAPSULE,
+        notificationMode = NotificationLayoutMode.TOP_ISLAND,
+        heroMode = HeroLayoutMode.LAYERED_CARD,
+        heroCornerShape = RoundedCornerShape(28.dp),
+        dockHeight = 66.dp,
+        showContinueFab = false,
+        showEditorialDividers = false,
+        notificationTiltDegrees = 0f,
+    )
+    AppVisualStyle.NEOBRUTALISM -> DesignLayoutTokens(
+        dockMode = DockLayoutMode.DOCKED_FLUSH,
+        notificationMode = NotificationLayoutMode.TILTED_STICKER,
+        heroMode = HeroLayoutMode.BLOCK_POSTER,
+        heroCornerShape = RoundedCornerShape(6.dp),
+        dockHeight = 68.dp,
+        showContinueFab = false,
+        showEditorialDividers = true,
+        notificationTiltDegrees = -1.5f,
+    )
+    AppVisualStyle.MATERIAL_3 -> DesignLayoutTokens(
+        dockMode = DockLayoutMode.M3_NAV_BAR,
+        notificationMode = NotificationLayoutMode.BOTTOM_SNACKBAR,
+        heroMode = HeroLayoutMode.ASYMMETRIC_EXPRESSIVE,
+        heroCornerShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomEnd = 8.dp, bottomStart = 8.dp),
+        dockHeight = 80.dp,
+        showContinueFab = true,
+        showEditorialDividers = false,
+        notificationTiltDegrees = 0f,
+    )
+    AppVisualStyle.HOLOGRAPHIC -> DesignLayoutTokens(
+        dockMode = DockLayoutMode.FLOATING_ISLANDS,
+        notificationMode = NotificationLayoutMode.SIDE_PANEL,
+        heroMode = HeroLayoutMode.CHAMFERED_FRAME,
+        heroCornerShape = CutCornerShape(18.dp),
+        dockHeight = 68.dp,
+        showContinueFab = false,
+        showEditorialDividers = false,
+        notificationTiltDegrees = 0f,
+    )
+    AppVisualStyle.OBSIDIAN -> DesignLayoutTokens(
+        dockMode = DockLayoutMode.FLAT_HAIRLINE,
+        notificationMode = NotificationLayoutMode.TOP_BANNER,
+        heroMode = HeroLayoutMode.FULL_BLEED_EDITORIAL,
+        heroCornerShape = RoundedCornerShape(0.dp),
+        dockHeight = 60.dp,
+        showContinueFab = false,
+        showEditorialDividers = true,
+        notificationTiltDegrees = 0f,
+    )
+}
+
+internal fun lightingTokensFor(style: AppVisualStyle): DesignLightingTokens = when (style) {
+    AppVisualStyle.GLASSMORPHISM -> DesignLightingTokens(
+        noBlurSurfaceAlphaDark = 0.92f,
+        noBlurSurfaceAlphaLight = 0.95f,
+        sheenIntensity = 1.0f,
+        iridescentStrength = 0f,
+        metallicHighlightStrength = 0f,
+        ambientGlowIntensity = 1.0f,
+    )
+    AppVisualStyle.NEOBRUTALISM -> DesignLightingTokens(
+        noBlurSurfaceAlphaDark = 1.0f,
+        noBlurSurfaceAlphaLight = 1.0f,
+        sheenIntensity = 0f,
+        iridescentStrength = 0f,
+        metallicHighlightStrength = 0f,
+        ambientGlowIntensity = 0f,
+    )
+    AppVisualStyle.MATERIAL_3 -> DesignLightingTokens(
+        noBlurSurfaceAlphaDark = 1.0f,
+        noBlurSurfaceAlphaLight = 1.0f,
+        sheenIntensity = 0f,
+        iridescentStrength = 0f,
+        metallicHighlightStrength = 0f,
+        ambientGlowIntensity = 0.25f,
+    )
+    AppVisualStyle.HOLOGRAPHIC -> DesignLightingTokens(
+        noBlurSurfaceAlphaDark = 0.94f,
+        noBlurSurfaceAlphaLight = 0.96f,
+        sheenIntensity = 0.85f,
+        iridescentStrength = 1.0f,
+        metallicHighlightStrength = 0f,
+        ambientGlowIntensity = 0.9f,
+    )
+    AppVisualStyle.OBSIDIAN -> DesignLightingTokens(
+        noBlurSurfaceAlphaDark = 1.0f,
+        noBlurSurfaceAlphaLight = 1.0f,
+        sheenIntensity = 0.4f,
+        iridescentStrength = 0f,
+        metallicHighlightStrength = 1.0f,
+        ambientGlowIntensity = 0f,
     )
 }
 
@@ -923,7 +1088,7 @@ private fun m3DarkBase() = DesignColorTokens(
     infoBannerBg = Color(0xFF1A2942),
     textPrimary = Color(0xFFEAEFF7),
     textSecondary = Color(0xFFB3BCCB),
-    textMuted = Color(0xFF8A95A8),
+    textMuted = Color(0xFF929DB2),
     dividerSubtle = Color(0xFF2B3242),
     floatingGlassTint = Color(0xFF1E2430),
     floatingGlassChipBg = Color(0xFF28303F),
@@ -1115,7 +1280,7 @@ private fun obsidianDarkBase() = DesignColorTokens(
     infoBannerBg = Color(0xFF1E2228),
     textPrimary = Color(0xFFF0F3F7),
     textSecondary = Color(0xFFB4BCC7),
-    textMuted = Color(0xFF87909D),
+    textMuted = Color(0xFF8E97A4),
     dividerSubtle = Color(0xFF262B34),
     floatingGlassTint = Color(0xEB171A20),
     floatingGlassChipBg = Color(0xFF232830),

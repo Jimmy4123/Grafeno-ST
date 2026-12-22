@@ -9,29 +9,31 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 
 val PlusJakartaSansFamily = FontFamily(
-    Font(R.font.plus_jakarta_sans, FontWeight.Normal),
-    Font(R.font.plus_jakarta_sans, FontWeight.Medium),
-    Font(R.font.plus_jakarta_sans, FontWeight.SemiBold),
-    Font(R.font.plus_jakarta_sans, FontWeight.Bold),
+    Font(R.font.plus_jakarta_sans_regular, FontWeight.Normal),
+    Font(R.font.plus_jakarta_sans_medium, FontWeight.Medium),
+    Font(R.font.plus_jakarta_sans_semibold, FontWeight.SemiBold),
+    Font(R.font.plus_jakarta_sans_bold, FontWeight.Bold),
 )
 
 val InterFamily = FontFamily(
-    Font(R.font.inter, FontWeight.Normal),
-    Font(R.font.inter, FontWeight.Medium),
-    Font(R.font.inter, FontWeight.SemiBold),
-    Font(R.font.inter, FontWeight.Bold),
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_bold, FontWeight.Bold),
 )
 
 val SpaceGroteskFamily = FontFamily(
-    Font(R.font.space_grotesk, FontWeight.Normal),
-    Font(R.font.space_grotesk, FontWeight.Medium),
-    Font(R.font.space_grotesk, FontWeight.SemiBold),
-    Font(R.font.space_grotesk, FontWeight.Bold),
+    Font(R.font.space_grotesk_regular, FontWeight.Normal),
+    Font(R.font.space_grotesk_medium, FontWeight.Medium),
+    Font(R.font.space_grotesk_semibold, FontWeight.SemiBold),
+    Font(R.font.space_grotesk_bold, FontWeight.Bold),
 )
 
 val JetBrainsMonoFamily = FontFamily(
-    Font(R.font.jetbrains_mono, FontWeight.Normal),
-    Font(R.font.jetbrains_mono, FontWeight.Medium),
+    Font(R.font.jetbrains_mono_regular, FontWeight.Normal),
+    Font(R.font.jetbrains_mono_medium, FontWeight.Medium),
+    Font(R.font.jetbrains_mono_semibold, FontWeight.SemiBold),
+    Font(R.font.jetbrains_mono_bold, FontWeight.Bold),
 )
 
 val KoriTypography = buildTypography(
@@ -83,6 +85,18 @@ fun typographyForStyle(style: AppVisualStyle): Typography = when (style) {
     )
 }
 
+/**
+ * Proportional font family for compact UI navigation labels (dock / rail / tabs)
+ * so labels never clip at 360 dp widths unlike monospace fonts.
+ */
+fun navigationLabelFontForStyle(style: AppVisualStyle): FontFamily = when (style) {
+    AppVisualStyle.GLASSMORPHISM -> InterFamily
+    AppVisualStyle.NEOBRUTALISM -> SpaceGroteskFamily
+    AppVisualStyle.MATERIAL_3 -> PlusJakartaSansFamily
+    AppVisualStyle.HOLOGRAPHIC -> InterFamily
+    AppVisualStyle.OBSIDIAN -> PlusJakartaSansFamily
+}
+
 private fun buildTypography(
     displayFont: FontFamily,
     bodyFont: FontFamily,
@@ -90,7 +104,8 @@ private fun buildTypography(
     boldShift: Boolean,
     displayTracking: androidx.compose.ui.unit.TextUnit = (-0.3).sp,
 ): Typography {
-    val headingWeight = if (boldShift) FontWeight.ExtraBold else FontWeight.SemiBold
+    // Use FontWeight.Bold (bundled static file) instead of synthetic ExtraBold.
+    val headingWeight = if (boldShift) FontWeight.Bold else FontWeight.SemiBold
     val titleWeight = if (boldShift) FontWeight.Bold else FontWeight.SemiBold
     val labelLargeWeight = if (boldShift) FontWeight.Bold else FontWeight.SemiBold
     val labelSmallWeight = if (boldShift) FontWeight.Medium else FontWeight.Normal
