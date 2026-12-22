@@ -311,12 +311,14 @@ class FirestoreSyncRepository(
                 settings = settings,
                 updatedAtMs = updatedAtMs,
             )
-            val exists = docRef.get().await().exists()
-            if (exists) {
-                docRef.update(model.toUpdateMap()).await()
-            } else {
-                docRef.set(model.toCreateMap(uid)).await()
-            }
+            db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                if (snap.exists()) {
+                    tx.update(docRef, model.toUpdateMap())
+                } else {
+                    tx.set(docRef, model.toCreateMap(uid))
+                }
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

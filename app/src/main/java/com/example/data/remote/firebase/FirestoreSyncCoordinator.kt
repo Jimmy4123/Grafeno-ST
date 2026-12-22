@@ -53,6 +53,10 @@ class FirestoreSyncCoordinator(
     private val auth: FirebaseAuth = Firebase.auth,
     private val communityRepo: CommunityProfileRepository? = null,
 ) {
+    companion object {
+        private const val MAX_PROVISION_ATTEMPTS = 3
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + AppDispatchers.io)
     private val sessionMutex = Mutex()
 
@@ -66,6 +70,42 @@ class FirestoreSyncCoordinator(
     private var listenerJobs: List<Job> = emptyList()
     private var knownRemoteSavedSlugs: Set<String> = emptySet()
     private var knownRemoteHistoryKeys: Set<String> = emptySet()
+    private val provisionAttempts = mutableMapOf<String, Int>()
+
+    private fun nextProvisionAttempt(uid: String, reset: Boolean = false): Int {
+        if (reset) provisionAttempts.remove(uid)
+        val current = provisionAttempts.getOrDefault(uid, 0)
+        if (current >= MAX_PROVISION_ATTEMPTS) {
+            provisionAttempts[uid] = MAX_PROVISION_ATTEMPTS + 1
+            return MAX_PROVISION_ATTEMPTS + 1
+        }
+        val next = current + 1
+        provisionAttempts[uid] = next
+        return next
+    }
+
+    private fun canProvisionAgain(uid: String): Boolean =
+        (provisionAttempts[uid] ?: 0) <= MAX_PROVISION_ATTEMPTS
+
+    fun resetProvisionAttempts(uid: String) {
+        provisionAttempts.remove(uid)
+    }
+
+    private fun provisionFailure(
+        uid: String,
+        stage: ProfileProvisionStage,
+        operation: String,
+        error: Throwable,
+    ) {
+        val attempt = provisionAttempts[uid] ?: 1
+        ProfileProvisionLogger.failure(
+            uid = uid,
+            stage = stage,
+            operation = operation,
+            attempt = attempt,
+            error = error,
+        )
+    }
 
     suspend fun startSession(user: FirebaseUser) {
         val uid = user.uid
@@ -80,6 +120,13 @@ class FirestoreSyncCoordinator(
             _syncState.value = CloudSyncState.Syncing
 
             try {
+                nextProvisionAttempt(uid)
+                if (!canProvisionAgain(uid)) {
+                    _syncState.value = CloudSyncState.Error(
+                        "La provisión alcanzó el límite de reintentos. Inicia la sincronización manualmente.",
+                    )
+                    return
+                }
                 preferences.clearLegacyUnscopedUserKeys()
                 val previousUid = preferences.getLastSyncedUid()
                 val lastScope = preferences.getLastActiveScope()
@@ -145,6 +192,7 @@ class FirestoreSyncCoordinator(
     suspend fun syncNow() {
         val user = auth.currentUser ?: return
         sessionMutex.withLock {
+            nextProvisionAttempt(user.uid, reset = true)
             _syncState.value = CloudSyncState.Syncing
             try {
                 performInitialMerge(
@@ -334,6 +382,12 @@ class FirestoreSyncCoordinator(
                 updatedAtMs = localSettingsUpdatedAt,
             ).getOrThrow()
         }
+        ProfileProvisionLogger.success(
+            uid = uid,
+            stage = ProfileProvisionStage.PRIVATE_PROFILE,
+            operation = "ensure_private_profile",
+            attempt = provisionAttempts[uid] ?: 1,
+        )
 
         // 2. Saved anime library
         val remoteSaved = firestoreRepo.getSavedAnimeList(uid).getOrThrow()
@@ -485,7 +539,12 @@ class FirestoreSyncCoordinator(
             val existingRemoteResult = repo.getOwnPublicProfileOnce()
             if (existingRemoteResult.isFailure) {
                 val err = existingRemoteResult.exceptionOrNull()
-                Log.w("FirestoreSync", "Aborting profile hydration due to read failure: ${err?.message}")
+                provisionFailure(
+                    uid = uid,
+                    stage = ProfileProvisionStage.PUBLIC_PROFILE,
+                    operation = "get_own_public_profile",
+                    error = err ?: IllegalStateException("Public profile read failed"),
+                )
                 _syncState.value = CloudSyncState.Error(
                     err?.localizedMessage ?: "No se pudo verificar tu perfil en la nube.",
                 )
@@ -524,7 +583,31 @@ class FirestoreSyncCoordinator(
                 }
                 val patchRes = repo.updatePublicProfileFields(uid, countsUpdate)
                 if (patchRes.isFailure) {
-                    Log.w("FirestoreSync", "Counts-only update failed for $uid: ${patchRes.exceptionOrNull()?.message}")
+                    provisionFailure(
+                        uid = uid,
+                        stage = ProfileProvisionStage.PUBLIC_PROFILE,
+                        operation = "update_public_profile_counts",
+                        error = patchRes.exceptionOrNull() ?: IllegalStateException("Counts update failed"),
+                    )
+                }
+                val provisionRes = repo.ensurePublicProfileProvisioned(existingRemote)
+                if (provisionRes.isSuccess) {
+                    ProfileProvisionLogger.success(
+                        uid = uid,
+                        stage = ProfileProvisionStage.USERNAME_RESERVATION,
+                        operation = "ensure_public_profile_and_handle",
+                        attempt = provisionAttempts[uid] ?: 1,
+                    )
+                } else {
+                    provisionFailure(
+                        uid = uid,
+                        stage = ProfileProvisionStage.USERNAME_RESERVATION,
+                        operation = "ensure_public_profile_and_handle",
+                        error = provisionRes.exceptionOrNull()
+                            ?: IllegalStateException("Public profile provisioning failed"),
+                    )
+                    throw provisionRes.exceptionOrNull()
+                        ?: IllegalStateException("No se pudo completar la reserva del perfil público.")
                 }
                 val hydrated = existingRemote.copy(
                     userId = uid,
@@ -591,23 +674,36 @@ class FirestoreSyncCoordinator(
                 if (isGuestOnboardingNewAccount && requestedHandle.isNotBlank() &&
                     HandleValidator.validateFormat(requestedHandle) == null
                 ) {
-                    val claimResult = repo.claimProfileAndHandle(
+                    val claimResult = repo.ensurePublicProfileProvisioned(
                         profile = baseNew.copy(handle = requestedHandle, handleLower = requestedHandle),
-                        requestedHandle = requestedHandle,
                     )
                     if (claimResult.isSuccess) {
                         val claimed = claimResult.getOrThrow()
                         preferences.saveLocalProfileFor(uid, claimed)
+                        ProfileProvisionLogger.success(
+                            uid = uid,
+                            stage = ProfileProvisionStage.USERNAME_RESERVATION,
+                            operation = "ensure_public_profile_and_handle",
+                            attempt = provisionAttempts[uid] ?: 1,
+                        )
                         claimed
                     } else if (claimResult.exceptionOrNull() is HandleAlreadyTakenException) {
                         val suggestions = repo.suggestAvailableHandles(requestedHandle, uid)
                             .getOrDefault(HandleValidator.buildCandidates(requestedHandle, uid))
                         // Provision a temporary unique handle immediately while letting the user pick their preferred handle
-                        val fallbackResult = repo.upsertPublicProfile(
+                        val fallbackResult = repo.ensurePublicProfileProvisioned(
                             baseNew.copy(handle = "", handleLower = ""),
                         )
                         if (fallbackResult.isFailure) {
-                            Log.w("FirestoreSync", "Public profile provisioning failed for $uid: ${fallbackResult.exceptionOrNull()?.message}")
+                            provisionFailure(
+                                uid = uid,
+                                stage = ProfileProvisionStage.USERNAME_RESERVATION,
+                                operation = "ensure_fallback_profile_and_handle",
+                                error = fallbackResult.exceptionOrNull()
+                                    ?: IllegalStateException("Fallback public profile provisioning failed"),
+                            )
+                            throw fallbackResult.exceptionOrNull()
+                                ?: IllegalStateException("Fallback public profile provisioning failed")
                         }
                         val fallbackSaved = fallbackResult.getOrNull() ?: baseNew
                         preferences.saveLocalProfileFor(uid, fallbackSaved)
@@ -619,24 +715,53 @@ class FirestoreSyncCoordinator(
                         )
                         fallbackSaved
                     } else {
-                        val autoResult = repo.upsertPublicProfile(
+                        val autoResult = repo.ensurePublicProfileProvisioned(
                             baseNew.copy(handle = "", handleLower = ""),
                         )
                         if (autoResult.isFailure) {
-                            Log.w("FirestoreSync", "Public profile provisioning failed for $uid: ${autoResult.exceptionOrNull()?.message}")
+                            provisionFailure(
+                                uid = uid,
+                                stage = ProfileProvisionStage.PUBLIC_PROFILE,
+                                operation = "ensure_public_profile",
+                                error = autoResult.exceptionOrNull()
+                                    ?: IllegalStateException("Public profile provisioning failed"),
+                            )
+                            throw autoResult.exceptionOrNull()
+                                ?: IllegalStateException("Public profile provisioning failed")
                         }
                         val autoSaved = autoResult.getOrNull() ?: baseNew
                         preferences.saveLocalProfileFor(uid, autoSaved)
                         autoSaved
                     }
                 } else {
-                    val autoResult = repo.upsertPublicProfile(baseNew)
-                    if (autoResult.isFailure) {
-                        Log.w("FirestoreSync", "Public profile provisioning failed for $uid: ${autoResult.exceptionOrNull()?.message}")
+                    val provisionResult = repo.ensurePublicProfileProvisioned(baseNew)
+                    if (provisionResult.isSuccess) {
+                        val provisioned = provisionResult.getOrThrow()
+                        preferences.saveLocalProfileFor(uid, provisioned)
+                        ProfileProvisionLogger.success(
+                            uid = uid,
+                            stage = ProfileProvisionStage.PUBLIC_PROFILE,
+                            operation = "ensure_public_profile",
+                            attempt = provisionAttempts[uid] ?: 1,
+                        )
+                        ProfileProvisionLogger.success(
+                            uid = uid,
+                            stage = ProfileProvisionStage.USERNAME_RESERVATION,
+                            operation = "ensure_username_reservation",
+                            attempt = provisionAttempts[uid] ?: 1,
+                        )
+                        provisioned
+                    } else {
+                        provisionFailure(
+                            uid = uid,
+                            stage = ProfileProvisionStage.PUBLIC_PROFILE,
+                            operation = "ensure_public_profile",
+                            error = provisionResult.exceptionOrNull()
+                                ?: IllegalStateException("Public profile provisioning failed"),
+                        )
+                        throw provisionResult.exceptionOrNull()
+                            ?: IllegalStateException("No se pudo completar el perfil público.")
                     }
-                    val autoSaved = autoResult.getOrNull() ?: baseNew
-                    preferences.saveLocalProfileFor(uid, autoSaved)
-                    autoSaved
                 }
             }
 
@@ -648,10 +773,13 @@ class FirestoreSyncCoordinator(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("FirestoreSync", "Profile/library sync error: ${e.message}")
-            _syncState.value = CloudSyncState.Error(
-                e.localizedMessage ?: "Error al sincronizar perfil.",
+            provisionFailure(
+                uid = uid,
+                stage = ProfileProvisionStage.PUBLIC_PROFILE,
+                operation = "profile_library_sync",
+                error = e,
             )
+            throw e
         }
     }
 
@@ -921,7 +1049,12 @@ class FirestoreSyncCoordinator(
             fields = fields,
         )
         if (res.isFailure) {
-            Log.w("FirestoreSync", "Counts patch failed for $uid: ${res.exceptionOrNull()?.message}")
+            provisionFailure(
+                uid = uid,
+                stage = ProfileProvisionStage.PUBLIC_PROFILE,
+                operation = "update_profile_counts_after_activity",
+                error = res.exceptionOrNull() ?: IllegalStateException("Profile counts update failed"),
+            )
         }
     }
 

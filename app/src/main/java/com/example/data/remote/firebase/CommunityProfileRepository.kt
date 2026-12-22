@@ -539,6 +539,222 @@ class CommunityProfileRepository(
         }
     }
 
+    suspend fun ensurePublicProfileProvisioned(
+        profile: PublicUserProfile,
+    ): Result<PublicUserProfile> {
+        val uid = requireUserId()
+        val profileRef = db.collection("public_profiles").document(sanitizeFirestoreDocId(uid))
+        return try {
+            val existingSnap = profileRef.get().await()
+            if (!existingSnap.exists()) {
+                val fallbackBase = HandleValidator.generateFallbackBase(profile.username, uid)
+                val fallbackCandidates = listOf(fallbackBase) +
+                    HandleValidator.buildCandidates(fallbackBase, uid)
+                val requestedHandle = HandleValidator.normalize(
+                    profile.handleLower.ifBlank { profile.handle },
+                )
+                val candidates = if (
+                    requestedHandle.isNotBlank() &&
+                    HandleValidator.validateFormat(requestedHandle) == null
+                ) {
+                    listOf(requestedHandle) + fallbackCandidates
+                } else {
+                    fallbackCandidates
+                }.distinct()
+
+                var lastError: Throwable? = null
+                for (candidate in candidates) {
+                    val candidateResult = ensureProfileAndHandleTransaction(
+                        profile = profile.copy(userId = uid),
+                        uid = uid,
+                        handle = candidate,
+                    )
+                    if (candidateResult.isSuccess) return candidateResult
+                    lastError = candidateResult.exceptionOrNull()
+                    if (candidateResult.exceptionOrNull() !is HandleAlreadyTakenException) {
+                        return candidateResult
+                    }
+                }
+                Result.failure(
+                    lastError ?: IllegalStateException("No hay un @usuario disponible para la provisión."),
+                )
+            } else {
+                val existingProfile = snapshotToPublicUserProfile(existingSnap)
+                    ?: PublicUserProfile(
+                        userId = uid,
+                        username = existingSnap.getString("username").orEmpty().ifBlank { "Explorador" }.take(40),
+                        handle = existingSnap.getString("handleLower").orEmpty()
+                            .ifBlank { existingSnap.getString("handle").orEmpty() },
+                        handleLower = existingSnap.getString("handleLower").orEmpty()
+                            .ifBlank { existingSnap.getString("handle").orEmpty() },
+                        usernameLower = existingSnap.getString("usernameLower").orEmpty(),
+                    )
+                val normalizedHandle = HandleValidator.normalize(
+                    existingProfile.handleLower.ifBlank { existingProfile.handle }
+                        .ifBlank { profile.handleLower.ifBlank { profile.handle } },
+                )
+                if (normalizedHandle.isBlank()) {
+                    val fallbackBase = HandleValidator.generateFallbackBase(existingProfile.username, uid)
+                    val candidates = listOf(fallbackBase) +
+                        HandleValidator.buildCandidates(fallbackBase, uid)
+                    var lastError: Throwable? = null
+                    for (candidate in candidates) {
+                        val result = ensureProfileAndHandleTransaction(
+                            profile = existingProfile,
+                            uid = uid,
+                            handle = candidate,
+                        )
+                        if (result.isSuccess) return result
+                        lastError = result.exceptionOrNull()
+                        if (result.exceptionOrNull() !is HandleAlreadyTakenException) return result
+                    }
+                    Result.failure(lastError ?: IllegalStateException("No hay un @usuario disponible."))
+                } else {
+                    ensureProfileAndHandleTransaction(
+                        profile = existingProfile,
+                        uid = uid,
+                        handle = normalizedHandle,
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HandleAlreadyTakenException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, profileRef.path)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun ensureProfileAndHandleTransaction(
+        profile: PublicUserProfile,
+        uid: String,
+        handle: String,
+    ): Result<PublicUserProfile> {
+        val normalizedHandle = HandleValidator.normalize(handle)
+        val validationError = HandleValidator.validateFormat(normalizedHandle)
+        if (validationError != null) {
+            return Result.failure(IllegalArgumentException(validationError))
+        }
+
+        val profileRef = db.collection("public_profiles").document(sanitizeFirestoreDocId(uid))
+        val handleRef = db.collection("usernames").document(normalizedHandle)
+        return try {
+            val finalProfile = db.runTransaction { tx ->
+                val profileSnap = tx.get(profileRef)
+                val handleSnap = tx.get(handleRef)
+
+                if (handleSnap.exists()) {
+                    val ownerUid = handleSnap.getString("userId").orEmpty()
+                    if (ownerUid != uid) {
+                        throw HandleAlreadyTakenException(normalizedHandle)
+                    }
+                }
+
+                if (profileSnap.exists()) {
+                    val profileUid = profileSnap.getString("userId").orEmpty()
+                        .ifBlank { profileSnap.id }
+                    if (profileUid != uid) {
+                        throw IllegalStateException("El perfil público no pertenece al UID autenticado.")
+                    }
+                    val existingProfile = snapshotToPublicUserProfile(profileSnap)
+                        ?: profile.copy(
+                            userId = uid,
+                            handle = normalizedHandle,
+                            handleLower = normalizedHandle,
+                        )
+                    val cleanName = existingProfile.username.trim().ifBlank { "Explorador" }.take(40)
+                    val handleMap = mapOf(
+                        "handle" to normalizedHandle,
+                        "handleLower" to normalizedHandle,
+                        "userId" to uid,
+                        "updatedAtMs" to System.currentTimeMillis(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    if (handleSnap.exists()) {
+                        tx.update(handleRef, handleMap)
+                    } else {
+                        tx.set(
+                            handleRef,
+                            UsernameReservationDoc(
+                                handle = normalizedHandle,
+                                handleLower = normalizedHandle,
+                                userId = uid,
+                            ).toCreateMap(uid, normalizedHandle),
+                        )
+                    }
+                    tx.update(
+                        profileRef,
+                        mapOf(
+                            "handle" to normalizedHandle,
+                            "handleLower" to normalizedHandle,
+                            "usernameLower" to existingProfile.usernameLower
+                                .ifBlank { cleanName.lowercase() },
+                            "updatedAtMs" to System.currentTimeMillis(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                    existingProfile.copy(
+                        userId = uid,
+                        handle = normalizedHandle,
+                        handleLower = normalizedHandle,
+                        usernameLower = existingProfile.usernameLower
+                            .ifBlank { cleanName.lowercase() },
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                } else {
+                    val cleanProfile = profile.copy(
+                        userId = uid,
+                        handle = normalizedHandle,
+                        handleLower = normalizedHandle,
+                        usernameLower = profile.username.trim().ifBlank { "Explorador" }.lowercase(),
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                    val profileDoc = PublicUserProfileDoc.fromDomain(cleanProfile, uid)
+                    val profileMap = profileDoc.toCreateMap(uid)
+                    val estimatedBytes = estimateFirestoreMapBytes(profileMap)
+                    if (estimatedBytes > MAX_SAFE_PROFILE_PAYLOAD_BYTES) {
+                        throw IllegalStateException(
+                            "El perfil pesa ${estimatedBytes / 1024} KB y supera el límite seguro de 950 KB.",
+                        )
+                    }
+                    if (handleSnap.exists()) {
+                        tx.update(
+                            handleRef,
+                            mapOf(
+                                "handle" to normalizedHandle,
+                                "handleLower" to normalizedHandle,
+                                "userId" to uid,
+                                "updatedAtMs" to System.currentTimeMillis(),
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    } else {
+                        tx.set(
+                            handleRef,
+                            UsernameReservationDoc(
+                                handle = normalizedHandle,
+                                handleLower = normalizedHandle,
+                                userId = uid,
+                            ).toCreateMap(uid, normalizedHandle),
+                        )
+                    }
+                    tx.set(profileRef, profileMap)
+                    profileDoc.toDomain()
+                }
+            }.await()
+            Result.success(finalProfile)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HandleAlreadyTakenException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, profileRef.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun getOwnPublicProfileOnce(): Result<PublicUserProfile?> {
         val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return Result.success(null)
         val docRef = db.collection("public_profiles").document(sanitizeFirestoreDocId(uid))
