@@ -31,6 +31,9 @@ class BackdropCaptureState(
 ) {
     var rootOriginInWindow by mutableStateOf(Offset.Unspecified)
         internal set
+
+    /** Phase-deferred reader for draw scopes so position changes never trigger recomposition. */
+    val rootOriginProvider: () -> Offset = { rootOriginInWindow }
 }
 
 val LocalBackdropCapture = staticCompositionLocalOf<BackdropCaptureState?> { null }

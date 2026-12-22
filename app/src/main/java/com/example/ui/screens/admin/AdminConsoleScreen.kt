@@ -524,7 +524,7 @@ fun AdminConsoleScreen(
                         modifier = Modifier.size(48.dp).onGloballyPositioned { backOriginInWindow = it.positionInWindow() }.clip(CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        FrostedBackdropOverlay(backdropLayer, rootOriginInWindow, backOriginInWindow, glassTint, glassBorderBrush)
+                        FrostedBackdropOverlay(backdropLayer, { rootOriginInWindow }, { backOriginInWindow }, glassTint, glassBorderBrush)
                         IconButton(onClick = onBack, modifier = Modifier.fillMaxSize().testTag("admin_console_back")) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = KoriPalette.TextPrimary, modifier = Modifier.size(20.dp))
                         }
@@ -539,7 +539,7 @@ fun AdminConsoleScreen(
                             .testTag("admin_kpi_pill"),
                         contentAlignment = Alignment.Center,
                     ) {
-                        FrostedBackdropOverlay(backdropLayer, rootOriginInWindow, kpiOriginInWindow, glassTint, glassBorderBrush)
+                        FrostedBackdropOverlay(backdropLayer, { rootOriginInWindow }, { kpiOriginInWindow }, glassTint, glassBorderBrush)
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp),
                             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -561,8 +561,8 @@ fun AdminConsoleScreen(
                     ) {
                         FrostedBackdropOverlay(
                             backdropLayer = backdropLayer,
-                            rootOriginInWindow = rootOriginInWindow,
-                            targetOriginInWindow = logoOriginInWindow,
+                            rootOriginInWindow = { rootOriginInWindow },
+                            targetOriginInWindow = { logoOriginInWindow },
                             tintColor = glassTint,
                             borderBrush = Brush.verticalGradient(listOf(KoriPalette.BadgeAmber.copy(alpha = 0.72f), KoriPalette.BadgeAmber.copy(alpha = 0.30f))),
                             extraOverlay = Brush.radialGradient(listOf(KoriPalette.BadgeAmber.copy(alpha = 0.22f), Color.Transparent)),
@@ -587,7 +587,7 @@ fun AdminConsoleScreen(
                         .testTag("admin_bottom_nav_pill"),
                     contentAlignment = Alignment.Center,
                 ) {
-                    FrostedBackdropOverlay(backdropLayer, rootOriginInWindow, bottomPillOriginInWindow, glassTint, glassBorderBrush, shape = CircleShape)
+                    FrostedBackdropOverlay(backdropLayer, { rootOriginInWindow }, { bottomPillOriginInWindow }, glassTint, glassBorderBrush, shape = CircleShape)
 
                     val useEqualWeights = availableTabs.size <= 4
                     Row(

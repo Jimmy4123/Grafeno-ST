@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -90,14 +91,29 @@ fun CollectionScreen(
     onExploreHome: () -> Unit,
     contentBottomPadding: Dp,
     modifier: Modifier = Modifier,
+    contentStartPadding: Dp = 0.dp,
+    scrollToTopSignal: Int = 0,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val preset = LocalArcticTheme.current
     var showClearHistoryDialog by remember { mutableStateOf(false) }
+    val savedListState = rememberLazyListState()
+    val historyListState = rememberLazyListState()
+
+    androidx.compose.runtime.LaunchedEffect(scrollToTopSignal) {
+        if (scrollToTopSignal > 0) {
+            if (state.activeSection == CollectionSection.SAVED) {
+                savedListState.animateScrollToItem(0)
+            } else {
+                historyListState.animateScrollToItem(0)
+            }
+        }
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
+            .padding(start = contentStartPadding)
             .statusBarsPadding()
             .padding(top = 12.dp),
     ) {
@@ -235,6 +251,7 @@ fun CollectionScreen(
                     onExploreSearch = onExploreSearch,
                     onExploreHome = onExploreHome,
                     contentBottomPadding = contentBottomPadding,
+                    listState = savedListState,
                 )
 
                 CollectionSection.HISTORY -> HistorySectionContent(
@@ -255,6 +272,7 @@ fun CollectionScreen(
                     onExploreSearch = onExploreSearch,
                     onExploreHome = onExploreHome,
                     contentBottomPadding = contentBottomPadding,
+                    listState = historyListState,
                 )
             }
         }
@@ -310,6 +328,7 @@ private fun SavedSectionContent(
     onExploreSearch: () -> Unit,
     onExploreHome: () -> Unit,
     contentBottomPadding: Dp,
+    listState: androidx.compose.foundation.lazy.LazyListState,
 ) {
     val preset = LocalArcticTheme.current
     var sortMenuExpanded by remember { mutableStateOf(false) }
@@ -429,6 +448,7 @@ private fun SavedSectionContent(
             )
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("collection_saved_list"),
@@ -667,6 +687,7 @@ private fun HistorySectionContent(
     onExploreSearch: () -> Unit,
     onExploreHome: () -> Unit,
     contentBottomPadding: Dp,
+    listState: androidx.compose.foundation.lazy.LazyListState,
 ) {
     val preset = LocalArcticTheme.current
 
@@ -694,6 +715,7 @@ private fun HistorySectionContent(
         )
     } else {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("collection_history_list"),

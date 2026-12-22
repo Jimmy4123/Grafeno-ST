@@ -1,6 +1,7 @@
 package com.example.ui.screens.economy
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.Keep
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -38,6 +39,7 @@ import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.backdropSource
 import com.example.ui.theme.rememberBackdropCaptureState
 
+@Keep
 enum class EconomyTab(val label: String) {
     OVERVIEW("Resumen"),
     RANKINGS("Salón"),
@@ -60,7 +62,7 @@ fun EconomyHubScreen(
     baseEconomySummary: PointsEconomySummary,
     ownedItemsCount: Int,
     isSanctioned: Boolean,
-    initialTabKey: String = "OVERVIEW",
+    initialTab: EconomyTab = EconomyTab.OVERVIEW,
     onOpenPublicProfile: (String) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -68,7 +70,7 @@ fun EconomyHubScreen(
 
     val design = LocalAppDesign.current
     val density = LocalDensity.current
-    var activeTab by remember(initialTabKey) { mutableStateOf(EconomyTab.fromKey(initialTabKey)) }
+    var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
     var floatingHeaderHeightPx by remember { mutableIntStateOf(0) }
 
     val economyBackdrop = rememberBackdropCaptureState(enabled = design.style == AppVisualStyle.GLASSMORPHISM)

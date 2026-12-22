@@ -147,9 +147,11 @@ fun ProfileHubScreen(
     onOpenPublicProfile: (String) -> Unit,
     onOpenAnime: (String) -> Unit,
     onOpenStats: () -> Unit = {},
-    onOpenEconomyHub: (String) -> Unit = {},
+    onOpenEconomyHub: (com.example.ui.screens.economy.EconomyTab) -> Unit = {},
     onEventCtaClick: ((GlobalEventAnnouncement) -> Unit)? = null,
     contentBottomPadding: Dp,
+    contentStartPadding: Dp = 0.dp,
+    scrollToTopSignal: Int = 0,
 ) {
     val presetTheme = LocalArcticTheme.current
     val context = LocalContext.current
@@ -232,6 +234,16 @@ fun ProfileHubScreen(
     val communityListState = rememberLazyListState()
 
     val activeHubTab = ProfileHubTab.entries[selectedTab]
+    LaunchedEffect(scrollToTopSignal) {
+        if (scrollToTopSignal > 0) {
+            when (activeHubTab) {
+                ProfileHubTab.MY_PROFILE -> profileListState.animateScrollToItem(0)
+                ProfileHubTab.STORE -> storeListState.animateScrollToItem(0)
+                ProfileHubTab.INVENTORY -> inventoryListState.animateScrollToItem(0)
+                ProfileHubTab.COMMUNITY -> communityListState.animateScrollToItem(0)
+            }
+        }
+    }
     val haptics = LocalHapticFeedback.current
     var isHeaderDocked by remember { mutableStateOf(false) }
     var interactionNonce by remember { mutableIntStateOf(0) }
@@ -355,6 +367,7 @@ fun ProfileHubScreen(
                     },
                 ),
         ) {
+            Box(modifier = Modifier.fillMaxSize().padding(start = contentStartPadding)) {
             AnimatedContent(
                 targetState = ProfileHubTab.entries[selectedTab],
                 transitionSpec = {
@@ -527,7 +540,7 @@ fun ProfileHubScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 16.dp)
-                                        .clickable { onOpenEconomyHub("OVERVIEW") }
+                                        .clickable { onOpenEconomyHub(com.example.ui.screens.economy.EconomyTab.OVERVIEW) }
                                         .testTag("profile_economy_hub_card"),
                                     contentPadding = PaddingValues(14.dp),
                                 ) {
@@ -1070,6 +1083,7 @@ fun ProfileHubScreen(
         }
         }
         }
+        }
 
         // Floating Translucent Blurred Top Bar Overlay (smoothly glides into the right-edge panel)
         val headerInteractive = dockProgress < 0.35f
@@ -1077,6 +1091,7 @@ fun ProfileHubScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
+                .padding(start = contentStartPadding)
                 .statusBarsPadding(),
         ) {
             Row(
@@ -1103,8 +1118,8 @@ fun ProfileHubScreen(
                 ) {
                     FrostedBackdropOverlay(
                         backdropLayer = backdropLayer,
-                        rootOriginInWindow = rootOriginInWindow,
-                        targetOriginInWindow = pillOriginInWindow,
+                        rootOriginInWindow = { rootOriginInWindow },
+                        targetOriginInWindow = { pillOriginInWindow },
                         tintColor = glassTint,
                         borderBrush = glassBorderBrush,
                         shape = design.shapes.pill,
@@ -1175,8 +1190,8 @@ fun ProfileHubScreen(
                     ) {
                         FrostedBackdropOverlay(
                             backdropLayer = backdropLayer,
-                            rootOriginInWindow = rootOriginInWindow,
-                            targetOriginInWindow = adminOriginInWindow,
+                            rootOriginInWindow = { rootOriginInWindow },
+                            targetOriginInWindow = { adminOriginInWindow },
                             tintColor = glassTint,
                             borderBrush = if (isNeo) {
                                 Brush.verticalGradient(listOf(design.colors.border, design.colors.border))
@@ -1236,8 +1251,8 @@ fun ProfileHubScreen(
                 ) {
                     FrostedBackdropOverlay(
                         backdropLayer = backdropLayer,
-                        rootOriginInWindow = rootOriginInWindow,
-                        targetOriginInWindow = pointsOriginInWindow,
+                        rootOriginInWindow = { rootOriginInWindow },
+                        targetOriginInWindow = { pointsOriginInWindow },
                         tintColor = glassTint,
                         borderBrush = if (isNeo) {
                             Brush.verticalGradient(listOf(design.colors.border, design.colors.border))
@@ -1415,7 +1430,7 @@ fun ProfileHubScreen(
             },
             onOpenEconomyHub = {
                 showPointsPopup = false
-                onOpenEconomyHub("OVERVIEW")
+                onOpenEconomyHub(com.example.ui.screens.economy.EconomyTab.OVERVIEW)
             },
         )
     }

@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -84,18 +85,28 @@ fun StatsScreen(
     onPlayTitle: (TopTitleMetric) -> Unit,
     onOpenAnime: (String) -> Unit,
     contentBottomPadding: Dp,
+    contentStartPadding: Dp = 0.dp,
+    scrollToTopSignal: Int = 0,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val preset = LocalArcticTheme.current
+    val listState = rememberLazyListState()
 
     LaunchedEffect(Unit) {
         viewModel.refreshNow()
         viewModel.refreshCacheSize()
     }
+    LaunchedEffect(scrollToTopSignal) {
+        if (scrollToTopSignal > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
+            .padding(start = contentStartPadding)
             .statusBarsPadding(),
         contentPadding = PaddingValues(
             start = 16.dp,

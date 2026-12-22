@@ -248,9 +248,9 @@ class PlayerRemediationTest {
         val vm = PlayerViewModel(
             slug = "test-anime",
             initialEpisode = 1,
-            animeTitle = "Test Anime",
-            posterUrl = "https://cdn.animeav1.com/covers/1.jpg",
-            categoryId = 1,
+            previewTitle = "Test Anime",
+            previewPosterUrl = "https://cdn.animeav1.com/covers/1.jpg",
+            initialCategoryId = 1,
             repository = repo,
         )
 

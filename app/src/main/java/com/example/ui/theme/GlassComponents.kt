@@ -238,8 +238,8 @@ fun TintedIconBadge(
 @Composable
 fun BoxScope.FrostedBackdropOverlay(
     backdropLayer: GraphicsLayer?,
-    rootOriginInWindow: Offset,
-    targetOriginInWindow: Offset,
+    rootOriginInWindow: () -> Offset,
+    targetOriginInWindow: () -> Offset,
     tintColor: Color,
     borderBrush: Brush,
     borderWidth: Dp = 1.dp,
@@ -251,9 +251,7 @@ fun BoxScope.FrostedBackdropOverlay(
     val shouldBlur = tokens.elevation.useOpticalBlur &&
         !tokens.reducedMotion &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-        backdropLayer != null &&
-        rootOriginInWindow.isSpecified &&
-        targetOriginInWindow.isSpecified
+        backdropLayer != null
 
     if (shouldBlur) {
         Box(
@@ -264,8 +262,11 @@ fun BoxScope.FrostedBackdropOverlay(
                     edgeTreatment = BlurredEdgeTreatment.Rectangle,
                 )
                 .drawBehind {
-                    val dx = targetOriginInWindow.x - rootOriginInWindow.x
-                    val dy = targetOriginInWindow.y - rootOriginInWindow.y
+                    val root = rootOriginInWindow()
+                    val target = targetOriginInWindow()
+                    if (!root.isSpecified || !target.isSpecified) return@drawBehind
+                    val dx = target.x - root.x
+                    val dy = target.y - root.y
                     translate(left = -dx, top = -dy) {
                         drawLayer(backdropLayer!!)
                     }

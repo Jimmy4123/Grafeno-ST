@@ -228,8 +228,8 @@ fun AdaptiveSearchPillBar(
             AppVisualStyle.GLASSMORPHISM -> {
                 FrostedBackdropOverlay(
                     backdropLayer = backdropCapture?.layer,
-                    rootOriginInWindow = backdropCapture?.rootOriginInWindow ?: Offset.Unspecified,
-                    targetOriginInWindow = originInWindow,
+                    rootOriginInWindow = backdropCapture?.rootOriginProvider ?: { Offset.Unspecified },
+                    targetOriginInWindow = { originInWindow },
                     tintColor = glassTint,
                     borderBrush = glassBorderBrush,
                     borderWidth = borderWidth,
@@ -584,8 +584,8 @@ fun AdaptiveFilterToggleButton(
                 AppVisualStyle.GLASSMORPHISM -> {
                     FrostedBackdropOverlay(
                         backdropLayer = backdropCapture?.layer,
-                        rootOriginInWindow = backdropCapture?.rootOriginInWindow ?: Offset.Unspecified,
-                        targetOriginInWindow = originInWindow,
+                        rootOriginInWindow = backdropCapture?.rootOriginProvider ?: { Offset.Unspecified },
+                        targetOriginInWindow = { originInWindow },
                         tintColor = tintBg,
                         borderBrush = borderBrush,
                         borderWidth = if (isActive) 1.5.dp else 1.dp,
@@ -741,8 +741,8 @@ fun SearchFilterPanelContainer(
                 val hasRealtimeBlur = backdropCapture?.layer != null
                 FrostedBackdropOverlay(
                     backdropLayer = backdropCapture?.layer,
-                    rootOriginInWindow = backdropCapture?.rootOriginInWindow ?: Offset.Unspecified,
-                    targetOriginInWindow = originInWindow,
+                    rootOriginInWindow = backdropCapture?.rootOriginProvider ?: { Offset.Unspecified },
+                    targetOriginInWindow = { originInWindow },
                     tintColor = c.surfaceElevated.copy(
                         alpha = if (hasRealtimeBlur) {
                             if (tokens.isDark) 0.66f else 0.72f

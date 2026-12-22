@@ -264,8 +264,8 @@ fun EconomyFloatingHeader(
             if (tokens.style == AppVisualStyle.GLASSMORPHISM) {
                 FrostedBackdropOverlay(
                     backdropLayer = backdropCapture?.layer,
-                    rootOriginInWindow = backdropCapture?.rootOriginInWindow ?: Offset.Unspecified,
-                    targetOriginInWindow = pillOrigin,
+                    rootOriginInWindow = backdropCapture?.rootOriginProvider ?: { Offset.Unspecified },
+                    targetOriginInWindow = { pillOrigin },
                     tintColor = containerTint,
                     borderBrush = outerBorderBrush,
                     borderWidth = 1.dp,
@@ -424,8 +424,8 @@ private fun FloatingBackButton(
         if (tokens.style == AppVisualStyle.GLASSMORPHISM) {
             FrostedBackdropOverlay(
                 backdropLayer = backdropCapture?.layer,
-                rootOriginInWindow = backdropCapture?.rootOriginInWindow ?: Offset.Unspecified,
-                targetOriginInWindow = origin,
+                rootOriginInWindow = backdropCapture?.rootOriginProvider ?: { Offset.Unspecified },
+                targetOriginInWindow = { origin },
                 tintColor = tintColor,
                 borderBrush = borderBrush,
                 borderWidth = 1.dp,

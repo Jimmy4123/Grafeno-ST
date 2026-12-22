@@ -2,8 +2,10 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -15,16 +17,23 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -37,7 +46,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,36 +60,64 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.ui.theme.AppVisualStyle
 import com.example.ui.theme.FrostedBackdropOverlay
 import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.LocalBackdropCapture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import java.util.UUID
+import kotlin.math.min
 
-enum class NotificationSeverity {
-    SUCCESS,
-    INFO,
-    WARNING,
-    ERROR,
+enum class NotificationSeverity(val priority: Int) {
+    SUCCESS(1),
+    INFO(0),
+    WARNING(2),
+    ERROR(3),
+}
+
+enum class NotificationPauseReason {
+    PRESS,
+    EXPANDED,
+    BACKGROUND,
+    PIP,
 }
 
 data class AppNotification(
@@ -89,7 +128,18 @@ data class AppNotification(
     val durationMs: Long = defaultDurationFor(severity),
     val dedupKey: String = "${severity.name}:$message",
     val createdAtMs: Long = System.currentTimeMillis(),
+    val remainingMs: Long = durationMs,
+    val repeatCount: Int = 1,
+    val actionLabel: String? = null,
+    val onAction: (() -> Unit)? = null,
+    internal val totalDurationMs: Long = durationMs,
+    internal val sequence: Long = 0L,
 ) {
+    val hasAction: Boolean get() = !actionLabel.isNullOrBlank() && onAction != null
+
+    /** An ERROR with an interactive action stays visible until explicitly handled or dismissed. */
+    val isPersistent: Boolean get() = severity == NotificationSeverity.ERROR && hasAction
+
     companion object {
         fun defaultDurationFor(severity: NotificationSeverity): Long = when (severity) {
             NotificationSeverity.SUCCESS -> 3_000L
@@ -97,14 +147,71 @@ data class AppNotification(
             NotificationSeverity.WARNING -> 4_200L
             NotificationSeverity.ERROR -> 5_000L
         }
+
+        fun maxQueueAgeMsFor(severity: NotificationSeverity): Long? = when (severity) {
+            NotificationSeverity.SUCCESS, NotificationSeverity.INFO -> 10_000L
+            NotificationSeverity.WARNING -> 20_000L
+            NotificationSeverity.ERROR -> null
+        }
     }
 }
 
-class AppNotificationHub {
-    private val queueMutex = Mutex()
-    private val pendingQueue = ArrayDeque<AppNotification>()
+class AppNotificationHub(
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    private val timeSource: () -> Long = System::currentTimeMillis,
+    private val tickIntervalMs: Long = DEFAULT_TICK_INTERVAL_MS,
+) {
+    private val stateLock = Any()
+    private val pendingQueue = ArrayList<AppNotification>(MAX_QUEUE_SIZE)
+    private val pauseReasons = LinkedHashSet<NotificationPauseReason>()
+
     private val _currentNotification = MutableStateFlow<AppNotification?>(null)
     val currentNotification: StateFlow<AppNotification?> = _currentNotification.asStateFlow()
+
+    private val _queuedCount = MutableStateFlow(0)
+    val queuedCount: StateFlow<Int> = _queuedCount.asStateFlow()
+
+    private val _progress = MutableStateFlow(1f)
+    val progress: StateFlow<Float> = _progress.asStateFlow()
+
+    private val _isPaused = MutableStateFlow(false)
+    val isPaused: StateFlow<Boolean> = _isPaused.asStateFlow()
+
+    private val _isInPipMode = MutableStateFlow(false)
+    val isInPipMode: StateFlow<Boolean> = _isInPipMode.asStateFlow()
+
+    private val _isFullscreen = MutableStateFlow(false)
+    val isFullscreen: StateFlow<Boolean> = _isFullscreen.asStateFlow()
+
+    private var activeStartedAtMs: Long = 0L
+    private var nextSequence: Long = 0L
+    private var timerJob: Job? = null
+    private var timeoutResolver: ((baseDurationMs: Long, hasControls: Boolean) -> Long)? = null
+
+    fun setTimeoutResolver(resolver: ((baseDurationMs: Long, hasControls: Boolean) -> Long)?) {
+        synchronized(stateLock) {
+            timeoutResolver = resolver
+        }
+    }
+
+    fun setPlaybackUiMode(isFullscreen: Boolean, isInPipMode: Boolean) {
+        synchronized(stateLock) {
+            _isFullscreen.value = isFullscreen
+            _isInPipMode.value = isInPipMode
+            setPausedLocked(NotificationPauseReason.PIP, isInPipMode)
+            if (isFullscreen) {
+                val now = timeSource()
+                pruneExpiredQueueLocked(now)
+                pendingQueue.removeAll { it.severity.isLowPriorityForFullscreen() }
+                val active = _currentNotification.value
+                if (active != null && active.severity.isLowPriorityForFullscreen()) {
+                    dismissCurrentLocked(active.id)
+                } else {
+                    _queuedCount.value = pendingQueue.size
+                }
+            }
+        }
+    }
 
     suspend fun post(
         message: String,
@@ -112,47 +219,335 @@ class AppNotificationHub {
         title: String? = null,
         durationMs: Long = AppNotification.defaultDurationFor(severity),
         dedupKey: String? = null,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null,
     ) {
         val cleanMessage = message.trim()
         if (cleanMessage.isEmpty()) return
-        val item = AppNotification(
-            message = cleanMessage,
-            title = title?.trim()?.takeIf { it.isNotEmpty() },
-            severity = severity,
-            durationMs = durationMs.coerceIn(1_800L, 8_000L),
-            dedupKey = dedupKey?.trim()?.takeIf { it.isNotEmpty() } ?: "${severity.name}:$cleanMessage",
-        )
-        queueMutex.withLock {
-            val active = _currentNotification.value
-            if (active != null && active.dedupKey == item.dedupKey) {
-                _currentNotification.value = item
+        val clampedDuration = durationMs.coerceIn(MIN_DURATION_MS, MAX_DURATION_MS)
+        val cleanActionLabel = actionLabel?.trim()?.takeIf { it.isNotEmpty() && onAction != null }
+        val resolvedAction = if (cleanActionLabel != null) onAction else null
+        synchronized(stateLock) {
+            if (_isFullscreen.value && severity.isLowPriorityForFullscreen()) {
                 return
             }
-            if (active == null) {
-                _currentNotification.value = item
-            } else {
-                pendingQueue.removeAll { it.dedupKey == item.dedupKey }
-                if (pendingQueue.size >= 4) {
-                    pendingQueue.removeFirst()
-                }
-                pendingQueue.addLast(item)
+            val now = timeSource()
+            pruneExpiredQueueLocked(now)
+            val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+            val resolvedKey = dedupKey?.trim()?.takeIf { it.isNotEmpty() } ?: "${severity.name}:$cleanMessage"
+            val effectiveDuration = resolveEffectiveDurationLocked(
+                clampedDuration,
+                hasControls = cleanActionLabel != null,
+            )
+
+            val active = _currentNotification.value
+            if (active != null && active.dedupKey == resolvedKey) {
+                val isRepeat = active.message == cleanMessage &&
+                    active.severity == severity &&
+                    active.title == cleanTitle &&
+                    active.actionLabel == cleanActionLabel
+                val updated = active.copy(
+                    message = cleanMessage,
+                    title = cleanTitle,
+                    severity = severity,
+                    durationMs = clampedDuration,
+                    totalDurationMs = effectiveDuration,
+                    remainingMs = effectiveDuration,
+                    repeatCount = if (isRepeat) active.repeatCount + 1 else 1,
+                    actionLabel = cleanActionLabel,
+                    onAction = resolvedAction,
+                    createdAtMs = now,
+                )
+                activateLocked(updated, now)
+                _queuedCount.value = pendingQueue.size
+                return
             }
+
+            val incoming = AppNotification(
+                message = cleanMessage,
+                title = cleanTitle,
+                severity = severity,
+                durationMs = clampedDuration,
+                totalDurationMs = effectiveDuration,
+                remainingMs = effectiveDuration,
+                dedupKey = resolvedKey,
+                createdAtMs = now,
+                repeatCount = 1,
+                actionLabel = cleanActionLabel,
+                onAction = resolvedAction,
+                sequence = nextSequence++,
+            )
+
+            if (active == null) {
+                activateLocked(incoming, now)
+            } else if (
+                incoming.severity == NotificationSeverity.ERROR &&
+                active.severity.priority < NotificationSeverity.ERROR.priority
+            ) {
+                val pausedActive = snapshotActiveRemainingLocked(now)
+                    .let { rem -> active.copy(remainingMs = rem.coerceAtLeast(MIN_REMAINING_ON_RESUME_MS)) }
+                enqueueWithCapLocked(pausedActive, now)
+                activateLocked(incoming, now)
+            } else {
+                enqueueWithCapLocked(incoming, now)
+            }
+            _queuedCount.value = pendingQueue.size
         }
     }
 
     suspend fun dismissCurrent(notificationId: String? = null) {
-        queueMutex.withLock {
-            val current = _currentNotification.value ?: return
-            if (notificationId != null && current.id != notificationId) return
-            _currentNotification.value = pendingQueue.removeFirstOrNull()
+        synchronized(stateLock) {
+            dismissCurrentLocked(notificationId)
+        }
+    }
+
+    fun dismissByKey(key: String) {
+        val cleanKey = key.trim()
+        if (cleanKey.isEmpty()) return
+        synchronized(stateLock) {
+            val now = timeSource()
+            pruneExpiredQueueLocked(now)
+            pendingQueue.removeAll { it.dedupKey == cleanKey }
+            val active = _currentNotification.value
+            if (active != null && active.dedupKey == cleanKey) {
+                dismissCurrentLocked(active.id)
+            } else {
+                _queuedCount.value = pendingQueue.size
+            }
         }
     }
 
     suspend fun clearAll() {
-        queueMutex.withLock {
+        synchronized(stateLock) {
+            cancelTimerLocked()
             pendingQueue.clear()
+            activeStartedAtMs = 0L
             _currentNotification.value = null
+            _queuedCount.value = 0
+            _progress.value = 0f
         }
+    }
+
+    fun setPaused(reason: NotificationPauseReason, paused: Boolean) {
+        synchronized(stateLock) {
+            setPausedLocked(reason, paused)
+        }
+    }
+
+    private fun setPausedLocked(reason: NotificationPauseReason, paused: Boolean) {
+        val wasPaused = pauseReasons.isNotEmpty()
+        val alreadyPresent = pauseReasons.contains(reason)
+        if (paused == alreadyPresent) return
+        val now = timeSource()
+        val active = _currentNotification.value
+        val remainingBeforeToggle = if (!wasPaused && paused && active != null && !active.isPersistent) {
+            snapshotActiveRemainingLocked(now, currentlyPaused = false)
+        } else {
+            active?.remainingMs ?: 0L
+        }
+        if (paused) pauseReasons.add(reason) else pauseReasons.remove(reason)
+        val nowPaused = pauseReasons.isNotEmpty()
+        _isPaused.value = nowPaused
+        if (active == null || active.isPersistent) return
+        if (!wasPaused && nowPaused) {
+            val updated = active.copy(remainingMs = remainingBeforeToggle)
+            _currentNotification.value = updated
+            _progress.value = progressRatioOf(updated)
+            cancelTimerLocked()
+        } else if (wasPaused && !nowPaused) {
+            activeStartedAtMs = now
+            scheduleTimerLocked(active.id)
+        }
+    }
+
+    /** Internal snapshot for unit testing queue order and expiration. */
+    internal fun pendingSnapshot(): List<AppNotification> = synchronized(stateLock) {
+        pruneExpiredQueueLocked(timeSource())
+        _queuedCount.value = pendingQueue.size
+        pendingQueue.toList()
+    }
+
+    private fun NotificationSeverity.isLowPriorityForFullscreen(): Boolean =
+        this == NotificationSeverity.SUCCESS || this == NotificationSeverity.INFO
+
+    private fun dismissCurrentLocked(notificationId: String?) {
+        val current = _currentNotification.value ?: return
+        if (notificationId != null && current.id != notificationId) return
+        val now = timeSource()
+        pruneExpiredQueueLocked(now)
+        cancelTimerLocked()
+        val next = pollHighestPriorityLocked()
+        if (next != null) {
+            activateLocked(next, now)
+        } else {
+            activeStartedAtMs = 0L
+            _currentNotification.value = null
+            _progress.value = 0f
+        }
+        _queuedCount.value = pendingQueue.size
+    }
+
+    private fun activateLocked(item: AppNotification, now: Long) {
+        _currentNotification.value = item
+        activeStartedAtMs = now
+        _progress.value = if (item.isPersistent) 1f else progressRatioOf(item)
+        if (!item.isPersistent && pauseReasons.isEmpty()) {
+            scheduleTimerLocked(item.id)
+        } else {
+            cancelTimerLocked()
+        }
+    }
+
+    private fun scheduleTimerLocked(notificationId: String) {
+        cancelTimerLocked()
+        val active = _currentNotification.value ?: return
+        if (active.id != notificationId || active.isPersistent) return
+        if (active.remainingMs <= 0L) {
+            dismissCurrentLocked(notificationId)
+            return
+        }
+        timerJob = scope.launch {
+            while (isActive) {
+                val stepDelay = synchronized(stateLock) {
+                    val now = timeSource()
+                    pruneExpiredQueueLocked(now)
+                    _queuedCount.value = pendingQueue.size
+                    val current = _currentNotification.value
+                    if (
+                        current == null ||
+                        current.id != notificationId ||
+                        current.isPersistent ||
+                        pauseReasons.isNotEmpty()
+                    ) {
+                        return@launch
+                    }
+                    val remaining = snapshotActiveRemainingLocked(now)
+                    _progress.value = ratio(remaining, current.totalDurationMs)
+                    if (remaining <= 0L) {
+                        dismissCurrentLocked(notificationId)
+                        return@launch
+                    }
+                    min(tickIntervalMs, remaining)
+                }
+                delay(stepDelay)
+            }
+        }
+    }
+
+    private fun cancelTimerLocked() {
+        timerJob?.cancel()
+        timerJob = null
+    }
+
+    private fun pruneExpiredQueueLocked(now: Long) {
+        pendingQueue.removeAll { item ->
+            val maxAge = AppNotification.maxQueueAgeMsFor(item.severity) ?: return@removeAll false
+            (now - item.createdAtMs) >= maxAge
+        }
+    }
+
+    private fun snapshotActiveRemainingLocked(
+        now: Long,
+        currentlyPaused: Boolean = pauseReasons.isNotEmpty(),
+    ): Long {
+        val active = _currentNotification.value ?: return 0L
+        if (active.isPersistent || currentlyPaused) return active.remainingMs.coerceAtLeast(0L)
+        val elapsed = (now - activeStartedAtMs).coerceAtLeast(0L)
+        return (active.remainingMs - elapsed).coerceAtLeast(0L)
+    }
+
+    private fun resolveEffectiveDurationLocked(baseDurationMs: Long, hasControls: Boolean): Long {
+        val recommended = timeoutResolver?.invoke(baseDurationMs, hasControls) ?: baseDurationMs
+        return recommended.coerceAtLeast(baseDurationMs)
+    }
+
+    private fun progressRatioOf(item: AppNotification): Float = ratio(item.remainingMs, item.totalDurationMs)
+
+    private fun ratio(remainingMs: Long, totalMs: Long): Float {
+        if (totalMs <= 0L) return 0f
+        return (remainingMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    }
+
+    private fun enqueueWithCapLocked(item: AppNotification, now: Long) {
+        val existingIdx = pendingQueue.indexOfFirst { it.dedupKey == item.dedupKey }
+        if (existingIdx >= 0) {
+            val existing = pendingQueue[existingIdx]
+            val isRepeat = existing.message == item.message &&
+                existing.severity == item.severity &&
+                existing.title == item.title &&
+                existing.actionLabel == item.actionLabel
+            pendingQueue[existingIdx] = if (isRepeat) {
+                existing.copy(
+                    durationMs = item.durationMs,
+                    totalDurationMs = item.totalDurationMs,
+                    remainingMs = item.remainingMs,
+                    repeatCount = existing.repeatCount + 1,
+                    actionLabel = item.actionLabel,
+                    onAction = item.onAction,
+                    createdAtMs = now,
+                    sequence = item.sequence,
+                )
+            } else {
+                item.copy(id = existing.id)
+            }
+            return
+        }
+        if (pendingQueue.size >= MAX_QUEUE_SIZE) {
+            val victimIndex = findEvictionCandidateIndex()
+            val victim = pendingQueue[victimIndex]
+            val incomingLoses = item.severity.priority < victim.severity.priority ||
+                (item.severity.priority == victim.severity.priority &&
+                    compareAge(item, victim) < 0)
+            if (incomingLoses) return
+            pendingQueue.removeAt(victimIndex)
+        }
+        pendingQueue.add(item)
+    }
+
+    private fun findEvictionCandidateIndex(): Int {
+        var bestIdx = 0
+        var best = pendingQueue[0]
+        for (i in 1 until pendingQueue.size) {
+            val candidate = pendingQueue[i]
+            val lowerPriority = candidate.severity.priority < best.severity.priority
+            val samePriorityOlder = candidate.severity.priority == best.severity.priority &&
+                compareAge(candidate, best) < 0
+            if (lowerPriority || samePriorityOlder) {
+                bestIdx = i
+                best = candidate
+            }
+        }
+        return bestIdx
+    }
+
+    private fun pollHighestPriorityLocked(): AppNotification? {
+        if (pendingQueue.isEmpty()) return null
+        var bestIdx = 0
+        var best = pendingQueue[0]
+        for (i in 1 until pendingQueue.size) {
+            val candidate = pendingQueue[i]
+            val higherPriority = candidate.severity.priority > best.severity.priority
+            val samePriorityOlder = candidate.severity.priority == best.severity.priority &&
+                compareAge(candidate, best) < 0
+            if (higherPriority || samePriorityOlder) {
+                bestIdx = i
+                best = candidate
+            }
+        }
+        return pendingQueue.removeAt(bestIdx)
+    }
+
+    private fun compareAge(a: AppNotification, b: AppNotification): Int {
+        val ts = a.createdAtMs.compareTo(b.createdAtMs)
+        return if (ts != 0) ts else a.sequence.compareTo(b.sequence)
+    }
+
+    companion object {
+        const val MAX_QUEUE_SIZE = 4
+        const val MIN_DURATION_MS = 1_800L
+        const val MAX_DURATION_MS = 8_000L
+        const val DEFAULT_TICK_INTERVAL_MS = 16L
+        private const val MIN_REMAINING_ON_RESUME_MS = 500L
     }
 }
 
@@ -162,12 +557,55 @@ fun NotificationPillOverlay(
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalAppDesign.current
+    val accessibilityManager = LocalAccessibilityManager.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val activeNotification by hub.currentNotification.collectAsStateWithLifecycle()
+    val queuedCount by hub.queuedCount.collectAsStateWithLifecycle()
+    val isInPipMode by hub.isInPipMode.collectAsStateWithLifecycle()
+    val progressState = hub.progress.collectAsStateWithLifecycle()
 
-    LaunchedEffect(activeNotification?.id) {
-        val current = activeNotification ?: return@LaunchedEffect
-        delay(current.durationMs)
-        hub.dismissCurrent(current.id)
+    DisposableEffect(hub, accessibilityManager) {
+        hub.setTimeoutResolver { baseDurationMs, hasControls ->
+            accessibilityManager?.calculateRecommendedTimeoutMillis(
+                originalTimeoutMillis = baseDurationMs,
+                containsIcons = true,
+                containsText = true,
+                containsControls = hasControls,
+            ) ?: baseDurationMs
+        }
+        onDispose { hub.setTimeoutResolver(null) }
+    }
+
+    DisposableEffect(hub, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    hub.setPaused(NotificationPauseReason.BACKGROUND, true)
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    hub.setPaused(NotificationPauseReason.BACKGROUND, false)
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        val initiallyBackground = !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        hub.setPaused(NotificationPauseReason.BACKGROUND, initiallyBackground)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            hub.setPaused(NotificationPauseReason.BACKGROUND, false)
+        }
+    }
+
+    // Keep the last non-null notification so AnimatedVisibility can finish its exit
+    // animation instead of crossfading to an empty box.
+    var lastNonNullNotification by remember { mutableStateOf<AppNotification?>(null) }
+    if (activeNotification != null) {
+        lastNonNullNotification = activeNotification
+    }
+
+    if (isInPipMode) {
+        return
     }
 
     val enterTransition = if (tokens.reducedMotion) {
@@ -190,7 +628,7 @@ fun NotificationPillOverlay(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.TopCenter,
     ) {
@@ -200,20 +638,25 @@ fun NotificationPillOverlay(
             exit = exitTransition,
         ) {
             AnimatedContent(
-                targetState = activeNotification,
+                targetState = lastNonNullNotification,
+                contentKey = { it?.id },
                 transitionSpec = {
-                    if (tokens.reducedMotion) {
+                    val contentTransform = if (tokens.reducedMotion) {
                         fadeIn(tween(110)).togetherWith(fadeOut(tween(90)))
                     } else {
                         (slideInVertically(initialOffsetY = { -it / 2 }) + fadeIn(tween(180)))
                             .togetherWith(slideOutVertically(targetOffsetY = { -it / 2 }) + fadeOut(tween(140)))
                     }
+                    contentTransform.using(SizeTransform(clip = false))
                 },
                 label = "notification_pill_content",
             ) { item ->
                 if (item != null) {
                     NotificationPillCard(
                         notification = item,
+                        queuedCount = queuedCount,
+                        progressProvider = { progressState.value },
+                        onSetPaused = hub::setPaused,
                         onDismiss = { hub.dismissCurrent(item.id) },
                     )
                 }
@@ -225,33 +668,56 @@ fun NotificationPillOverlay(
 @Composable
 private fun NotificationPillCard(
     notification: AppNotification,
+    queuedCount: Int,
+    progressProvider: () -> Float,
+    onSetPaused: (NotificationPauseReason, Boolean) -> Unit,
     onDismiss: suspend () -> Unit,
 ) {
     val tokens = LocalAppDesign.current
     val c = tokens.colors
     val backdropCapture = LocalBackdropCapture.current
     val scope = rememberCoroutineScope()
-    val progress = remember(notification.id) { Animatable(1f) }
-    var cardOrigin by remember { mutableStateOf(Offset.Unspecified) }
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 28.dp.toPx() }
+    val flingVelocityPx = with(density) { 600.dp.toPx() }
+    val offsetY = remember(notification.id) { Animatable(0f) }
+    val cardOriginState = remember { mutableStateOf(Offset.Unspecified) }
+    var isExpanded by remember(notification.id) { mutableStateOf(false) }
 
-    LaunchedEffect(notification.id, tokens.reducedMotion) {
-        progress.snapTo(1f)
-        if (!tokens.reducedMotion) {
-            progress.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(
-                    durationMillis = notification.durationMs.toInt(),
-                    easing = LinearEasing,
-                ),
-            )
+    val interactionSource = remember(notification.id) { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    LaunchedEffect(isPressed) {
+        onSetPaused(NotificationPauseReason.PRESS, isPressed)
+    }
+    LaunchedEffect(isExpanded) {
+        onSetPaused(NotificationPauseReason.EXPANDED, isExpanded)
+    }
+    DisposableEffect(notification.id) {
+        onDispose {
+            onSetPaused(NotificationPauseReason.PRESS, false)
+            onSetPaused(NotificationPauseReason.EXPANDED, false)
         }
     }
 
-    val (accentColor, icon) = when (notification.severity) {
-        NotificationSeverity.SUCCESS -> c.badgeEmerald to Icons.Rounded.CheckCircle
-        NotificationSeverity.INFO -> c.accentText to Icons.Rounded.Info
-        NotificationSeverity.WARNING -> c.badgeAmber to Icons.Rounded.WarningAmber
-        NotificationSeverity.ERROR -> c.errorRed to Icons.Rounded.ErrorOutline
+    val (accentColor, icon, severityLabelRes) = when (notification.severity) {
+        NotificationSeverity.SUCCESS -> Triple(c.badgeEmerald, Icons.Rounded.CheckCircle, R.string.notification_severity_success)
+        NotificationSeverity.INFO -> Triple(c.accentText, Icons.Rounded.Info, R.string.notification_severity_info)
+        NotificationSeverity.WARNING -> Triple(c.badgeAmber, Icons.Rounded.WarningAmber, R.string.notification_severity_warning)
+        NotificationSeverity.ERROR -> Triple(c.errorRed, Icons.Rounded.ErrorOutline, R.string.notification_severity_error)
+    }
+    val severityLabel = stringResource(severityLabelRes)
+    val stateDesc = stringResource(
+        if (isExpanded) R.string.notification_state_expanded else R.string.notification_state_collapsed,
+    )
+    val expandActionLabel = stringResource(
+        if (isExpanded) R.string.notification_action_collapse else R.string.notification_action_expand,
+    )
+    val closeDescription = stringResource(R.string.notification_close_description)
+    val liveRegionMode = if (notification.severity == NotificationSeverity.ERROR) {
+        LiveRegionMode.Assertive
+    } else {
+        LiveRegionMode.Polite
     }
 
     val pillShape = tokens.shapes.notification
@@ -298,18 +764,16 @@ private fun NotificationPillCard(
         AppVisualStyle.OBSIDIAN -> c.surfaceContainerHigh
     }
 
+    val neoShadowX = tokens.elevation.hardShadowOffsetX
+    val neoShadowY = tokens.elevation.hardShadowOffsetY
     val shadowMod = when (tokens.style) {
         AppVisualStyle.NEOBRUTALISM -> Modifier
-            .padding(end = 4.dp, bottom = 4.dp)
+            .padding(end = neoShadowX, bottom = neoShadowY)
             .drawBehind {
-                val off = 4.dp.toPx()
-                val r = 6.dp.toPx()
-                drawRoundRect(
-                    color = c.shadowColor,
-                    topLeft = Offset(off, off),
-                    size = size,
-                    cornerRadius = CornerRadius(r, r),
-                )
+                val outline = pillShape.createOutline(size, layoutDirection, this)
+                translate(left = neoShadowX.toPx(), top = neoShadowY.toPx()) {
+                    drawOutline(outline = outline, color = c.shadowColor)
+                }
             }
         AppVisualStyle.GLASSMORPHISM -> Modifier.shadow(
             elevation = 14.dp,
@@ -345,29 +809,94 @@ private fun NotificationPillCard(
         modifier = Modifier
             .widthIn(max = 520.dp)
             .fillMaxWidth()
+            .graphicsLayer { translationY = offsetY.value }
             .then(shadowMod)
             .onGloballyPositioned { coords ->
                 if (isGlass) {
                     val pos = coords.positionInWindow()
-                    if (cardOrigin != pos) cardOrigin = pos
+                    if (cardOriginState.value != pos) cardOriginState.value = pos
                 }
             }
             .clip(pillShape)
-            .pointerInput(notification.id) {
-                detectVerticalDragGestures { _, dragAmount ->
-                    if (dragAmount < -14f) {
-                        scope.launch { onDismiss() }
-                    }
-                }
+            .semantics {
+                liveRegion = liveRegionMode
+                stateDescription = stateDesc
             }
-            .clickable { scope.launch { onDismiss() } }
+            .pointerInput(notification.id, tokens.reducedMotion) {
+                val velocityTracker = VelocityTracker()
+                detectVerticalDragGestures(
+                    onDragStart = {
+                        velocityTracker.resetTracking()
+                        onSetPaused(NotificationPauseReason.PRESS, true)
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        val next = offsetY.value + if (dragAmount > 0f && offsetY.value >= 0f) {
+                            dragAmount * 0.15f
+                        } else {
+                            dragAmount
+                        }
+                        val clamped = next.coerceAtMost(dismissThresholdPx * 0.5f)
+                        scope.launch { offsetY.snapTo(clamped) }
+                    },
+                    onDragCancel = {
+                        onSetPaused(NotificationPauseReason.PRESS, false)
+                        scope.launch {
+                            if (tokens.reducedMotion) {
+                                offsetY.snapTo(0f)
+                            } else {
+                                offsetY.animateTo(
+                                    0f,
+                                    spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMedium,
+                                    ),
+                                )
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        val vy = velocityTracker.calculateVelocity().y
+                        onSetPaused(NotificationPauseReason.PRESS, false)
+                        val shouldDismiss = offsetY.value <= -dismissThresholdPx || vy <= -flingVelocityPx
+                        if (shouldDismiss) {
+                            scope.launch { onDismiss() }
+                        } else {
+                            scope.launch {
+                                if (tokens.reducedMotion) {
+                                    offsetY.snapTo(0f)
+                                } else {
+                                    offsetY.animateTo(
+                                        0f,
+                                        spring(
+                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                            stiffness = Spring.StiffnessMedium,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    },
+                )
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClickLabel = expandActionLabel,
+                role = Role.Button,
+                onClick = { isExpanded = !isExpanded },
+            )
             .testTag("floating_notification_pill"),
     ) {
         if (isGlass) {
             FrostedBackdropOverlay(
                 backdropLayer = backdropCapture?.layer,
-                rootOriginInWindow = backdropCapture?.rootOriginInWindow ?: Offset.Unspecified,
-                targetOriginInWindow = cardOrigin,
+                rootOriginInWindow = backdropCapture?.rootOriginProvider ?: { Offset.Unspecified },
+                targetOriginInWindow = {
+                    val base = cardOriginState.value
+                    if (base == Offset.Unspecified) base else Offset(base.x, base.y + offsetY.value)
+                },
                 tintColor = containerTint,
                 borderBrush = borderBrush,
                 borderWidth = 1.dp,
@@ -425,7 +954,7 @@ private fun NotificationPillCard(
                 ) {
                     Icon(
                         imageVector = icon,
-                        contentDescription = null,
+                        contentDescription = severityLabel,
                         tint = accentColor,
                         modifier = Modifier
                             .padding(6.dp)
@@ -452,8 +981,28 @@ private fun NotificationPillCard(
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (isNeo) FontWeight.Bold else FontWeight.Medium,
                         color = c.textPrimary,
-                        maxLines = 2,
+                        maxLines = if (isExpanded) 8 else 2,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                if (notification.repeatCount > 1) {
+                    val repeatDesc = stringResource(R.string.notification_repeat_description, notification.repeatCount)
+                    NotificationCountBadge(
+                        text = stringResource(R.string.notification_repeat_badge, notification.repeatCount),
+                        description = repeatDesc,
+                        accentColor = accentColor,
+                        isNeo = isNeo,
+                    )
+                }
+
+                if (queuedCount > 0) {
+                    val queuedDesc = stringResource(R.string.notification_queued_description, queuedCount)
+                    NotificationCountBadge(
+                        text = stringResource(R.string.notification_queued_badge, queuedCount),
+                        description = queuedDesc,
+                        accentColor = c.textSecondary,
+                        isNeo = isNeo,
                     )
                 }
 
@@ -463,14 +1012,57 @@ private fun NotificationPillCard(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Cerrar notificación",
+                        contentDescription = closeDescription,
                         tint = c.textSecondary,
                         modifier = Modifier.size(18.dp),
                     )
                 }
             }
 
-            if (!tokens.reducedMotion) {
+            if (notification.hasAction) {
+                val actionLabel = notification.actionLabel.orEmpty()
+                val actionCallback = notification.onAction
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 52.dp, end = 12.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        onClick = {
+                            actionCallback?.invoke()
+                            scope.launch { onDismiss() }
+                        },
+                        shape = tokens.shapes.button,
+                        color = accentColor.copy(alpha = if (isNeo) 0.24f else 0.16f),
+                        border = BorderStroke(
+                            width = if (isNeo) 2.dp else 1.dp,
+                            color = if (isNeo) c.border else accentColor.copy(alpha = 0.55f),
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .heightIn(min = 48.dp)
+                            .testTag("notification_pill_action"),
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = actionLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isNeo) c.textPrimary else accentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!tokens.reducedMotion && !notification.isPersistent) {
                 val barHeight = if (isNeo) 4.dp else 2.5.dp
                 val barBrush = remember(isHolo, accentColor, c.secondaryAccent) {
                     if (isHolo) {
@@ -487,12 +1079,44 @@ private fun NotificationPillCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(progress.value.coerceIn(0f, 1f))
+                            .fillMaxWidth()
                             .height(barHeight)
+                            .graphicsLayer {
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                scaleX = progressProvider().coerceIn(0f, 1f)
+                            }
                             .background(barBrush),
                     )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun NotificationCountBadge(
+    text: String,
+    description: String,
+    accentColor: Color,
+    isNeo: Boolean,
+) {
+    val tokens = LocalAppDesign.current
+    Surface(
+        shape = tokens.shapes.badge,
+        color = accentColor.copy(alpha = if (isNeo) 0.20f else 0.14f),
+        border = BorderStroke(
+            width = if (isNeo) 1.5.dp else 1.dp,
+            color = if (isNeo) tokens.colors.border else accentColor.copy(alpha = 0.40f),
+        ),
+        modifier = Modifier.semantics { contentDescription = description },
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = if (isNeo) tokens.colors.textPrimary else accentColor,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
     }
 }

@@ -31,7 +31,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -116,6 +118,8 @@ fun SearchScreen(
     onOpenAnime: (String) -> Unit,
     contentBottomPadding: Dp,
     modifier: Modifier = Modifier,
+    contentStartPadding: Dp = 0.dp,
+    scrollToTopSignal: Int = 0,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val history by viewModel.searchHistory.collectAsStateWithLifecycle()
@@ -138,7 +142,23 @@ fun SearchScreen(
         fallbackHeaderTop
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    val zeroListState = rememberLazyListState()
+    val resultsGridState = rememberLazyGridState()
+    androidx.compose.runtime.LaunchedEffect(scrollToTopSignal) {
+        if (scrollToTopSignal > 0) {
+            if (state.showZeroState) {
+                zeroListState.animateScrollToItem(0)
+            } else {
+                resultsGridState.animateScrollToItem(0)
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(start = contentStartPadding),
+    ) {
         // Scrollable layer captured behind the frosted glass search pill & filter panel.
         // Never wrap the overlays inside backdropSource to avoid recursive RenderNode loops.
         Box(
@@ -148,6 +168,7 @@ fun SearchScreen(
         ) {
             if (state.showZeroState) {
                 SearchZeroStateContent(
+                    listState = zeroListState,
                     history = history,
                     onRestoreHistory = viewModel::restoreSearchHistory,
                     onDeleteHistory = viewModel::deleteHistoryEntry,
@@ -162,6 +183,7 @@ fun SearchScreen(
             } else {
                 SearchResultsGrid(
                     state = state,
+                    gridState = resultsGridState,
                     savedBySlug = savedBySlug,
                     contentTopPadding = contentTopPadding,
                     contentBottomPadding = contentBottomPadding,
@@ -809,6 +831,7 @@ private fun RemovableFilterPill(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchZeroStateContent(
+    listState: androidx.compose.foundation.lazy.LazyListState,
     history: List<SearchHistoryEntity>,
     onRestoreHistory: (SearchHistoryEntity) -> Unit,
     onDeleteHistory: (String) -> Unit,
@@ -820,6 +843,7 @@ private fun SearchZeroStateContent(
 ) {
     val preset = LocalArcticTheme.current
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("search_zero_state"),
@@ -1014,6 +1038,7 @@ private fun QuickSearchPresetChip(
 @Composable
 private fun SearchResultsGrid(
     state: SearchUiState,
+    gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
     savedBySlug: Map<String, com.example.data.local.SavedAnimeEntity>,
     contentTopPadding: Dp,
     contentBottomPadding: Dp,
@@ -1025,6 +1050,7 @@ private fun SearchResultsGrid(
 ) {
     val preset = LocalArcticTheme.current
     LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Adaptive(minSize = if (state.compactGrid) 128.dp else 148.dp),
         modifier = Modifier
             .fillMaxSize()

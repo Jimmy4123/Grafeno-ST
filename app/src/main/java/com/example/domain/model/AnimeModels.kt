@@ -1,5 +1,8 @@
 package com.example.domain.model
 
+import androidx.annotation.Keep
+
+@Keep
 enum class AnimeCategory(
     val categoryId: Int,
     val label: String,

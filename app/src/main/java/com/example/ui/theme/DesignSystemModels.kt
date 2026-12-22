@@ -263,6 +263,10 @@ data class DesignMotionTokens(
     val spatialDefaultDpSpec: FiniteAnimationSpec<Dp>,
     val colorEffectSpec: AnimationSpec<Color>,
     val fadeEffectSpec: FiniteAnimationSpec<Float>,
+    val indicatorLeadSpec: FiniteAnimationSpec<Float>,
+    val indicatorTrailSpec: FiniteAnimationSpec<Float>,
+    val iconBounceSpec: FiniteAnimationSpec<Float>,
+    val chromeVisibilitySpec: FiniteAnimationSpec<Float>,
 )
 
 @Immutable
@@ -323,10 +327,14 @@ fun motionTokensForStyle(
             spatialDefaultDpSpec = snap(),
             colorEffectSpec = tween(durationMillis = 90),
             fadeEffectSpec = tween(durationMillis = 110),
+            indicatorLeadSpec = snap(),
+            indicatorTrailSpec = snap(),
+            iconBounceSpec = snap(),
+            chromeVisibilitySpec = snap(),
         )
     }
     return when (style) {
-        // Glassmorphism: smooth, damped optical float with subtle spring
+        // Glassmorphism: smooth, damped optical float with liquid dual-spring stretch
         AppVisualStyle.GLASSMORPHISM -> DesignMotionTokens(
             reducedMotion = false,
             useRipple = true,
@@ -337,9 +345,13 @@ fun motionTokensForStyle(
             spatialDefaultDpSpec = spring(dampingRatio = 0.82f, stiffness = 320f),
             colorEffectSpec = tween(durationMillis = 220, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
             fadeEffectSpec = tween(durationMillis = 220, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+            indicatorLeadSpec = spring(dampingRatio = 0.74f, stiffness = 620f),
+            indicatorTrailSpec = spring(dampingRatio = 0.72f, stiffness = 260f),
+            iconBounceSpec = spring(dampingRatio = 0.56f, stiffness = 460f),
+            chromeVisibilitySpec = spring(dampingRatio = 0.86f, stiffness = 340f),
         )
 
-        // Neobrutalism: crisp, direct mechanical offset press — no bounce, fast state snaps
+        // Neobrutalism: crisp, direct mechanical snap — zero bounce or stretch
         AppVisualStyle.NEOBRUTALISM -> DesignMotionTokens(
             reducedMotion = false,
             useRipple = false,
@@ -350,9 +362,13 @@ fun motionTokensForStyle(
             spatialDefaultDpSpec = tween(durationMillis = 70, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
             colorEffectSpec = tween(durationMillis = 65),
             fadeEffectSpec = tween(durationMillis = 95),
+            indicatorLeadSpec = tween(durationMillis = 75, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
+            indicatorTrailSpec = tween(durationMillis = 75, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
+            iconBounceSpec = snap(),
+            chromeVisibilitySpec = tween(durationMillis = 120, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
         )
 
-        // Material Design 3: emphasized natural continuity curves and responsive springs
+        // Material Design 3: soft natural continuity with gentle dual-spring glide
         AppVisualStyle.MATERIAL_3 -> DesignMotionTokens(
             reducedMotion = false,
             useRipple = true,
@@ -363,9 +379,13 @@ fun motionTokensForStyle(
             spatialDefaultDpSpec = spring(dampingRatio = 0.82f, stiffness = 400f),
             colorEffectSpec = spring(dampingRatio = 1.0f, stiffness = 1200f),
             fadeEffectSpec = tween(durationMillis = 200, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
+            indicatorLeadSpec = spring(dampingRatio = 0.82f, stiffness = 560f),
+            indicatorTrailSpec = spring(dampingRatio = 0.88f, stiffness = 320f),
+            iconBounceSpec = spring(dampingRatio = 0.64f, stiffness = 540f),
+            chromeVisibilitySpec = spring(dampingRatio = 0.90f, stiffness = 380f),
         )
 
-        // Holographic UI: controlled optical suspension with precise deceleration and zero excess bounce
+        // Holographic UI: controlled optical suspension with subtle chromatic follow
         AppVisualStyle.HOLOGRAPHIC -> DesignMotionTokens(
             reducedMotion = false,
             useRipple = true,
@@ -376,9 +396,13 @@ fun motionTokensForStyle(
             spatialDefaultDpSpec = spring(dampingRatio = 0.88f, stiffness = 380f),
             colorEffectSpec = tween(durationMillis = 190, easing = CubicBezierEasing(0.18f, 0.95f, 0.30f, 1f)),
             fadeEffectSpec = tween(durationMillis = 195, easing = CubicBezierEasing(0.18f, 0.95f, 0.30f, 1f)),
+            indicatorLeadSpec = spring(dampingRatio = 0.82f, stiffness = 580f),
+            indicatorTrailSpec = spring(dampingRatio = 0.86f, stiffness = 300f),
+            iconBounceSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+            chromeVisibilitySpec = spring(dampingRatio = 0.88f, stiffness = 360f),
         )
 
-        // Obsidian UI: weighted, composed mechanical precision with zero excess bounce
+        // Obsidian UI: weighted, composed metallic precision with zero excess bounce
         AppVisualStyle.OBSIDIAN -> DesignMotionTokens(
             reducedMotion = false,
             useRipple = true,
@@ -389,6 +413,10 @@ fun motionTokensForStyle(
             spatialDefaultDpSpec = spring(dampingRatio = 0.96f, stiffness = 440f),
             colorEffectSpec = tween(durationMillis = 160, easing = CubicBezierEasing(0.22f, 0.90f, 0.30f, 1f)),
             fadeEffectSpec = tween(durationMillis = 175, easing = CubicBezierEasing(0.22f, 0.90f, 0.30f, 1f)),
+            indicatorLeadSpec = spring(dampingRatio = 0.96f, stiffness = 640f),
+            indicatorTrailSpec = spring(dampingRatio = 0.98f, stiffness = 400f),
+            iconBounceSpec = spring(dampingRatio = 0.95f, stiffness = 620f),
+            chromeVisibilitySpec = spring(dampingRatio = 0.96f, stiffness = 460f),
         )
     }
 }

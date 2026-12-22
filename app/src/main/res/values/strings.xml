@@ -66,4 +66,21 @@
     <string name="settings_delete_account_progress">Borrando cuenta…</string>
     <string name="settings_delete_account_success">Cuenta y datos eliminados permanentemente.</string>
     <string name="settings_delete_account_reauth_hint">Para confirmar que eres el titular, vuelve a seleccionar tu cuenta de Google cuando se te solicite.</string>
+    <string name="notification_severity_error">Error</string>
+    <string name="notification_severity_warning">Advertencia</string>
+    <string name="notification_severity_success">Éxito</string>
+    <string name="notification_severity_info">Información</string>
+    <string name="notification_repeat_badge">×%1$d</string>
+    <string name="notification_repeat_description">Repetida %1$d veces</string>
+    <string name="notification_queued_badge">+%1$d</string>
+    <string name="notification_queued_description">%1$d notificaciones en cola</string>
+    <string name="notification_action_expand">Expandir mensaje</string>
+    <string name="notification_action_collapse">Contraer mensaje</string>
+    <string name="notification_state_expanded">Expandida</string>
+    <string name="notification_state_collapsed">Contraída</string>
+    <string name="notification_close_description">Cerrar notificación</string>
+    <string name="nav_badge_new_count">%1$d novedades</string>
+    <string name="nav_badge_new_overflow">Más de 9 novedades</string>
+    <string name="nav_badge_dot_description">Novedad disponible</string>
+    <string name="nav_admin_restricted_notice">No tienes permisos para acceder a la consola de administración.</string>
 </resources>

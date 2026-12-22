@@ -1,26 +1,22 @@
 package com.example.ui.navigation
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Bookmarks
@@ -32,44 +28,40 @@ import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.theme.AppVisualStyle
 import com.example.ui.theme.FrostedBackdropOverlay
 import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.LocalBackdropCapture
+import com.example.ui.theme.rememberHolographicSheenBrush
+import com.example.ui.theme.rememberObsidianSurfaceSheenBrush
 
 enum class TopLevelTab(
-    val route: Any,
+    val route: AppRoute,
     val labelRes: Int,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
@@ -82,316 +74,339 @@ enum class TopLevelTab(
     PROFILE(ProfileRoute, R.string.nav_profile, Icons.Rounded.Person, Icons.Outlined.Person, "nav_profile"),
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+/**
+ * Window-size-driven breakpoint rule:
+ * switches to the floating vertical rail on wide windows (`>= 600.dp`) or short landscape heights (`< 480.dp`).
+ */
+fun shouldUseNavigationRail(maxWidth: Dp, maxHeight: Dp): Boolean =
+    maxWidth >= 600.dp || maxHeight < 480.dp
+
 @Composable
 fun FloatingBottomDock(
     selectedTab: TopLevelTab,
     onSelectTab: (TopLevelTab) -> Unit,
     onLongPressProfile: () -> Unit = {},
     modifier: Modifier = Modifier,
+    isVisible: Boolean = true,
+    badges: Map<TopLevelTab, DockBadge> = emptyMap(),
 ) {
     val tokens = LocalAppDesign.current
     val backdropCapture = LocalBackdropCapture.current
     val haptic = LocalHapticFeedback.current
-    val settingsActionLabel = stringResource(R.string.nav_settings)
-    var dockOrigin by remember { mutableStateOf(Offset.Unspecified) }
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val scope = rememberCoroutineScope()
+
+    val tabs = TopLevelTab.entries
+    val selectedIndex = selectedTab.ordinal
+    val indicator = remember { LiquidIndicatorState(selectedIndex) }
+    var pressedIndex by remember { mutableStateOf<Int?>(null) }
+    val dockOriginState = remember { mutableStateOf(Offset.Unspecified) }
+    val translationOffsetState = remember { mutableFloatStateOf(0f) }
+    val tokensState = rememberUpdatedState(tokens)
+    val hapticState = rememberUpdatedState(haptic)
+    val onSelectTabState = rememberUpdatedState(onSelectTab)
+    val onLongPressProfileState = rememberUpdatedState(onLongPressProfile)
+    val onPressedIndexChangedState = rememberUpdatedState<(Int?) -> Unit> { pressedIndex = it }
+
+    LaunchedEffect(selectedIndex, tokens.style, tokens.reducedMotion) {
+        if (indicator.isScrubbing == 0f) {
+            indicator.animateToIndex(selectedIndex, tokens)
+        }
+    }
+
+    val visibilityProgress by animateFloatAsState(
+        targetValue = if (isVisible) 1f else 0f,
+        animationSpec = tokens.motion.chromeVisibilitySpec,
+        label = "dock_visibility",
+    )
 
     val dockShape = tokens.shapes.dock
     val itemShape = tokens.shapes.dockItem
-    val borderBrush = remember(
-        tokens.style,
-        tokens.isDark,
-        tokens.colors.floatingGlassBorderTop,
-        tokens.colors.floatingGlassBorderBottom,
-        tokens.colors.primaryAccent,
-        tokens.colors.secondaryAccent,
-        tokens.colors.specularTop,
-        tokens.colors.specularBottom,
-        tokens.colors.border,
-    ) {
-        when (tokens.style) {
-            AppVisualStyle.GLASSMORPHISM -> Brush.linearGradient(
-                colors = listOf(
-                    tokens.colors.floatingGlassBorderTop,
-                    tokens.colors.floatingGlassBorderBottom,
-                ),
-            )
-            AppVisualStyle.HOLOGRAPHIC -> com.example.ui.theme.buildIridescentBorderBrush(
-                primary = tokens.colors.primaryAccent,
-                secondary = tokens.colors.secondaryAccent,
-                specular = tokens.colors.specularTop,
-                isDark = tokens.isDark,
-                emphasized = false,
-            )
-            AppVisualStyle.OBSIDIAN -> com.example.ui.theme.buildMetallicBorderBrush(
-                specular = tokens.colors.specularTop,
-                border = tokens.colors.border,
-                bottom = tokens.colors.specularBottom,
-                accent = tokens.colors.primaryAccent,
-                isDark = tokens.isDark,
-                emphasized = false,
-            )
-            AppVisualStyle.NEOBRUTALISM, AppVisualStyle.MATERIAL_3 -> Brush.linearGradient(
-                colors = listOf(tokens.colors.border, tokens.colors.border),
-            )
-        }
-    }
-    val extraOverlayBrush = remember(tokens.isDark) {
-        Brush.verticalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = if (tokens.isDark) 0.10f else 0.36f),
-                Color.Transparent,
-            ),
-        )
-    }
-    val activeItemBorderBrush = remember(
-        tokens.style,
-        tokens.isDark,
-        tokens.colors.activePillBorder,
-        tokens.colors.primaryAccent,
-        tokens.colors.secondaryAccent,
-        tokens.colors.specularTop,
-        tokens.colors.specularBottom,
-        tokens.colors.border,
-    ) {
-        when (tokens.style) {
-            AppVisualStyle.GLASSMORPHISM -> Brush.linearGradient(
-                colors = listOf(
-                    tokens.colors.activePillBorder,
-                    tokens.colors.primaryAccent.copy(alpha = 0.22f),
-                ),
-            )
-            AppVisualStyle.HOLOGRAPHIC -> com.example.ui.theme.buildIridescentBorderBrush(
-                primary = tokens.colors.primaryAccent,
-                secondary = tokens.colors.secondaryAccent,
-                specular = tokens.colors.specularTop,
-                isDark = tokens.isDark,
-                emphasized = true,
-            )
-            AppVisualStyle.OBSIDIAN -> com.example.ui.theme.buildMetallicBorderBrush(
-                specular = tokens.colors.specularTop,
-                border = tokens.colors.borderStrong,
-                bottom = tokens.colors.specularBottom,
-                accent = tokens.colors.primaryAccent,
-                isDark = tokens.isDark,
-                emphasized = true,
-            )
-            AppVisualStyle.NEOBRUTALISM -> Brush.linearGradient(
-                colors = listOf(tokens.colors.border, tokens.colors.border),
-            )
-            AppVisualStyle.MATERIAL_3 -> Brush.linearGradient(
-                colors = listOf(Color.Transparent, Color.Transparent),
-            )
-        }
-    }
-
-    val shadowMod = remember(
-        tokens.style,
-        tokens.colors.shadowColor,
-        tokens.elevation.dockShadowElevation,
-        dockShape,
-    ) {
-        when (tokens.style) {
-            AppVisualStyle.NEOBRUTALISM -> Modifier
-                .padding(end = 4.dp, bottom = 4.dp)
-                .drawBehind {
-                    drawRoundRect(
-                        color = tokens.colors.shadowColor,
-                        topLeft = Offset(4.dp.toPx(), 4.dp.toPx()),
-                        size = size,
-                        cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
-                    )
-                }
-            else -> Modifier.shadow(
-                elevation = tokens.elevation.dockShadowElevation,
-                shape = dockShape,
-                ambientColor = tokens.colors.shadowColor,
-                spotColor = tokens.colors.shadowColor,
-                clip = false,
-            )
-        }
-    }
+    val brushes = rememberDockVisualBrushes(tokens)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .graphicsLayer {
+                val hiddenShift = (size.height + 28.dp.toPx()) * (1f - visibilityProgress)
+                translationOffsetState.floatValue = hiddenShift
+                translationY = hiddenShift
+                alpha = if (tokens.reducedMotion) (if (isVisible) 1f else 0f) else visibilityProgress.coerceIn(0f, 1f)
+            }
+            .then(if (!isVisible) Modifier.clearAndSetSemantics {} else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
                 .widthIn(max = 580.dp)
                 .fillMaxWidth()
-                .then(shadowMod)
+                .themeDockShadow(tokens = tokens, shape = dockShape, density = density)
                 .onGloballyPositioned { coords ->
                     if (tokens.elevation.useOpticalBlur) {
                         val pos = coords.positionInWindow()
-                        if (dockOrigin != pos) dockOrigin = pos
+                        if (dockOriginState.value != pos) dockOriginState.value = pos
                     }
                 }
                 .clip(dockShape),
         ) {
-            if (tokens.style == AppVisualStyle.GLASSMORPHISM) {
-                FrostedBackdropOverlay(
-                    backdropLayer = backdropCapture?.layer,
-                    rootOriginInWindow = backdropCapture?.rootOriginInWindow ?: Offset.Unspecified,
-                    targetOriginInWindow = dockOrigin,
-                    tintColor = tokens.colors.floatingGlassTint,
-                    borderBrush = borderBrush,
-                    borderWidth = 1.dp,
-                    shape = dockShape,
-                    extraOverlay = extraOverlayBrush,
-                )
-            } else if (tokens.style == AppVisualStyle.HOLOGRAPHIC) {
-                val holoSheen = com.example.ui.theme.rememberHolographicSheenBrush(subtle = true)
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(tokens.colors.floatingGlassTint, dockShape)
-                        .background(holoSheen, dockShape)
-                        .border(
-                            width = tokens.elevation.borderWidth,
-                            brush = borderBrush,
-                            shape = dockShape,
-                        ),
-                )
-            } else if (tokens.style == AppVisualStyle.OBSIDIAN) {
-                val obsidianSheen = com.example.ui.theme.rememberObsidianSurfaceSheenBrush(elevated = true)
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(tokens.colors.floatingGlassTint, dockShape)
-                        .background(obsidianSheen, dockShape)
-                        .border(
-                            width = tokens.elevation.borderWidth,
-                            brush = borderBrush,
-                            shape = dockShape,
-                        ),
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(tokens.colors.floatingGlassTint, dockShape)
-                        .border(
-                            width = tokens.elevation.borderWidth,
-                            brush = borderBrush,
-                            shape = dockShape,
-                        ),
-                )
-            }
+            DockSurfaceBackground(
+                tokens = tokens,
+                shape = dockShape,
+                brushes = brushes,
+                backdropCapture = backdropCapture,
+                originProvider = {
+                    val base = dockOriginState.value
+                    if (base == Offset.Unspecified) base else Offset(base.x, base.y + translationOffsetState.floatValue)
+                },
+            )
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .drawBehind {
+                        drawLiquidIndicator(
+                            indicator = indicator,
+                            tabCount = tabs.size,
+                            vertical = false,
+                            tokens = tokens,
+                            itemShape = itemShape,
+                            activeBorderBrush = brushes.activeIndicatorBorder,
+                            density = density,
+                            layoutDirection = layoutDirection,
+                        )
+                    }
+                    .selectableGroup()
+                    .dockPointerGestures(
+                        tabs = tabs,
+                        vertical = false,
+                        indicator = indicator,
+                        tokensState = tokensState,
+                        hapticState = hapticState,
+                        onPressedIndexChangedState = onPressedIndexChangedState,
+                        onSelectTabState = onSelectTabState,
+                        onLongPressProfileState = onLongPressProfileState,
+                        scope = scope,
+                    ),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TopLevelTab.entries.forEach { tab ->
-                    val isSelected = tab == selectedTab
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val isPressed by interactionSource.collectIsPressedAsState()
-
-                    val targetTint = when {
-                        isSelected && tokens.style == AppVisualStyle.NEOBRUTALISM -> tokens.colors.onPrimaryAccent
-                        isSelected -> tokens.colors.onActivePill
-                        else -> tokens.colors.textSecondary
-                    }
-                    val tint by animateColorAsState(
-                        targetValue = targetTint,
-                        animationSpec = tokens.motion.colorEffectSpec,
-                        label = "dock_tint",
+                tabs.forEachIndexed { index, tab ->
+                    DockItem(
+                        tab = tab,
+                        isSelected = if (indicator.isScrubbing > 0f) indicator.hoveredIndex == index else tab == selectedTab,
+                        isPressed = pressedIndex == index,
+                        badge = badges[tab],
+                        compactVertical = false,
+                        tokens = tokens,
+                        onSelect = { onSelectTab(tab) },
+                        onLongPress = if (tab == TopLevelTab.PROFILE) onLongPressProfile else null,
+                        modifier = Modifier.weight(1f),
                     )
-                    val pressScale by animateFloatAsState(
-                        targetValue = if (isPressed && !tokens.reducedMotion) tokens.motion.pressScale else 1f,
-                        animationSpec = tokens.motion.spatialFastSpec,
-                        label = "dock_scale",
-                    )
-                    val neoShift by animateDpAsState(
-                        targetValue = if (isPressed && tokens.style == AppVisualStyle.NEOBRUTALISM && !tokens.reducedMotion) 2.dp else 0.dp,
-                        animationSpec = tokens.motion.spatialDefaultDpSpec,
-                        label = "dock_neo_shift",
-                    )
-                    val label = stringResource(tab.labelRes)
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 52.dp)
-                            .graphicsLayer {
-                                scaleX = pressScale
-                                scaleY = pressScale
-                            }
-                            .offset(x = neoShift, y = neoShift)
-                            .clip(itemShape)
-                            .then(
-                                if (isSelected) {
-                                    val selectedBg = if (tokens.style == AppVisualStyle.NEOBRUTALISM) {
-                                        tokens.colors.primaryAccent
-                                    } else {
-                                        tokens.colors.activePillBg
-                                    }
-                                    Modifier
-                                        .background(selectedBg, itemShape)
-                                        .border(
-                                            width = if (tokens.style == AppVisualStyle.NEOBRUTALISM) 2.dp else 1.dp,
-                                            brush = activeItemBorderBrush,
-                                            shape = itemShape,
-                                        )
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .then(
-                                if (tab == TopLevelTab.PROFILE) {
-                                    Modifier.combinedClickable(
-                                        interactionSource = interactionSource,
-                                        indication = if (tokens.motion.useRipple) ripple() else null,
-                                        onClick = { onSelectTab(tab) },
-                                        onLongClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onLongPressProfile()
-                                        },
-                                        onLongClickLabel = settingsActionLabel,
-                                    )
-                                } else {
-                                    Modifier.clickable(
-                                        interactionSource = interactionSource,
-                                        indication = if (tokens.motion.useRipple) ripple() else null,
-                                        onClick = { onSelectTab(tab) },
-                                    )
-                                },
-                            )
-                            .testTag(tab.tag)
-                            .padding(horizontal = 2.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
-                                contentDescription = label,
-                                tint = tint,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                ),
-                                color = tint,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Floating vertical navigation rail displayed on wide windows (`>= 600.dp`) or
+ * compact landscape heights (`< 480.dp`). Shares state, themes, indicator physics,
+ * drag-scrub haptics, badges, and accessibility with [FloatingBottomDock].
+ */
+@Composable
+fun FloatingNavigationRail(
+    selectedTab: TopLevelTab,
+    onSelectTab: (TopLevelTab) -> Unit,
+    onLongPressProfile: () -> Unit = {},
+    modifier: Modifier = Modifier,
+    isVisible: Boolean = true,
+    badges: Map<TopLevelTab, DockBadge> = emptyMap(),
+) {
+    val tokens = LocalAppDesign.current
+    val backdropCapture = LocalBackdropCapture.current
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val scope = rememberCoroutineScope()
+
+    val tabs = TopLevelTab.entries
+    val selectedIndex = selectedTab.ordinal
+    val indicator = remember { LiquidIndicatorState(selectedIndex) }
+    var pressedIndex by remember { mutableStateOf<Int?>(null) }
+    val railOriginState = remember { mutableStateOf(Offset.Unspecified) }
+    val translationOffsetState = remember { mutableFloatStateOf(0f) }
+    val tokensState = rememberUpdatedState(tokens)
+    val hapticState = rememberUpdatedState(haptic)
+    val onSelectTabState = rememberUpdatedState(onSelectTab)
+    val onLongPressProfileState = rememberUpdatedState(onLongPressProfile)
+    val onPressedIndexChangedState = rememberUpdatedState<(Int?) -> Unit> { pressedIndex = it }
+
+    LaunchedEffect(selectedIndex, tokens.style, tokens.reducedMotion) {
+        if (indicator.isScrubbing == 0f) {
+            indicator.animateToIndex(selectedIndex, tokens)
+        }
+    }
+
+    val visibilityProgress by animateFloatAsState(
+        targetValue = if (isVisible) 1f else 0f,
+        animationSpec = tokens.motion.chromeVisibilitySpec,
+        label = "rail_visibility",
+    )
+
+    val railShape = tokens.shapes.dock
+    val itemShape = tokens.shapes.dockItem
+    val brushes = rememberDockVisualBrushes(tokens)
+
+    Box(
+        modifier = modifier
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(start = 10.dp, top = 8.dp, bottom = 8.dp)
+            .fillMaxHeight()
+            .graphicsLayer {
+                val hiddenShift = -(size.width + 24.dp.toPx()) * (1f - visibilityProgress)
+                translationOffsetState.floatValue = hiddenShift
+                translationX = hiddenShift
+                alpha = if (tokens.reducedMotion) (if (isVisible) 1f else 0f) else visibilityProgress.coerceIn(0f, 1f)
+            }
+            .then(if (!isVisible) Modifier.clearAndSetSemantics {} else Modifier),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(min = 68.dp, max = 82.dp)
+                .heightIn(max = 460.dp)
+                .themeDockShadow(tokens = tokens, shape = railShape, density = density)
+                .onGloballyPositioned { coords ->
+                    if (tokens.elevation.useOpticalBlur) {
+                        val pos = coords.positionInWindow()
+                        if (railOriginState.value != pos) railOriginState.value = pos
+                    }
+                }
+                .clip(railShape),
+        ) {
+            DockSurfaceBackground(
+                tokens = tokens,
+                shape = railShape,
+                brushes = brushes,
+                backdropCapture = backdropCapture,
+                originProvider = {
+                    val base = railOriginState.value
+                    if (base == Offset.Unspecified) base else Offset(base.x + translationOffsetState.floatValue, base.y)
+                },
+            )
+
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 5.dp, vertical = 6.dp)
+                    .drawBehind {
+                        drawLiquidIndicator(
+                            indicator = indicator,
+                            tabCount = tabs.size,
+                            vertical = true,
+                            tokens = tokens,
+                            itemShape = itemShape,
+                            activeBorderBrush = brushes.activeIndicatorBorder,
+                            density = density,
+                            layoutDirection = layoutDirection,
+                        )
+                    }
+                    .selectableGroup()
+                    .dockPointerGestures(
+                        tabs = tabs,
+                        vertical = true,
+                        indicator = indicator,
+                        tokensState = tokensState,
+                        hapticState = hapticState,
+                        onPressedIndexChangedState = onPressedIndexChangedState,
+                        onSelectTabState = onSelectTabState,
+                        onLongPressProfileState = onLongPressProfileState,
+                        scope = scope,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                tabs.forEachIndexed { index, tab ->
+                    DockItem(
+                        tab = tab,
+                        isSelected = if (indicator.isScrubbing > 0f) indicator.hoveredIndex == index else tab == selectedTab,
+                        isPressed = pressedIndex == index,
+                        badge = badges[tab],
+                        compactVertical = true,
+                        tokens = tokens,
+                        onSelect = { onSelectTab(tab) },
+                        onLongPress = if (tab == TopLevelTab.PROFILE) onLongPressProfile else null,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.DockSurfaceBackground(
+    tokens: com.example.ui.theme.AppDesignTokens,
+    shape: androidx.compose.ui.graphics.Shape,
+    brushes: DockVisualBrushes,
+    backdropCapture: com.example.ui.theme.BackdropCaptureState?,
+    originProvider: () -> Offset,
+) {
+    when (tokens.style) {
+        AppVisualStyle.GLASSMORPHISM -> {
+            FrostedBackdropOverlay(
+                backdropLayer = backdropCapture?.layer,
+                rootOriginInWindow = backdropCapture?.rootOriginProvider ?: { Offset.Unspecified },
+                targetOriginInWindow = originProvider,
+                tintColor = tokens.colors.floatingGlassTint,
+                borderBrush = brushes.outerBorder,
+                borderWidth = 1.dp,
+                shape = shape,
+                extraOverlay = brushes.glassTopSheen,
+            )
+        }
+        AppVisualStyle.HOLOGRAPHIC -> {
+            val holoSheen = rememberHolographicSheenBrush(subtle = true)
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(tokens.colors.floatingGlassTint, shape)
+                    .background(holoSheen, shape)
+                    .border(
+                        width = tokens.elevation.borderWidth,
+                        brush = brushes.outerBorder,
+                        shape = shape,
+                    ),
+            )
+        }
+        AppVisualStyle.OBSIDIAN -> {
+            val obsidianSheen = rememberObsidianSurfaceSheenBrush(elevated = true)
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(tokens.colors.floatingGlassTint, shape)
+                    .background(obsidianSheen, shape)
+                    .border(
+                        width = tokens.elevation.borderWidth,
+                        brush = brushes.outerBorder,
+                        shape = shape,
+                    ),
+            )
+        }
+        AppVisualStyle.NEOBRUTALISM, AppVisualStyle.MATERIAL_3 -> {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(tokens.colors.floatingGlassTint, shape)
+                    .border(
+                        width = tokens.elevation.borderWidth,
+                        brush = brushes.outerBorder,
+                        shape = shape,
+                    ),
+            )
         }
     }
 }

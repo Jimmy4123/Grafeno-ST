@@ -216,8 +216,8 @@ fun CommentComposerBar(
             ) {
                 FrostedBackdropOverlay(
                     backdropLayer = backdropLayer,
-                    rootOriginInWindow = backdropOriginInWindow,
-                    targetOriginInWindow = contextOriginInWindow,
+                    rootOriginInWindow = { backdropOriginInWindow },
+                    targetOriginInWindow = { contextOriginInWindow },
                     tintColor = contextTint,
                     borderBrush = contextBorderBrush,
                     borderWidth = 1.dp,
@@ -300,8 +300,8 @@ fun CommentComposerBar(
         ) {
             FrostedBackdropOverlay(
                 backdropLayer = backdropLayer,
-                rootOriginInWindow = backdropOriginInWindow,
-                targetOriginInWindow = pillOriginInWindow,
+                rootOriginInWindow = { backdropOriginInWindow },
+                targetOriginInWindow = { pillOriginInWindow },
                 tintColor = pillTint,
                 borderBrush = pillBorderBrush,
                 borderWidth = 1.dp,

@@ -183,9 +183,9 @@ class WebEmbedPlayerBridgeTest {
         val vm = PlayerViewModel(
             slug = "frieren",
             initialEpisode = 1,
-            animeTitle = "Frieren",
-            posterUrl = "https://cdn.animeav1.com/covers/1.jpg",
-            categoryId = 1,
+            previewTitle = "Frieren",
+            previewPosterUrl = "https://cdn.animeav1.com/covers/1.jpg",
+            initialCategoryId = 1,
             repository = repo,
         )
 

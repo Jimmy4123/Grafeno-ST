@@ -121,6 +121,7 @@ fun PlayerScreen(
     viewModel: PlayerViewModel,
     onBack: () -> Unit,
     onReportEpisode: ((episodeNumber: Int, serverName: String) -> Unit)? = null,
+    onPlaybackUiModeChanged: ((isFullscreen: Boolean, isInPipMode: Boolean) -> Unit)? = null,
     commentsContent: (@Composable (episodeNumber: Int) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -197,6 +198,15 @@ fun PlayerScreen(
         componentActivity?.addOnPictureInPictureModeChangedListener(listener)
         onDispose {
             componentActivity?.removeOnPictureInPictureModeChangedListener(listener)
+        }
+    }
+
+    LaunchedEffect(isFullscreen, isInPipMode, onPlaybackUiModeChanged) {
+        onPlaybackUiModeChanged?.invoke(isFullscreen, isInPipMode)
+    }
+    DisposableEffect(onPlaybackUiModeChanged) {
+        onDispose {
+            onPlaybackUiModeChanged?.invoke(false, false)
         }
     }
 

@@ -26,6 +26,9 @@ import java.util.concurrent.ConcurrentHashMap
 
 data class PlayerUiState(
     val episodeNumber: Int,
+    val displayTitle: String = "",
+    val displayPosterUrl: String = "",
+    val displayCategoryId: Int = 1,
     val episodes: List<EpisodeItem> = emptyList(),
     val isLoadingSources: Boolean = true,
     val isProbingServers: Boolean = false,
@@ -48,13 +51,30 @@ data class PlayerUiState(
 class PlayerViewModel(
     private val slug: String,
     initialEpisode: Int,
-    private val animeTitle: String,
-    private val posterUrl: String,
-    private val categoryId: Int,
+    previewTitle: String?,
+    previewPosterUrl: String?,
+    initialCategoryId: Int,
     val repository: AnimeRepository,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(PlayerUiState(episodeNumber = initialEpisode))
+    @Volatile
+    private var resolvedAnimeTitle: String = previewTitle?.trim().takeUnless { it.isNullOrEmpty() }
+        ?: com.example.ui.navigation.PlayerRoute.humanizedSlugTitle(slug)
+
+    @Volatile
+    private var resolvedPosterUrl: String = previewPosterUrl?.trim().orEmpty()
+
+    @Volatile
+    private var resolvedCategoryId: Int = initialCategoryId.takeIf { it > 0 } ?: 1
+
+    private val _uiState = MutableStateFlow(
+        PlayerUiState(
+            episodeNumber = initialEpisode,
+            displayTitle = resolvedAnimeTitle,
+            displayPosterUrl = resolvedPosterUrl,
+            displayCategoryId = resolvedCategoryId,
+        ),
+    )
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
     private val failedUrlsThisSession: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -87,8 +107,18 @@ class PlayerViewModel(
     private fun loadEpisodesList() {
         viewModelScope.launch {
             val detail = runCatching { repository.fetchAnimeDetail(slug) }.getOrNull()
-            if (detail != null && detail.episodes.isNotEmpty()) {
-                _uiState.update { it.copy(episodes = detail.episodes) }
+            if (detail != null) {
+                if (detail.title.isNotBlank()) resolvedAnimeTitle = detail.title
+                if (detail.posterUrl.isNotBlank()) resolvedPosterUrl = detail.posterUrl
+                if (detail.categoryId > 0) resolvedCategoryId = detail.categoryId
+                _uiState.update {
+                    it.copy(
+                        displayTitle = resolvedAnimeTitle,
+                        displayPosterUrl = resolvedPosterUrl,
+                        displayCategoryId = resolvedCategoryId,
+                        episodes = if (detail.episodes.isNotEmpty()) detail.episodes else it.episodes,
+                    )
+                }
             }
         }
     }
@@ -842,9 +872,9 @@ class PlayerViewModel(
         repository.flushPlaybackSessionAsync(
             existingSessionId = snapshot.sessionId,
             slug = slug,
-            animeTitle = animeTitle,
-            posterUrl = posterUrl,
-            categoryId = categoryId,
+            animeTitle = resolvedAnimeTitle,
+            posterUrl = resolvedPosterUrl,
+            categoryId = resolvedCategoryId,
             episodeNumber = snapshot.episode,
             startedAtMs = snapshot.startMs,
             endedAtMs = snapshot.endedAtMs,
@@ -946,9 +976,9 @@ class PlayerViewModel(
         inMemoryEpisodePositions[episodeNumber] = safePos
         repository.saveWatchProgressAsync(
             slug = slug,
-            animeTitle = animeTitle,
-            posterUrl = posterUrl,
-            categoryId = categoryId,
+            animeTitle = resolvedAnimeTitle,
+            posterUrl = resolvedPosterUrl,
+            categoryId = resolvedCategoryId,
             episodeNumber = episodeNumber,
             positionMs = safePos,
             durationMs = effectiveDur,
@@ -973,14 +1003,21 @@ class PlayerViewModel(
         fun factory(
             slug: String,
             episodeNumber: Int,
-            animeTitle: String,
-            posterUrl: String,
-            categoryId: Int,
+            previewTitle: String?,
+            previewPosterUrl: String?,
+            initialCategoryId: Int,
             repository: AnimeRepository,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return PlayerViewModel(slug, episodeNumber, animeTitle, posterUrl, categoryId, repository) as T
+                return PlayerViewModel(
+                    slug = slug,
+                    initialEpisode = episodeNumber,
+                    previewTitle = previewTitle,
+                    previewPosterUrl = previewPosterUrl,
+                    initialCategoryId = initialCategoryId,
+                    repository = repository,
+                ) as T
             }
         }
     }

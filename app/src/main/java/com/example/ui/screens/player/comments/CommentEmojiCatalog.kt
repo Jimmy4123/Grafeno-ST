@@ -116,8 +116,8 @@ fun CommentEmojiPanel(
     ) {
         FrostedBackdropOverlay(
             backdropLayer = backdropLayer,
-            rootOriginInWindow = backdropOriginInWindow,
-            targetOriginInWindow = panelOriginInWindow,
+            rootOriginInWindow = { backdropOriginInWindow },
+            targetOriginInWindow = { panelOriginInWindow },
             tintColor = KoriPalette.FloatingGlassTint.copy(
                 alpha = if (supportsRealtimeBlur && backdropLayer != null) 0.68f else 0.88f,
             ),

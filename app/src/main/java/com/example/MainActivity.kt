@@ -6,19 +6,30 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.credentials.CredentialManager
@@ -26,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -46,20 +58,30 @@ import com.example.ui.components.NotificationSeverity
 import com.example.ui.components.RedeemCodeDialog
 import com.example.ui.components.ReportRequest
 import com.example.ui.components.SubmitReportDialog
+import com.example.domain.model.AnimeCategory
 import com.example.ui.navigation.AdminConsoleRoute
 import com.example.ui.navigation.AnimeDetailRoute
+import com.example.ui.navigation.AppRoute
 import com.example.ui.navigation.AppearanceStudioRoute
 import com.example.ui.navigation.CollectionRoute
+import com.example.ui.navigation.DockBadge
 import com.example.ui.navigation.EconomyHubRoute
 import com.example.ui.navigation.FloatingBottomDock
+import com.example.ui.navigation.FloatingNavigationRail
 import com.example.ui.navigation.HomeRoute
+import com.example.ui.navigation.NavigationPolicy
 import com.example.ui.navigation.PlayerRoute
 import com.example.ui.navigation.ProfileRoute
 import com.example.ui.navigation.PublicProfileRoute
+import com.example.ui.navigation.SafeNavGuard
 import com.example.ui.navigation.SearchRoute
 import com.example.ui.navigation.SettingsRoute
 import com.example.ui.navigation.StatsRoute
+import com.example.ui.navigation.TabSelectionAction
 import com.example.ui.navigation.TopLevelTab
+import com.example.ui.navigation.resolveTabSelectionAction
+import com.example.ui.navigation.shouldUseNavigationRail
+import com.example.ui.screens.economy.EconomyTab
 import com.example.ui.screens.admin.AdminConsoleScreen
 import com.example.ui.screens.admin.AdminConsoleViewModel
 import com.example.ui.screens.collection.CollectionScreen
@@ -199,14 +221,10 @@ private fun KoriAnimeRoot(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDest = backStackEntry?.destination
 
-    val currentTab = when {
-        currentDest?.hasRoute<HomeRoute>() == true -> TopLevelTab.HOME
-        currentDest?.hasRoute<SearchRoute>() == true -> TopLevelTab.SEARCH
-        currentDest?.hasRoute<CollectionRoute>() == true -> TopLevelTab.COLLECTION
-        currentDest?.hasRoute<StatsRoute>() == true -> TopLevelTab.STATS
-        currentDest?.hasRoute<ProfileRoute>() == true -> TopLevelTab.PROFILE
-        else -> null
-    }
+    val density = LocalDensity.current
+    val currentTab = NavigationPolicy.topLevelTabFor(currentDest)
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    val shouldShowChrome = NavigationPolicy.shouldShowChrome(currentDest, isImeVisible)
 
     val rootViewModelStoreOwner = checkNotNull(LocalViewModelStoreOwner.current)
     val homeViewModel: HomeViewModel = viewModel(
@@ -233,10 +251,45 @@ private fun KoriAnimeRoot(
     val isStoreBusy by profileViewModel.isStoreBusy.collectAsStateWithLifecycle()
     val pendingCollision by app.container.firestoreSyncCoordinator.pendingHandleCollision.collectAsStateWithLifecycle()
     val rootScope = rememberCoroutineScope()
-    val dockReservedPadding = 92.dp
+    val navGuard = remember { SafeNavGuard() }
+    val scrollToTopSignals = remember { mutableStateMapOf<TopLevelTab, Int>() }
+    var isChromeScrollVisible by remember { mutableStateOf(true) }
+    var measuredBottomDockHeightPx by remember { mutableIntStateOf(0) }
+    var measuredSideRailWidthPx by remember { mutableIntStateOf(0) }
     var pendingReportRequest by remember { mutableStateOf<ReportRequest?>(null) }
     var isSubmittingReport by remember { mutableStateOf(false) }
     var showRedeemDialog by remember { mutableStateOf(false) }
+    val tokens = LocalAppDesign.current
+
+    // Restore dock visibility whenever user switches tab, IME closes, or reducedMotion is active.
+    LaunchedEffect(currentTab, isImeVisible, tokens.reducedMotion) {
+        isChromeScrollVisible = true
+    }
+
+    val nestedScrollHideConnection = remember(tokens.reducedMotion) {
+        object : NestedScrollConnection {
+            private var accumulatedDelta = 0f
+
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (tokens.reducedMotion || source != NestedScrollSource.UserInput) {
+                    return Offset.Zero
+                }
+                val dy = available.y
+                if (dy < -1f) {
+                    accumulatedDelta = if (accumulatedDelta < 0f) accumulatedDelta + dy else dy
+                    if (accumulatedDelta < -28f && isChromeScrollVisible) {
+                        isChromeScrollVisible = false
+                    }
+                } else if (dy > 1f) {
+                    accumulatedDelta = if (accumulatedDelta > 0f) accumulatedDelta + dy else dy
+                    if (accumulatedDelta > 16f && !isChromeScrollVisible) {
+                        isChromeScrollVisible = true
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     val activeBan = ownBanRecord?.takeIf { it.isActiveAt() }
     LaunchedEffect(activeBan, adminAccess.isSuperAdmin) {
@@ -263,12 +316,65 @@ private fun KoriAnimeRoot(
         return
     }
 
-    fun navigateTopTab(route: Any) {
+    fun navigateTopRoute(route: AppRoute) {
         navController.navigate(route) {
-            popUpTo(HomeRoute) { saveState = true }
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
             launchSingleTop = true
             restoreState = true
         }
+    }
+
+    fun handleTabSelection(tab: TopLevelTab) {
+        isChromeScrollVisible = true
+        val liveDest = navController.currentDestination
+        when (val action = resolveTabSelectionAction(selectedTab = tab, currentDestination = liveDest)) {
+            is TabSelectionAction.ScrollToTop -> {
+                scrollToTopSignals[action.tab] = (scrollToTopSignals[action.tab] ?: 0) + 1
+            }
+            is TabSelectionAction.PopToRoot -> {
+                val popped = navController.popBackStack(action.route, inclusive = false)
+                if (!popped) navigateTopRoute(action.route)
+            }
+            is TabSelectionAction.SwitchTab -> {
+                if (navGuard.allowNavigation("tab_${tab.name}", navController)) {
+                    navigateTopRoute(action.route)
+                }
+            }
+        }
+    }
+
+    fun navigateSingleTopGuarded(route: AppRoute, key: String) {
+        if (!navGuard.allowNavigation(key, navController)) return
+        navController.navigate(route) {
+            launchSingleTop = true
+        }
+    }
+
+    fun openAnimeSafe(slug: String) {
+        val validated = AnimeDetailRoute(slug).validatedOrNull() ?: return
+        navigateSingleTopGuarded(validated, "detail_${validated.slug}")
+    }
+
+    fun openPlayerSafe(
+        slug: String,
+        episodeNumber: Int,
+        animeTitle: String?,
+        posterUrl: String?,
+        categoryId: Int,
+    ) {
+        val validated = PlayerRoute(
+            slug = slug,
+            episodeNumber = episodeNumber,
+            category = AnimeCategory.fromId(categoryId),
+            previewTitle = animeTitle,
+            previewPosterUrl = posterUrl,
+        ).validatedOrNull() ?: return
+        navigateSingleTopGuarded(validated, "player_${validated.slug}_${validated.episodeNumber}")
+    }
+
+    fun openPublicProfileSafe(uid: String) {
+        val validated = PublicProfileRoute(uid).validatedOrNull() ?: return
+        navigateSingleTopGuarded(validated, "public_${validated.userId}")
     }
 
     fun requestReport(req: ReportRequest) {
@@ -287,31 +393,44 @@ private fun KoriAnimeRoot(
 
     val handleEventCta: (GlobalEventAnnouncement) -> Unit = { event ->
         when (event.ctaType) {
-            EventCtaType.STORE, EventCtaType.PROFILE -> navigateTopTab(ProfileRoute)
-            EventCtaType.ANIME -> {
-                val slug = event.ctaTarget.trim()
-                if (slug.isNotEmpty()) {
-                    navController.navigate(AnimeDetailRoute(slug)) {
-                        launchSingleTop = true
-                    }
-                }
-            }
+            EventCtaType.STORE, EventCtaType.PROFILE -> handleTabSelection(TopLevelTab.PROFILE)
+            EventCtaType.ANIME -> openAnimeSafe(event.ctaTarget)
             EventCtaType.NONE -> Unit
         }
     }
 
-    val tokens = LocalAppDesign.current
     val backdropCapture = rememberBackdropCaptureState(
-        enabled = tokens.elevation.useOpticalBlur && currentTab != null,
+        enabled = tokens.elevation.useOpticalBlur && shouldShowChrome,
     )
+    // No simulated badges: populated only when a real reactive unread source is wired.
+    val dockBadges: Map<TopLevelTab, DockBadge> = remember { emptyMap() }
 
     CompositionLocalProvider(LocalBackdropCapture provides backdropCapture) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useRail = shouldUseNavigationRail(maxWidth = maxWidth, maxHeight = maxHeight)
+            val dockReservedPadding = if (useRail) {
+                12.dp
+            } else if (measuredBottomDockHeightPx > 0) {
+                with(density) { measuredBottomDockHeightPx.toDp() }
+            } else {
+                92.dp
+            }
+            val railReservedStartPadding = if (useRail && shouldShowChrome) {
+                if (measuredSideRailWidthPx > 0) {
+                    with(density) { measuredSideRailWidthPx.toDp() }
+                } else {
+                    88.dp
+                }
+            } else {
+                0.dp
+            }
+
             // Recorded layer: atmospheric backdrop + screen content ONLY (never wraps overlays)
             ArcticBackdrop(
                 modifier = Modifier
                     .fillMaxSize()
-                    .backdropSource(backdropCapture),
+                    .backdropSource(backdropCapture)
+                    .nestedScroll(nestedScrollHideConnection),
             ) {
                 NavHost(
                     navController = navController,
@@ -321,25 +440,17 @@ private fun KoriAnimeRoot(
                 composable<HomeRoute> {
                     HomeScreen(
                         viewModel = homeViewModel,
-                        onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
-                        onOpenSearch = { navigateTopTab(SearchRoute) },
-                        onPlayEpisode = { slug, episodeNumber, animeTitle, posterUrl, categoryId ->
-                            navController.navigate(
-                                PlayerRoute(
-                                    slug = slug,
-                                    episodeNumber = episodeNumber,
-                                    animeTitle = animeTitle,
-                                    posterUrl = posterUrl,
-                                    categoryId = categoryId,
-                                ),
-                            )
-                        },
+                        onOpenAnime = ::openAnimeSafe,
+                        onOpenSearch = { handleTabSelection(TopLevelTab.SEARCH) },
+                        onPlayEpisode = ::openPlayerSafe,
                         contentBottomPadding = dockReservedPadding,
+                        contentStartPadding = railReservedStartPadding,
+                        scrollToTopSignal = scrollToTopSignals[TopLevelTab.HOME] ?: 0,
                         profilePreview = ownProfile,
                         activeGlobalEvents = activeGlobalEvents,
                         isSignedIn = currentUserId != "guest",
                         onEventCtaClick = handleEventCta,
-                        onOpenProfile = { navigateTopTab(ProfileRoute) },
+                        onOpenProfile = { handleTabSelection(TopLevelTab.PROFILE) },
                     )
                 }
 
@@ -351,8 +462,10 @@ private fun KoriAnimeRoot(
                     )
                     SearchScreen(
                         viewModel = searchViewModel,
-                        onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
+                        onOpenAnime = ::openAnimeSafe,
                         contentBottomPadding = dockReservedPadding,
+                        contentStartPadding = railReservedStartPadding,
+                        scrollToTopSignal = scrollToTopSignals[TopLevelTab.SEARCH] ?: 0,
                     )
                 }
 
@@ -364,21 +477,13 @@ private fun KoriAnimeRoot(
                     )
                     CollectionScreen(
                         viewModel = collectionViewModel,
-                        onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
-                        onPlayEpisode = { slug, episodeNumber, animeTitle, posterUrl, categoryId ->
-                            navController.navigate(
-                                PlayerRoute(
-                                    slug = slug,
-                                    episodeNumber = episodeNumber,
-                                    animeTitle = animeTitle,
-                                    posterUrl = posterUrl,
-                                    categoryId = categoryId,
-                                ),
-                            )
-                        },
-                        onExploreSearch = { navigateTopTab(SearchRoute) },
-                        onExploreHome = { navigateTopTab(HomeRoute) },
+                        onOpenAnime = ::openAnimeSafe,
+                        onPlayEpisode = ::openPlayerSafe,
+                        onExploreSearch = { handleTabSelection(TopLevelTab.SEARCH) },
+                        onExploreHome = { handleTabSelection(TopLevelTab.HOME) },
                         contentBottomPadding = dockReservedPadding,
+                        contentStartPadding = railReservedStartPadding,
+                        scrollToTopSignal = scrollToTopSignals[TopLevelTab.COLLECTION] ?: 0,
                     )
                 }
 
@@ -390,39 +495,53 @@ private fun KoriAnimeRoot(
                     StatsScreen(
                         viewModel = statsViewModel,
                         onPlayTitle = { metric ->
-                            navController.navigate(
-                                PlayerRoute(
-                                    slug = metric.slug,
-                                    episodeNumber = metric.lastEpisodeNumber,
-                                    animeTitle = metric.title,
-                                    posterUrl = metric.posterUrl,
-                                    categoryId = metric.categoryId,
-                                ),
+                            openPlayerSafe(
+                                slug = metric.slug,
+                                episodeNumber = metric.lastEpisodeNumber,
+                                animeTitle = metric.title,
+                                posterUrl = metric.posterUrl,
+                                categoryId = metric.categoryId,
                             )
                         },
-                        onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
+                        onOpenAnime = ::openAnimeSafe,
                         contentBottomPadding = dockReservedPadding,
+                        contentStartPadding = railReservedStartPadding,
+                        scrollToTopSignal = scrollToTopSignals[TopLevelTab.STATS] ?: 0,
                     )
                 }
 
                 composable<ProfileRoute> {
                     ProfileHubScreen(
                         viewModel = profileViewModel,
-                        onOpenAdminConsole = { navController.navigate(AdminConsoleRoute) },
-                        onOpenPublicProfile = { uid -> navController.navigate(PublicProfileRoute(uid)) },
-                        onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
-                        onOpenStats = { navigateTopTab(StatsRoute) },
-                        onOpenEconomyHub = { tab ->
-                            navController.navigate(EconomyHubRoute(initialTab = tab)) {
-                                launchSingleTop = true
+                        onOpenAdminConsole = {
+                            if (NavigationPolicy.canOpenAdminConsole(adminAccess.hasAnyAccess, currentUserId)) {
+                                navigateSingleTopGuarded(AdminConsoleRoute, "admin_console")
+                            } else {
+                                rootScope.launch {
+                                    app.container.notificationHub.post(
+                                        message = app.getString(R.string.nav_admin_restricted_notice),
+                                        severity = NotificationSeverity.WARNING,
+                                        dedupKey = "admin_denied",
+                                    )
+                                }
                             }
+                        },
+                        onOpenPublicProfile = ::openPublicProfileSafe,
+                        onOpenAnime = ::openAnimeSafe,
+                        onOpenStats = { handleTabSelection(TopLevelTab.STATS) },
+                        onOpenEconomyHub = { tab ->
+                            navigateSingleTopGuarded(EconomyHubRoute(initialTab = tab), "economy_${tab.name}")
                         },
                         onEventCtaClick = handleEventCta,
                         contentBottomPadding = dockReservedPadding,
+                        contentStartPadding = railReservedStartPadding,
+                        scrollToTopSignal = scrollToTopSignals[TopLevelTab.PROFILE] ?: 0,
                     )
                 }
 
-                composable<EconomyHubRoute> { entry ->
+                composable<EconomyHubRoute>(
+                    typeMap = NavigationPolicy.routeTypeMap,
+                ) { entry ->
                     val route = entry.toRoute<EconomyHubRoute>()
                     val economySummary by profileViewModel.economySummary.collectAsStateWithLifecycle()
                     val walletState by profileViewModel.walletState.collectAsStateWithLifecycle()
@@ -430,7 +549,7 @@ private fun KoriAnimeRoot(
                     val isSanctioned = ownBan?.takeIf { it.isActiveAt() }?.blocksPointEarning == true &&
                         !adminAccess.isSuperAdmin
                     val economyVm: EconomyHubViewModel = viewModel(
-                        key = "economy_${currentUserId}_${route.initialTab}",
+                        key = "economy_${currentUserId}_${route.initialTab.name}",
                         factory = EconomyHubViewModel.factory(
                             ledgerRepo = app.container.economyLedgerRepository,
                             engagementRepo = app.container.economyEngagementRepository,
@@ -448,19 +567,24 @@ private fun KoriAnimeRoot(
                         baseEconomySummary = economySummary,
                         ownedItemsCount = walletState.ownedItemIds.size,
                         isSanctioned = isSanctioned,
-                        initialTabKey = route.initialTab,
-                        onOpenPublicProfile = { uid ->
-                            if (uid.isNotBlank() && uid != "guest") {
-                                navController.navigate(PublicProfileRoute(uid)) {
-                                    launchSingleTop = true
-                                }
-                            }
-                        },
+                        initialTab = route.initialTab,
+                        onOpenPublicProfile = ::openPublicProfileSafe,
                         onBack = { navController.popBackStack() },
                     )
                 }
 
                 composable<AdminConsoleRoute> {
+                    if (!NavigationPolicy.canOpenAdminConsole(adminAccess.hasAnyAccess, currentUserId)) {
+                        LaunchedEffect(Unit) {
+                            app.container.notificationHub.post(
+                                message = app.getString(R.string.nav_admin_restricted_notice),
+                                severity = NotificationSeverity.WARNING,
+                                dedupKey = "admin_route_guard",
+                            )
+                            navController.popBackStack()
+                        }
+                        return@composable
+                    }
                     val adminViewModel: AdminConsoleViewModel = viewModel(
                         key = "admin_$currentUserId",
                         factory = AdminConsoleViewModel.factory(
@@ -485,12 +609,16 @@ private fun KoriAnimeRoot(
                 }
 
                 composable<PublicProfileRoute> { entry ->
-                    val route = entry.toRoute<PublicProfileRoute>()
+                    val route = entry.toRoute<PublicProfileRoute>().validatedOrNull()
+                    if (route == null) {
+                        LaunchedEffect(Unit) { navController.popBackStack() }
+                        return@composable
+                    }
                     PublicProfileScreen(
                         userId = route.userId,
                         viewModel = profileViewModel,
                         onBack = { navController.popBackStack() },
-                        onOpenAnime = { slug -> navController.navigate(AnimeDetailRoute(slug)) },
+                        onOpenAnime = ::openAnimeSafe,
                         isOwnProfile = route.userId == currentUserId,
                         onReportProfile = { targetProfile ->
                             val label = targetProfile.displayIdentity.ifBlank { "Perfil" }
@@ -504,9 +632,10 @@ private fun KoriAnimeRoot(
                             )
                         },
                         onSendGiftClick = {
-                            navController.navigate(EconomyHubRoute(initialTab = "GIFTS")) {
-                                launchSingleTop = true
-                            }
+                            navigateSingleTopGuarded(
+                                EconomyHubRoute(initialTab = EconomyTab.GIFTS),
+                                "economy_GIFTS",
+                            )
                         },
                     )
                 }
@@ -524,9 +653,7 @@ private fun KoriAnimeRoot(
                         contentBottomPadding = 24.dp,
                         onBack = { navController.popBackStack() },
                         onOpenAppearanceStudio = {
-                            navController.navigate(AppearanceStudioRoute) {
-                                launchSingleTop = true
-                            }
+                            navigateSingleTopGuarded(AppearanceStudioRoute, "appearance_studio")
                         },
                         onOpenRedeemCode = {
                             if (currentUserId == "guest") {
@@ -552,9 +679,10 @@ private fun KoriAnimeRoot(
                             )
                         },
                         onOpenEconomyHub = {
-                            navController.navigate(EconomyHubRoute(initialTab = "OVERVIEW")) {
-                                launchSingleTop = true
-                            }
+                            navigateSingleTopGuarded(
+                                EconomyHubRoute(initialTab = EconomyTab.OVERVIEW),
+                                "economy_OVERVIEW",
+                            )
                         },
                     )
                 }
@@ -575,7 +703,11 @@ private fun KoriAnimeRoot(
                 }
 
                 composable<AnimeDetailRoute> { entry ->
-                    val route = entry.toRoute<AnimeDetailRoute>()
+                    val route = entry.toRoute<AnimeDetailRoute>().validatedOrNull()
+                    if (route == null) {
+                        LaunchedEffect(Unit) { navController.popBackStack() }
+                        return@composable
+                    }
                     val detailVm: AnimeDetailViewModel = viewModel(
                         key = "detail_${route.slug}",
                         factory = AnimeDetailViewModel.factory(route.slug, repository),
@@ -584,32 +716,37 @@ private fun KoriAnimeRoot(
                         viewModel = detailVm,
                         onBack = { navController.popBackStack() },
                         onPlayEpisode = { detail, epNum ->
-                            navController.navigate(
-                                PlayerRoute(
-                                    slug = detail.slug,
-                                    episodeNumber = epNum,
-                                    animeTitle = detail.title,
-                                    posterUrl = detail.posterUrl,
-                                    categoryId = detail.categoryId,
-                                ),
+                            openPlayerSafe(
+                                slug = detail.slug,
+                                episodeNumber = epNum,
+                                animeTitle = detail.title,
+                                posterUrl = detail.posterUrl,
+                                categoryId = detail.categoryId,
                             )
                         },
                     )
                 }
 
-                composable<PlayerRoute> { entry ->
-                    val route = entry.toRoute<PlayerRoute>()
+                composable<PlayerRoute>(
+                    typeMap = NavigationPolicy.routeTypeMap,
+                ) { entry ->
+                    val route = entry.toRoute<PlayerRoute>().validatedOrNull()
+                    if (route == null) {
+                        LaunchedEffect(Unit) { navController.popBackStack() }
+                        return@composable
+                    }
                     val playerVm: PlayerViewModel = viewModel(
                         key = "player_${route.slug}_${route.episodeNumber}",
                         factory = PlayerViewModel.factory(
                             slug = route.slug,
                             episodeNumber = route.episodeNumber,
-                            animeTitle = route.animeTitle,
-                            posterUrl = route.posterUrl,
-                            categoryId = route.categoryId,
+                            previewTitle = route.previewTitle,
+                            previewPosterUrl = route.previewPosterUrl,
+                            initialCategoryId = route.category.categoryId,
                             repository = repository,
                         ),
                     )
+                    val playerState by playerVm.uiState.collectAsStateWithLifecycle()
                     val commentsVm: EpisodeCommentsViewModel = viewModel(
                         key = "comments_${currentUserId}_${route.slug}",
                         factory = EpisodeCommentsViewModel.factory(
@@ -621,9 +758,15 @@ private fun KoriAnimeRoot(
                         ),
                     )
                     PlayerScreen(
-                        animeTitle = route.animeTitle,
+                        animeTitle = playerState.displayTitle,
                         viewModel = playerVm,
                         onBack = { navController.popBackStack() },
+                        onPlaybackUiModeChanged = { isFullscreen, isInPipMode ->
+                            app.container.notificationHub.setPlaybackUiMode(
+                                isFullscreen = isFullscreen,
+                                isInPipMode = isInPipMode,
+                            )
+                        },
                         onReportEpisode = { epNum, serverName ->
                             val epKey = "${route.slug}__ep_$epNum"
                             val srvSuffix = serverName.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
@@ -631,7 +774,7 @@ private fun KoriAnimeRoot(
                                 ReportRequest(
                                     reportType = ReportType.EPISODE,
                                     targetId = epKey,
-                                    targetLabel = "${route.animeTitle} • Ep. $epNum$srvSuffix",
+                                    targetLabel = "${playerState.displayTitle} • Ep. $epNum$srvSuffix",
                                     episodeKey = epKey,
                                     serverName = serverName,
                                 ),
@@ -642,13 +785,7 @@ private fun KoriAnimeRoot(
                                 slug = route.slug,
                                 episodeNumber = activeEpisodeNumber,
                                 viewModel = commentsVm,
-                                onOpenPublicProfile = { uid ->
-                                    if (uid.isNotBlank() && uid != "guest") {
-                                        navController.navigate(PublicProfileRoute(uid)) {
-                                            launchSingleTop = true
-                                        }
-                                    }
-                                },
+                                onOpenPublicProfile = ::openPublicProfileSafe,
                             )
                         },
                     )
@@ -656,17 +793,35 @@ private fun KoriAnimeRoot(
                 }
             }
 
-            if (currentTab != null) {
-                FloatingBottomDock(
-                    selectedTab = currentTab,
-                    onSelectTab = { tab -> navigateTopTab(tab.route) },
-                    onLongPressProfile = {
-                        navController.navigate(SettingsRoute) {
-                            launchSingleTop = true
-                        }
-                    },
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
+            if (shouldShowChrome && currentTab != null) {
+                val chromeVisible = isChromeScrollVisible
+                if (useRail) {
+                    FloatingNavigationRail(
+                        selectedTab = currentTab,
+                        onSelectTab = ::handleTabSelection,
+                        onLongPressProfile = {
+                            navigateSingleTopGuarded(SettingsRoute, "settings")
+                        },
+                        isVisible = chromeVisible,
+                        badges = dockBadges,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .onSizeChanged { measuredSideRailWidthPx = it.width },
+                    )
+                } else {
+                    FloatingBottomDock(
+                        selectedTab = currentTab,
+                        onSelectTab = ::handleTabSelection,
+                        onLongPressProfile = {
+                            navigateSingleTopGuarded(SettingsRoute, "settings")
+                        },
+                        isVisible = chromeVisible,
+                        badges = dockBadges,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .onSizeChanged { measuredBottomDockHeightPx = it.height },
+                    )
+                }
             }
 
             NotificationPillOverlay(

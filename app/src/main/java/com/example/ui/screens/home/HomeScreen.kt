@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -110,6 +111,8 @@ fun HomeScreen(
     isSignedIn: Boolean = true,
     onEventCtaClick: ((GlobalEventAnnouncement) -> Unit)? = null,
     onOpenProfile: (() -> Unit)? = null,
+    contentStartPadding: Dp = 0.dp,
+    scrollToTopSignal: Int = 0,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val continueWatching by viewModel.continueWatching.collectAsStateWithLifecycle()
@@ -127,6 +130,16 @@ fun HomeScreen(
         fallbackTopPadding
     }
     val carouselsListState = rememberLazyListState()
+    val filteredGridState = rememberLazyGridState()
+    LaunchedEffect(scrollToTopSignal) {
+        if (scrollToTopSignal > 0) {
+            if (state.displayMode == HomeDisplayMode.CAROUSELS) {
+                carouselsListState.animateScrollToItem(0)
+            } else {
+                filteredGridState.animateScrollToItem(0)
+            }
+        }
+    }
     val isCarouselsScrolled by remember {
         derivedStateOf {
             state.displayMode == HomeDisplayMode.CAROUSELS &&
@@ -147,7 +160,11 @@ fun HomeScreen(
         viewModel.resetToDiscovery()
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(start = contentStartPadding),
+    ) {
         // Full-bleed edge-to-edge scrolling layer rendered underneath the floating top header & status bar
         AnimatedContent(
             targetState = state.displayMode,
@@ -262,6 +279,7 @@ fun HomeScreen(
                 HomeDisplayMode.FILTERED_GRID -> {
                     FilteredCatalogGrid(
                         state = state,
+                        gridState = filteredGridState,
                         savedBySlug = savedBySlug,
                         contentTopPadding = measuredTopPadding,
                         contentBottomPadding = contentBottomPadding,
@@ -393,6 +411,7 @@ fun HomeScreen(
 @Composable
 private fun FilteredCatalogGrid(
     state: HomeUiState,
+    gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
     savedBySlug: Map<String, com.example.data.local.SavedAnimeEntity>,
     contentTopPadding: Dp,
     contentBottomPadding: Dp,
@@ -406,6 +425,7 @@ private fun FilteredCatalogGrid(
 ) {
     val preset = LocalArcticTheme.current
     LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Adaptive(minSize = if (state.compactGrid) 128.dp else 148.dp),
         modifier = Modifier
             .fillMaxSize()

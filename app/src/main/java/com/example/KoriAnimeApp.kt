@@ -46,7 +46,7 @@ class AppContainer(application: Application) {
     }
 
     private val appScope = CoroutineScope(SupervisorJob() + AppDispatchers.io)
-    val notificationHub = AppNotificationHub()
+    val notificationHub = AppNotificationHub(scope = appScope)
     val httpClient = AnimeAv1HttpClient(application)
     private val remoteDataSource = AnimeAv1RemoteDataSource(httpClient)
     private val database = Room.databaseBuilder(
