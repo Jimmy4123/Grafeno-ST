@@ -307,13 +307,13 @@ class PlayerCoreLogicTest {
     fun `native mode allowlist enforces host rules when configured`() {
         val previous = NativeModeAllowlist.allowedHosts
         try {
-            NativeModeAllowlist.allowedHosts = null
-            assertTrue(NativeModeAllowlist.isAllowed("https://any.example.com/embed/1"))
-
-            NativeModeAllowlist.allowedHosts = setOf("trusted.example")
+            NativeModeAllowlist.allowedHosts = setOf("trusted.example", "animeav1.com")
             assertTrue(NativeModeAllowlist.isAllowed("https://trusted.example/embed/1"))
             assertTrue(NativeModeAllowlist.isAllowed("https://cdn.trusted.example/embed/1"))
+            assertTrue(NativeModeAllowlist.isAllowed("https://animeav1.com/embed/1"))
+            assertFalse(NativeModeAllowlist.isAllowed("http://trusted.example/embed/1"))
             assertFalse(NativeModeAllowlist.isAllowed("https://evil.example/embed/1"))
+            assertFalse(NativeModeAllowlist.isAllowed("https://127.0.0.1/embed/1"))
             assertFalse(NativeModeAllowlist.isAllowed("not-a-url"))
         } finally {
             NativeModeAllowlist.allowedHosts = previous

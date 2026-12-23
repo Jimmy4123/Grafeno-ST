@@ -90,6 +90,7 @@ fun AuthScreen(
     var isCheckingAutoSignIn by remember { mutableStateOf(true) }
     var isSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val authCancelledMessage = stringResource(R.string.auth_error_cancelled)
     var expandedCardIndex by remember { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(Unit) {
@@ -313,7 +314,7 @@ fun AuthScreen(
                             scope = scope,
                             onAuthCancelled = {
                                 isSigningIn = false
-                                errorMessage = context.getString(R.string.auth_error_cancelled)
+                                errorMessage = authCancelledMessage
                             },
                         )
                     },

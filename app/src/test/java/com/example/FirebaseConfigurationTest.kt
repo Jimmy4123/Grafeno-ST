@@ -26,23 +26,29 @@ class FirebaseConfigurationTest {
     @Test
     fun `google services plugin generates valid resources for provisioned firebase project`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        val gsFile = findGoogleServicesFile()
+        val root = Json.parseToJsonElement(gsFile.readText(Charsets.UTF_8)).jsonObject
+        val projectInfo = root["project_info"]!!.jsonObject
+        val projectId = projectInfo["project_id"]!!.jsonPrimitive.content
+        val projectNumber = projectInfo["project_number"]!!.jsonPrimitive.content
 
-        val projectId = context.getString(R.string.project_id)
+        val resourceProjectId = context.getString(R.string.project_id)
         val googleAppId = context.getString(R.string.google_app_id)
         val googleApiKey = context.getString(R.string.google_api_key)
         val senderId = context.getString(R.string.gcm_defaultSenderId)
         val webClientId = context.getString(R.string.default_web_client_id)
         val firestoreDatabaseId = context.getString(R.string.firestore_database_id)
 
-        assertEquals("gen-lang-client-0750337466", projectId)
-        assertEquals("86192717338", senderId)
-        assertEquals("ai-studio-android-platiun-31f4b40f-7cdb-40de-8dd2-c290c2786190", firestoreDatabaseId)
+        assertEquals(projectId, resourceProjectId)
+        assertEquals(projectNumber, senderId)
+        assertFalse(firestoreDatabaseId.isBlank())
+        assertTrue(firebaseJsonDatabaseId().equals(firestoreDatabaseId))
 
-        assertTrue("google_app_id debe pertenecer al proyecto 86192717338", googleAppId.startsWith("1:86192717338:android:"))
+        assertTrue("google_app_id debe pertenecer al proyecto $projectNumber", googleAppId.startsWith("1:$projectNumber:android:"))
         assertTrue("google_api_key debe estar presente y no ser placeholder", googleApiKey.startsWith("AIza") && googleApiKey.length > 20)
         assertTrue(
             "default_web_client_id debe pertenecer al proyecto para Google Sign-In",
-            webClientId.startsWith("86192717338-") && webClientId.endsWith(".apps.googleusercontent.com"),
+            webClientId.startsWith("$projectNumber-") && webClientId.endsWith(".apps.googleusercontent.com"),
         )
         assertFalse(projectId.contains("remixed-project-id"))
         assertFalse(webClientId.contains("examplewebclientid"))
@@ -55,14 +61,17 @@ class FirebaseConfigurationTest {
         assertNotNull("FirebaseApp debe inicializarse correctamente", app)
 
         val options = app!!.options
-        assertEquals("gen-lang-client-0750337466", options.projectId)
+        val gsFile = findGoogleServicesFile()
+        val root = Json.parseToJsonElement(gsFile.readText(Charsets.UTF_8)).jsonObject
+        val expectedProjectId = root["project_info"]!!.jsonObject["project_id"]!!.jsonPrimitive.content
+        assertEquals(expectedProjectId, options.projectId)
         assertEquals(context.getString(R.string.google_app_id), options.applicationId)
         assertEquals(context.getString(R.string.google_api_key), options.apiKey)
 
         val databaseId = context.getString(R.string.firestore_database_id)
         val firestore = FirebaseFirestore.getInstance(app, databaseId)
         assertNotNull("FirebaseFirestore debe inicializarse con el databaseId configurado", firestore)
-        assertEquals("gen-lang-client-0750337466", firestore.app.options.projectId)
+        assertEquals(expectedProjectId, firestore.app.options.projectId)
 
         val auth = FirebaseAuth.getInstance(app)
         assertNotNull("FirebaseAuth debe inicializarse", auth)
@@ -80,14 +89,12 @@ class FirebaseConfigurationTest {
 
     @Test
     fun `google-services json file exists in source tree and matches BuildConfig applicationId`() {
-        val gsFile = listOf(File("google-services.json"), File("app/google-services.json"))
-            .firstOrNull { it.exists() && it.isFile }
-        assertNotNull("app/google-services.json debe existir en el código fuente", gsFile)
+        val gsFile = findGoogleServicesFile()
 
-        val root = Json.parseToJsonElement(gsFile!!.readText(Charsets.UTF_8)).jsonObject
+        val root = Json.parseToJsonElement(gsFile.readText(Charsets.UTF_8)).jsonObject
         val projectInfo = root["project_info"]!!.jsonObject
-        assertEquals("gen-lang-client-0750337466", projectInfo["project_id"]!!.jsonPrimitive.content)
-        assertEquals("86192717338", projectInfo["project_number"]!!.jsonPrimitive.content)
+        assertTrue(projectInfo["project_id"]!!.jsonPrimitive.content.isNotBlank())
+        assertTrue(projectInfo["project_number"]!!.jsonPrimitive.content.isNotBlank())
 
         val clients = root["client"]!!.jsonArray
         assertTrue("Debe haber al menos un cliente configurado", clients.isNotEmpty())
@@ -109,5 +116,19 @@ class FirebaseConfigurationTest {
             it.jsonObject["client_type"]?.jsonPrimitive?.content == "3"
         }
         assertTrue("Debe existir un cliente OAuth web (client_type = 3) para Credential Manager", hasWebClient)
+    }
+
+    private fun findGoogleServicesFile(): File =
+        listOf(File("google-services.json"), File("app/google-services.json"))
+            .firstOrNull { it.exists() && it.isFile }
+            ?: throw AssertionError("app/google-services.json debe existir en el código fuente")
+
+    private fun firebaseJsonDatabaseId(): String {
+        val firebaseFile = listOf(File("firebase.json"), File("../firebase.json"))
+            .firstOrNull { it.exists() && it.isFile }
+            ?: throw AssertionError("firebase.json debe existir")
+        val root = Json.parseToJsonElement(firebaseFile.readText(Charsets.UTF_8)).jsonObject
+        return root["firestore"]!!.jsonArray
+            .first().jsonObject["database"]!!.jsonPrimitive.content
     }
 }

@@ -84,6 +84,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -320,7 +321,8 @@ fun PlayerScreen(
         }
     }
 
-    val isTabletWidth = context.resources.configuration.smallestScreenWidthDp >= 600
+    val configuration = LocalConfiguration.current
+    val isTabletWidth = configuration.smallestScreenWidthDp >= 600
     LaunchedEffect(isFullscreen, isInPipMode, isTabletWidth) {
         val activity = context.findActivity()
         if (activity != null && !isInPipMode) {

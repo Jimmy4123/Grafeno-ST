@@ -138,6 +138,7 @@ fun SettingsScreen(
     var isSigningOut by remember { mutableStateOf(false) }
     var isSigningInFromSettings by remember { mutableStateOf(false) }
     var settingsAuthError by remember { mutableStateOf<String?>(null) }
+    val authCancelledMessage = stringResource(R.string.auth_error_cancelled)
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
 
     var activeSheet by remember { mutableStateOf<SettingsSheetType?>(null) }
@@ -315,7 +316,7 @@ fun SettingsScreen(
                                     scope = scope,
                                     onAuthCancelled = {
                                         isSigningInFromSettings = false
-                                        settingsAuthError = context.getString(R.string.auth_error_cancelled)
+                                        settingsAuthError = authCancelledMessage
                                     },
                                 )
                             },

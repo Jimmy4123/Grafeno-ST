@@ -83,10 +83,8 @@ No incrementa al ejecutar pruebas unitarias (`testDebugUnitTest`), sincronizar G
 
 ## 3. Configuración de Firebase y Autenticación
 
-> **Importante (entornos de desarrollo vs. producción):** La configuración incluida en este entorno corresponde a la base de **desarrollo**. Si vas a compilar una versión de **producción**, sustituye `app/google-services.json` (o usa el secreto `GOOGLE_SERVICES_JSON_BASE64` en CI) y el valor de `firestore_database_id` en `app/src/main/res/values/firebase_applet_config.xml` por los de tu proyecto real de producción antes de empaquetar.
-
 - **Identificador de aplicación (`applicationId`)**: `com.aistudio.applet.lpxvef` (`namespace = "com.example"`).
-- **Archivo de configuración**: `app/google-services.json` está versionado en el código fuente y vinculado al proyecto Firebase **`propane-forge-518020-q5`** (`project_number = 803024824922`), con cliente Android y cliente OAuth Web (`client_type = 3`) para Credential Manager.
+- **Archivo de configuración**: `app/google-services.json` está versionado en el código fuente y vinculado al proyecto Firebase **`gen-lang-client-0750337466`**, con cliente Android y cliente OAuth Web (`client_type = 3`) para Credential Manager.
 - **Base de datos Firestore con nombre**: Configurada en `app/src/main/res/values/firebase_applet_config.xml` (`firestore_database_id = ai-studio-android-platiun-31f4b40f-7cdb-40de-8dd2-c290c2786190`). Todos los repositorios remotos y la clase `Application` (`KoriAnimeApp`) consumen este recurso explícitamente.
 - **Validación automática en Release**: La tarea Gradle `:app:verifyReleaseFirebaseConfig` (enlazada antes de `:app:processReleaseGoogleServices`) verifica que `app/google-services.json` exista, no contenga proyectos placeholder y coincida con `applicationId`.
 - **Compilación portable sin `google-services.json`**: `GoogleAuthHelper` resuelve `default_web_client_id` dinámicamente en tiempo de ejecución para que el proyecto compile en entornos sin archivo de Google Services (debug/local).

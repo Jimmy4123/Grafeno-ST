@@ -172,21 +172,19 @@ private fun AppAuthGate(app: KoriAnimeApp) {
         user != null && app.container.firestoreSyncCoordinator != null -> {
             val uid = user.uid
             val coordinator = app.container.firestoreSyncCoordinator!!
-            key(uid) {
-                LaunchedEffect(uid) {
-                    preferences.setAuthSkipped(false)
-                }
-                val cloudSessionViewModel: CloudSessionViewModel = viewModel(
-                    key = uid,
-                    factory = CloudSessionViewModel.factory(
-                        syncCoordinator = coordinator,
-                        currentUserId = uid,
-                    ),
-                )
-                // Keep session ViewModel active across tab switches
-                cloudSessionViewModel.syncState.collectAsStateWithLifecycle()
-                KoriAnimeRoot(app = app, currentUserId = uid)
+            LaunchedEffect(uid) {
+                preferences.setAuthSkipped(false)
             }
+            val cloudSessionViewModel: CloudSessionViewModel = viewModel(
+                key = uid,
+                factory = CloudSessionViewModel.factory(
+                    syncCoordinator = coordinator,
+                    currentUserId = uid,
+                ),
+            )
+            // Keep session ViewModel active across tab switches
+            cloudSessionViewModel.syncState.collectAsStateWithLifecycle()
+            KoriAnimeRoot(app = app, currentUserId = uid)
         }
 
         authSkippedState == null -> {
@@ -194,12 +192,10 @@ private fun AppAuthGate(app: KoriAnimeApp) {
         }
 
         authSkippedState == true -> {
-            key("guest") {
-                LaunchedEffect(Unit) {
-                    preferences.setLastActiveScope("guest")
-                }
-                KoriAnimeRoot(app = app, currentUserId = "guest")
+            LaunchedEffect(Unit) {
+                preferences.setLastActiveScope("guest")
             }
+            KoriAnimeRoot(app = app, currentUserId = "guest")
         }
 
         else -> {

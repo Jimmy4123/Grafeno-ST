@@ -1,8 +1,31 @@
 # Auditoría y estabilización del reproductor y comentarios de episodio
 
+## Verificación automática completada el 23-12-2026
+
+### Resultado reejecutado en esta sesión
+
+- Suite dirigida `PlayerCoreLogicTest`: `BUILD SUCCESSFUL`.
+- Suite dirigida `PlayerRemediationTest`: `BUILD SUCCESSFUL`.
+- Lint Android `lintDebug`: `BUILD SUCCESSFUL`.
+- APK debug: generado en `app/build/outputs/apk/debug/app-debug.apk`.
+- APK release: no se pudo concluir con esta sesión de Codespaces. El proceso de Gradle perdió el daemon durante `minifyReleaseWithR8` con 2 GB y 3 GB de heap; no se debe presentar el artefacto existente como una compilación release validada en esta ejecución.
+- Prueba JVM completa: no se considera validada porque el daemon completo perdió el proceso durante `testDebugUnitTest`; las dos suites dirigidas de reproductor sí terminaron.
+
+- Firebase: proyecto `gen-lang-client-0750337466`, base nombrada `ai-studio-android-platiun-31f4b40f-7cdb-40de-8dd2-c290c2786190`.
+- `app/google-services.json`: presente, fuera de Git y válido para `com.aistudio.applet.lpxvef`.
+- Reglas e índices: desplegados correctamente en la base nombrada anterior.
+- Emulador Firestore: pendiente de nueva ejecución confirmada en esta sesión.
+- Suite JVM/Robolectric completa: no validada en una sola ejecución; el daemon terminó inesperadamente.
+- Lint Android: `./gradlew :app:lintDebug --console=plain` → `BUILD SUCCESSFUL`.
+- APK debug: `app/build/outputs/apk/debug/app-debug.apk`.
+- APK release firmado: pendiente de recompilación R8 exitosa en la sesión actual.
+- `./gradlew :app:assembleDebug :app:assembleRelease --console=plain` → parcial; debug ensamblado y release no concluido.
+- Versión compilada final: `17.4`, `versionCode=165`.
+- Verificación manual en móvil, métricas Logcat y checklist físico: pendientes porque este entorno no dispone de dispositivo/emulador conectado.
+
 ## 1. Línea base del proyecto
 
-- **Estado de repositorio**: el directorio de trabajo no contiene `.git` (`fatal: not a git repository`). No es posible generar `git diff` ni commits incrementales desde este entorno.
+- **Estado de repositorio**: sincronizado con `origin/main`; quedan cambios locales de implementación pendientes de revisión o commit.
 - **SDK y toolchain** (`app/build.gradle.kts`, `gradle/libs.versions.toml`):
   - `compileSdk`: `release(36) { minorApiLevel = 1 }`
   - `minSdk`: `24`, `targetSdk`: `36`
@@ -11,8 +34,8 @@
   - `media3`: `1.11.1` (`media3-exoplayer`, `media3-exoplayer-hls`, `media3-datasource-okhttp`, `media3-ui-compose`; no incluye `media3-session` ni `media3-ui` clásico)
   - `androidx.webkit`: `1.14.0`, `okhttp`: `4.10.0`, `robolectric`: `4.16.1`
   - `namespace`: `com.example`, `applicationId`: `com.aistudio.applet.lpxvef`
-- **Firebase en el entorno actual**: no existe `app/google-services.json`. `app/src/main/res/values/firebase_applet_config.xml` solo declara `firestore_database_id`. Por esta razón, la prueba preexistente `app/src/test/java/com/example/FirebaseConfigurationTest.kt` falla en `compileDebugUnitTestKotlin` (`project_id`, `google_app_id`, `google_api_key`, `gcm_defaultSenderId`, `default_web_client_id`). No se generó ningún `google-services.json` ficticio ni se alteró esa prueba.
-- **Entorno de ejecución**: Linux en la nube, **sin emulador Android ni ADB**. No se ejecutaron pruebas instrumentadas ni mediciones en dispositivo real.
+- **Firebase en el entorno actual**: `app/google-services.json` está presente y válido para el proyecto real; es una configuración local ignorada por Git.
+- **Entorno de ejecución**: Linux en la nube, **sin dispositivo Android ni ADB conectado**. No se ejecutaron pruebas instrumentadas ni mediciones en dispositivo real.
 
 ## 2. Discrepancias y hechos verificados frente al diagnóstico previo
 
@@ -37,8 +60,8 @@
 | H10 | Implementado | `PlaybackSessionTracker.kt`: serialización con `Mutex`, reloj monotónico (`elapsedRealtime`) para intervalos, reloj de pared solo para timestamps, un único INSERT por segmento, y `capturePendingOnClear()` en `onCleared()`. | Validar concurrencia bajo estrés con Room en dispositivo. |
 | H11 | Implementado | `PlaybackEngineState.kt` (`EmbedWatchdogTracker`) + `PlayerNetworkMonitor.kt`: el watchdog solo acumula tiempo si `isLifecycleStarted && isOnline && !isDirectTouch && !isEnded`, y detecta tanto timeout de carga como reproducción estancada (`STALLED`). | Validar en redes lentas con reconexiones intermitentes. |
 | H12 | Implementado | `EpisodeCommentsViewModel.kt`: `EpisodeDraftStore` aísla `draftText` e `isSpoiler` por `episodeKey`; al editar no contamina el borrador del episodio. | Probado en `EpisodeCommentsLogicTest.kt`. |
-| H13 | Documentado (fuera de alcance) | `MainActivity.kt` (líneas 175 y 197) envuelve `KoriAnimeRoot` en `key(uid)` / `key("guest")`. Al autenticarse desde comentarios, se recrea el árbol de navegación y el `EpisodeCommentsViewModel`. | Decisión del propietario si se preserva la ruta activa tras login. |
-| H14 | Implementado | `VideoPreloadManager.kt`: `Cookie` removido de `defaultRequestProperties` e inyectado únicamente vía interceptor acotado al esquema/host/puerto de `originUrl`. `NativeModeAllowlist` configurable en `PlaybackEngineState.kt`. `onPassiveStreamDetected` se despacha al hilo principal vía `view?.post`. `PlayerScreen.kt` pasa `originUrl = playback.streamUrl`. | **Decisión del propietario**: definir `NativeModeAllowlist.allowedHosts` y confirmar autorización de proveedores. |
+| H13 | Implementado | Se eliminó la recreación de `KoriAnimeRoot` mediante `key(uid)` / `key("guest")`; el `NavController` y la ruta activa permanecen al cambiar invitado → usuario autenticado. | Validar el retorno exacto al episodio en dispositivo real. |
+| H14 | Parcial / pendiente de propietario | Existe una `NativeModeAllowlist.allowedHosts` configurable y `VideoPreloadManager.kt` mantiene `Cookie` acotado al origen. Falta confirmar por el propietario qué hosts reales están autorizados y que el cambio de captura no restringe providers legítimos. | Completar pruebas MockWebServer de host cruzado y confirmar derechos/hosts antes de ampliar el modo nativo. |
 | H15 | Implementado | `WebEmbedBridge.kt`: comando `Command.SetControlsHidden(hidden)` con fallback en `buildEvaluateJsCommand` y limpieza `removeControlMask()`. `EmbedIframeWebView.kt` lo envía al cambiar `directTouchPassthrough` o `primaryProxyVersion`. | Probar en iframes con controles CSS propios / Shadow DOM. |
 | H16 | Implementado | `PlayerViewModel.kt`: efectos secundarios de `repository.setActivePlaybackUrl(...)` movidos fuera de `_uiState.update`. `loadEpisode` preserva posición y estado consistente sin condiciones de carrera al cambiar de episodio. | Revisar bajo cambios rápidos de capítulo en dispositivo. |
 | H17 | Implementado | `PlayerScreen.kt` ya no llama `viewModel.repository.*` directamente; usa `setPlaybackSessionActive`, `setActivePlaybackUrl`, `createPlaybackDataSourceFactory`. `PlaybackEngineState` define contrato común para motores. | — |
