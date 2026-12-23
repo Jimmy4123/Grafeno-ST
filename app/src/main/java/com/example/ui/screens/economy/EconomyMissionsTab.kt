@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -23,7 +24,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import com.example.domain.model.economy.EconomicRank
 import com.example.domain.model.economy.EvaluatedMission
 import com.example.ui.components.economy.EconomyAnimatedProgressBar
 import com.example.ui.components.economy.EconomyEmptyState
@@ -140,21 +143,69 @@ fun EconomyMissionsTab(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Surface(
-                                    shape = design.shapes.badge,
-                                    color = accent.copy(alpha = if (design.isDark) 0.18f else 0.14f),
-                                    border = if (design.style == AppVisualStyle.NEOBRUTALISM) {
-                                        BorderStroke(1.5.dp, design.colors.border)
-                                    } else {
-                                        null
-                                    },
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(
-                                        text = def.period.label,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = accent,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                    )
+                                    Surface(
+                                        shape = design.shapes.badge,
+                                        color = accent.copy(alpha = if (design.isDark) 0.18f else 0.14f),
+                                        border = if (design.style == AppVisualStyle.NEOBRUTALISM) {
+                                            BorderStroke(1.5.dp, design.colors.border)
+                                        } else {
+                                            null
+                                        },
+                                    ) {
+                                        Text(
+                                            text = def.period.label,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = accent,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                    if (def.minRankRequired != EconomicRank.BRONCE) {
+                                        Surface(
+                                            shape = design.shapes.badge,
+                                            color = if (item.isLockedByRank) {
+                                                design.colors.badgeAmber.copy(alpha = 0.18f)
+                                            } else {
+                                                design.colors.badgePurple.copy(alpha = 0.16f)
+                                            },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                if (item.isLockedByRank) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Lock,
+                                                        contentDescription = "Rango requerido",
+                                                        tint = design.colors.badgeAmber,
+                                                        modifier = Modifier.size(11.dp),
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "${def.minRankRequired.displayName}+",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = if (item.isLockedByRank) design.colors.badgeAmber else design.colors.badgePurple,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (def.isPreview) {
+                                        Surface(
+                                            shape = design.shapes.badge,
+                                            color = design.colors.surfaceElevated,
+                                        ) {
+                                            Text(
+                                                text = "Vista previa",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = design.colors.textSecondary,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
                                 }
                                 Text(
                                     text = def.title,
@@ -172,16 +223,26 @@ fun EconomyMissionsTab(
                                 modifier = Modifier.padding(start = 8.dp),
                             ) {
                                 Text(
-                                    text = "+${formatEconomyPoints(def.rewardPoints)} pts",
+                                    text = "+${formatEconomyPoints(item.effectiveRewardPoints)} pts",
                                     style = MaterialTheme.typography.labelLarge.copy(
                                         fontFamily = JetBrainsMonoFamily,
                                         fontWeight = FontWeight.Bold,
                                     ),
                                     color = design.colors.badgeEmerald,
                                 )
-                                if (def.seasonPointsReward > 0) {
+                                if (item.effectiveRewardPoints != def.rewardPoints) {
                                     Text(
-                                        text = "+${def.seasonPointsReward} temp.",
+                                        text = "base ${formatEconomyPoints(def.rewardPoints)}",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = JetBrainsMonoFamily,
+                                            textDecoration = TextDecoration.LineThrough,
+                                        ),
+                                        color = design.colors.textMuted,
+                                    )
+                                }
+                                if (item.effectiveSeasonPoints > 0) {
+                                    Text(
+                                        text = "+${item.effectiveSeasonPoints} temp.",
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                                         color = design.colors.textSecondary,
                                     )
@@ -230,6 +291,31 @@ fun EconomyMissionsTab(
                                     )
                                 }
                             }
+                            item.isLockedByRank -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lock,
+                                        contentDescription = "Bloqueada por rango",
+                                        tint = design.colors.badgeAmber,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "Desbloquea al alcanzar rango ${def.minRankRequired.displayName} (${formatEconomyPoints(def.minRankRequired.minLifetimePoints)} pts históricos).",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = design.colors.badgeAmber,
+                                    )
+                                }
+                            }
+                            def.isPreview -> {
+                                Text(
+                                    text = "Misión de ejemplo en vista previa · Pendiente de publicación por administración.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = design.colors.textMuted,
+                                )
+                            }
                             item.canClaim -> {
                                 StyledButton(
                                     onClick = { onClaim(item) },
@@ -241,7 +327,7 @@ fun EconomyMissionsTab(
                                         .testTag("econ_claim_${def.missionId}"),
                                 ) {
                                     Text(
-                                        text = if (isSignedIn) "Reclamar recompensa" else "Inicia sesión para reclamar",
+                                        text = if (isSignedIn) "Reclamar +${formatEconomyPoints(item.effectiveRewardPoints)} pts" else "Inicia sesión para reclamar",
                                         fontWeight = FontWeight.Bold,
                                     )
                                 }

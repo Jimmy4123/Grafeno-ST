@@ -37,6 +37,7 @@ object StarterEconomyCatalog {
             rewardPoints = 100,
             seasonPointsReward = 120,
             badgeRewardLabel = "Participante",
+            isPreview = true,
         ),
         MissionDefinition(
             missionId = "mission_complete_collection",
@@ -48,6 +49,8 @@ object StarterEconomyCatalog {
             rewardPoints = 250,
             seasonPointsReward = 200,
             badgeRewardLabel = "Archivista",
+            minRankRequired = EconomicRank.PLATA,
+            isPreview = true,
         ),
         MissionDefinition(
             missionId = "mission_weekly_episodes",
@@ -58,6 +61,7 @@ object StarterEconomyCatalog {
             targetCount = 5,
             rewardPoints = 300,
             seasonPointsReward = 240,
+            isPreview = true,
         ),
         MissionDefinition(
             missionId = "mission_earn_badge",
@@ -68,6 +72,8 @@ object StarterEconomyCatalog {
             targetCount = 2,
             rewardPoints = 150,
             seasonPointsReward = 140,
+            minRankRequired = EconomicRank.ORO,
+            isPreview = true,
         ),
         MissionDefinition(
             missionId = "mission_community_gift",
@@ -78,6 +84,7 @@ object StarterEconomyCatalog {
             targetCount = 1,
             rewardPoints = 30,
             seasonPointsReward = 60,
+            isPreview = true,
         ),
         MissionDefinition(
             missionId = "mission_join_club",
@@ -88,6 +95,7 @@ object StarterEconomyCatalog {
             targetCount = 1,
             rewardPoints = 80,
             seasonPointsReward = 90,
+            isPreview = true,
         ),
     )
 

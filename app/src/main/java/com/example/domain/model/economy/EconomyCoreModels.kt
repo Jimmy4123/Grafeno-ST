@@ -28,6 +28,8 @@ enum class EconomyLedgerType(
     AUCTION_BID("Oferta en subasta", isInflow = false, affectsLifetime = false),
     AUCTION_WIN("Adjudicación de subasta", isInflow = false, affectsLifetime = false),
     HANDLE_CHANGE("Cambio de @usuario", isInflow = false, affectsLifetime = false),
+    TRANSFER_FEE("Comisión de transferencia", isInflow = false, affectsLifetime = false),
+    AUCTION_FEE("Comisión de subasta", isInflow = false, affectsLifetime = false),
     ADMIN_BURN("Ajuste/quema administrativa", isInflow = false, affectsLifetime = false);
 
     companion object {
@@ -210,6 +212,11 @@ data class EconomyInflationMetrics(
     val activeClubsCount: Int = 0,
     val health: InflationHealth = InflationHealth.BALANCED,
     val burnRatio: Float = 0f,
+    val giniCoefficient: Float = 0f,
+    val topHolderShare: Float = 0f,
+    val velocityEstimate: Float = 0f,
+    val netEmissionPressure: Float = 0f,
+    val marketState: MarketEconomyState = MarketEconomyState(),
     val riskFlags: List<String> = emptyList(),
 )
 
@@ -222,12 +229,14 @@ object InflationAnalyzer {
         activePollsCount: Int = 0,
         activeEventsCount: Int = 0,
         activeClubsCount: Int = 0,
+        macroPolicy: MacroPolicyConfig = MacroPolicyConfig(),
     ): EconomyInflationMetrics {
         val emitted = leaderboards.sumOf { it.lifetimeEarned.coerceAtLeast(0).toLong() }
         val circulating = leaderboards.sumOf { it.availableBalance.coerceAtLeast(0).toLong() }
         val burned = (emitted - circulating).coerceAtLeast(0L)
         val gifted = leaderboards.sumOf { it.giftedPointsTotal.coerceAtLeast(0).toLong() }
         val volume = leaderboards.sumOf { it.tradeVolumePoints.coerceAtLeast(0).toLong() }
+        val balances = leaderboards.map { it.availableBalance.coerceAtLeast(0) }
         val manualEmits = adjustments
             .filter { it.action == EconomyAdjustmentAction.EMIT }
             .sumOf { it.amount.coerceAtLeast(0).toLong() }
@@ -235,7 +244,17 @@ object InflationAnalyzer {
             .filter { it.action == EconomyAdjustmentAction.BURN }
             .sumOf { it.amount.coerceAtLeast(0).toLong() }
 
-        val ratio = if (emitted > 0L) (burned.toFloat() / emitted.toFloat()).coerceIn(0f, 1f) else 0f
+        val market = MacroEconomyEngine.evaluateMarket(
+            totalLifetimeEmitted = emitted,
+            totalCirculatingBalance = circulating,
+            totalBurnedEstimated = burned,
+            totalTradeVolume = volume,
+            totalGiftsTransferred = gifted,
+            balances = balances,
+            policy = macroPolicy,
+        )
+
+        val ratio = market.burnRatio
         val flags = buildList {
             if (emitted >= 10_000L && ratio < 0.15f) {
                 add("Baja absorción: menos del 15% de los puntos emitidos se ha consumido.")
@@ -243,21 +262,21 @@ object InflationAnalyzer {
             if (emitted > 0L && manualEmits > emitted / 5L) {
                 add("Emisión manual elevada: supera el 20% de los puntos históricos totales.")
             }
-            val topHolder = leaderboards.maxOfOrNull { it.availableBalance } ?: 0
-            if (circulating >= 5_000L && topHolder.toFloat() / circulating.toFloat() > 0.55f) {
+            if (circulating >= 5_000L && market.topHolderShare > 0.55f) {
                 add("Alta concentración: una sola cuenta concentra más del 55% del saldo.")
+            }
+            if (balances.size >= 3 && market.giniCoefficient > 0.65f) {
+                add("Desigualdad alta (Gini ${"%.2f".format(market.giniCoefficient)}): evalúa sumideros progresivos.")
+            }
+            if (market.velocityEstimate > 2.5f) {
+                add("Velocidad monetaria alta (${"%.2f".format(market.velocityEstimate)}x): vigila transferencias P2P.")
             }
             if (activeAuctionsCount == 0 && emitted >= 25_000L) {
                 add("Sin subastas activas para absorber saldos altos.")
             }
-        }
-
-        val health = when {
-            emitted < 1_000L -> InflationHealth.BALANCED
-            ratio < 0.15f -> InflationHealth.HIGH_INFLATION
-            ratio < 0.30f -> InflationHealth.EXPANSIVE
-            ratio > 0.75f -> InflationHealth.DEFLATIONARY
-            else -> InflationHealth.BALANCED
+            if (macroPolicy.autoStabilizationEnabled && market.autoStabilizationActive && market.priceIndexMultiplier >= macroPolicy.normalized().maxPriceMultiplier) {
+                add("Índice de precios en su techo configurado (${market.priceIndexMultiplier}x).")
+            }
         }
 
         return EconomyInflationMetrics(
@@ -274,8 +293,13 @@ object InflationAnalyzer {
             activePollsCount = activePollsCount,
             activeEventsCount = activeEventsCount,
             activeClubsCount = activeClubsCount,
-            health = health,
+            health = market.health,
             burnRatio = ratio,
+            giniCoefficient = market.giniCoefficient,
+            topHolderShare = market.topHolderShare,
+            velocityEstimate = market.velocityEstimate,
+            netEmissionPressure = market.netEmissionPressure,
+            marketState = market,
             riskFlags = flags,
         )
     }

@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.model.PointsEconomySummary
 import com.example.domain.model.PublicUserProfile
+import com.example.domain.model.economy.EconomyPricingEngine
 import com.example.domain.model.economy.UnifiedEconomySnapshot
 import com.example.ui.components.economy.EconomyFloatingHeader
 import com.example.ui.theme.AppVisualStyle
@@ -98,6 +99,7 @@ fun EconomyHubScreen(
     val selectedAuctionBids by viewModel.selectedAuctionBids.collectAsStateWithLifecycle()
     val communityProfiles by viewModel.communityProfiles.collectAsStateWithLifecycle()
     val economyConfig by viewModel.economyConfig.collectAsStateWithLifecycle()
+    val marketState by viewModel.marketEconomyState.collectAsStateWithLifecycle()
     val userSettings by viewModel.userSettings.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
 
@@ -109,6 +111,13 @@ fun EconomyHubScreen(
             walletExt = walletExt,
             collectiblesCount = ownedItemsCount,
             badgesCount = ownProfile.badges.size,
+        )
+    }
+
+    LaunchedEffect(unifiedSnapshot.rankProgress.rank, unifiedSnapshot.lifetimeEarnedPoints) {
+        viewModel.updateUserRankContext(
+            rank = unifiedSnapshot.rankProgress.rank,
+            lifetimePoints = unifiedSnapshot.lifetimeEarnedPoints,
         )
     }
 
@@ -192,6 +201,7 @@ fun EconomyHubScreen(
                     EconomyTab.OVERVIEW -> EconomyOverviewTab(
                         snapshot = unifiedSnapshot,
                         activeSeason = activeSeason,
+                        marketState = marketState,
                         ledger = ledger,
                         showBalance = userSettings.showBalancePublicly,
                         isSignedIn = viewModel.isSignedIn,
@@ -221,7 +231,13 @@ fun EconomyHubScreen(
                         currentUserId = viewModel.currentUserId,
                         isSignedIn = viewModel.isSignedIn,
                         availableBalance = unifiedSnapshot.availablePoints,
-                        policy = economyConfig.toGiftLimitPolicy(),
+                        policy = economyConfig.toGiftLimitPolicy(
+                            rank = unifiedSnapshot.rankProgress.rank,
+                            lifetimePoints = unifiedSnapshot.lifetimeEarnedPoints,
+                        ),
+                        marketState = marketState,
+                        userRank = unifiedSnapshot.rankProgress.rank,
+                        lifetimePoints = unifiedSnapshot.lifetimeEarnedPoints,
                         dailyLimit = dailyGiftLimit,
                         communityProfiles = communityProfiles,
                         receivedGifts = receivedGifts,
@@ -259,26 +275,46 @@ fun EconomyHubScreen(
                             viewModel.joinEvent(event, ownProfile, note, unifiedSnapshot)
                         },
                     )
-                    EconomyTab.CLUBS -> EconomyClubsTab(
-                        clubs = clubs,
-                        memberships = memberships,
-                        currentUserId = viewModel.currentUserId,
-                        createCost = economyConfig.clubCreateCost,
-                        expandCost = economyConfig.clubExpandSlotCost,
-                        isSignedIn = viewModel.isSignedIn,
-                        isBusy = isBusy,
-                        reduceMotion = reduceMotion,
-                        contentPadding = tabContentPadding,
-                        onCreateClub = { name, desc, badge, hex, onResult ->
-                            viewModel.createClub(ownProfile, name, desc, badge, hex, unifiedSnapshot, onResult)
-                        },
-                        onUpdateClub = { clubId, name, desc, badge, hex, note, onResult ->
-                            viewModel.updateClubDetails(clubId, name, desc, badge, hex, note, onResult)
-                        },
-                        onJoinClub = { viewModel.joinClub(ownProfile, it) },
-                        onLeaveClub = { viewModel.leaveClub(it) },
-                        onExpandClub = { viewModel.expandClub(it, unifiedSnapshot) },
-                    )
+                    EconomyTab.CLUBS -> {
+                        val createQuote = remember(economyConfig.clubCreateCost, marketState, unifiedSnapshot.rankProgress.rank, unifiedSnapshot.lifetimeEarnedPoints) {
+                            EconomyPricingEngine.quoteClubAction(
+                                baseCost = economyConfig.clubCreateCost,
+                                market = marketState,
+                                rank = unifiedSnapshot.rankProgress.rank,
+                                lifetimePoints = unifiedSnapshot.lifetimeEarnedPoints,
+                            )
+                        }
+                        val expandQuote = remember(economyConfig.clubExpandSlotCost, marketState, unifiedSnapshot.rankProgress.rank, unifiedSnapshot.lifetimeEarnedPoints) {
+                            EconomyPricingEngine.quoteClubAction(
+                                baseCost = economyConfig.clubExpandSlotCost,
+                                market = marketState,
+                                rank = unifiedSnapshot.rankProgress.rank,
+                                lifetimePoints = unifiedSnapshot.lifetimeEarnedPoints,
+                            )
+                        }
+                        EconomyClubsTab(
+                            clubs = clubs,
+                            memberships = memberships,
+                            currentUserId = viewModel.currentUserId,
+                            createCost = createQuote.finalCost,
+                            expandCost = expandQuote.finalCost,
+                            createQuote = createQuote,
+                            expandQuote = expandQuote,
+                            isSignedIn = viewModel.isSignedIn,
+                            isBusy = isBusy,
+                            reduceMotion = reduceMotion,
+                            contentPadding = tabContentPadding,
+                            onCreateClub = { name, desc, badge, hex, onResult ->
+                                viewModel.createClub(ownProfile, name, desc, badge, hex, unifiedSnapshot, onResult)
+                            },
+                            onUpdateClub = { clubId, name, desc, badge, hex, note, onResult ->
+                                viewModel.updateClubDetails(clubId, name, desc, badge, hex, note, onResult)
+                            },
+                            onJoinClub = { viewModel.joinClub(ownProfile, it) },
+                            onLeaveClub = { viewModel.leaveClub(it) },
+                            onExpandClub = { viewModel.expandClub(it, unifiedSnapshot) },
+                        )
+                    }
                     EconomyTab.AUCTIONS -> EconomyAuctionsTab(
                         auctions = auctions,
                         selectedAuctionBids = selectedAuctionBids,
@@ -286,6 +322,9 @@ fun EconomyHubScreen(
                         currentUserId = viewModel.currentUserId,
                         availableBalance = unifiedSnapshot.availablePoints,
                         minIncrementPercent = economyConfig.auctionMinIncrementPercent,
+                        marketState = marketState,
+                        userRank = unifiedSnapshot.rankProgress.rank,
+                        lifetimePoints = unifiedSnapshot.lifetimeEarnedPoints,
                         isSignedIn = viewModel.isSignedIn,
                         isBusy = isBusy,
                         reduceMotion = reduceMotion,

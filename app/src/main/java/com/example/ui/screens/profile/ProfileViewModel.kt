@@ -896,18 +896,6 @@ class ProfileViewModel(
                     }
                     val updatedWallet = txRes.getOrThrow()
                     preferences.saveLocalStoreWalletFor(currentUserId, updatedWallet)
-                    val balanceAfter = (available - item.pricePoints).coerceAtLeast(0)
-                    runCatching {
-                        economyLedgerRepo?.recordStorePurchaseVolume(
-                            userId = currentUserId,
-                            itemId = item.itemId,
-                            itemTitle = item.title,
-                            pricePoints = item.pricePoints,
-                            balanceAfter = balanceAfter,
-                            lifetimeAfter = economySummary.value.totalEarned,
-                            seasonId = economyConfig.value.activeSeasonId,
-                        )
-                    }
                 } else {
                     val nextWallet = currentWallet.copy(
                         ownedItemIds = currentWallet.ownedItemIds + item.itemId,

@@ -158,13 +158,35 @@ class AdminConsoleViewModel(
         economyAuctions,
         economyMissions,
         economyPolls,
-    ) { leaders, adjustments, auctions, missions, polls ->
+        economyEvents,
+        economyClubs,
+        economyConfig,
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val leaders = values[0] as Map<String, EconomyLeaderboardEntry>
+        @Suppress("UNCHECKED_CAST")
+        val adjustments = values[1] as List<EconomyAdjustmentRecord>
+        @Suppress("UNCHECKED_CAST")
+        val auctions = values[2] as List<AuctionListing>
+        @Suppress("UNCHECKED_CAST")
+        val missions = values[3] as List<MissionDefinition>
+        @Suppress("UNCHECKED_CAST")
+        val polls = values[4] as List<CommunityPoll>
+        @Suppress("UNCHECKED_CAST")
+        val events = values[5] as List<ExclusiveEvent>
+        @Suppress("UNCHECKED_CAST")
+        val clubs = values[6] as List<CommunityClub>
+        val cfg = values[7] as EconomyConfig
+
         InflationAnalyzer.analyze(
             leaderboards = leaders.values.toList(),
             adjustments = adjustments,
             activeAuctionsCount = auctions.count { it.status == AuctionStatus.ACTIVE },
             activeMissionsCount = missions.count { it.active },
             activePollsCount = polls.count { it.active },
+            activeEventsCount = events.count { it.active },
+            activeClubsCount = clubs.size,
+            macroPolicy = cfg.toMacroPolicy(),
         )
     }
         .flowOn(AppDispatchers.compute)

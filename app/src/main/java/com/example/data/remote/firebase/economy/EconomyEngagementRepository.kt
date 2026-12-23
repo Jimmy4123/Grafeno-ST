@@ -187,8 +187,14 @@ class EconomyEngagementRepository(
         periodKey: String,
         currentAvailableBalance: Int,
         currentLifetimePoints: Int,
+        userRank: EconomicRank = EconomicRank.BRONCE,
+        effectiveRewardOverride: Int? = null,
+        effectiveSeasonRewardOverride: Int? = null,
     ): Result<Unit> {
         if (userId.isBlank()) return Result.failure(IllegalArgumentException("Inicia sesión para reclamar misiones."))
+        if (mission.isPreview) {
+            return Result.failure(IllegalStateException("Esta misión está en vista previa y aún no está publicada en el servidor."))
+        }
         val claimId = MissionEvaluator.claimDocId(mission.missionId, periodKey)
         val missionRef = db.collection(EconomyDocKeys.MISSIONS).document(mission.missionId)
         val claimRef = db.collection(EconomyDocKeys.USERS)
@@ -206,15 +212,18 @@ class EconomyEngagementRepository(
                     throw IllegalStateException("Ya reclamaste esta misión en este período.")
                 }
                 val missionSnap = tx.get(missionRef)
-                val liveMission = if (missionSnap.exists()) {
-                    missionSnap
-                        .toObject(MissionDefinitionDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        ?.toDomain() ?: mission
-                } else {
-                    mission
+                if (!missionSnap.exists()) {
+                    throw IllegalStateException("Esta misión está en vista previa y aún no está publicada en el servidor.")
                 }
+                val liveMission = missionSnap
+                    .toObject(MissionDefinitionDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?.toDomain()
+                    ?: throw IllegalStateException("No se pudo leer la misión.")
                 if (!liveMission.active) {
                     throw IllegalStateException("Esta misión ya no está activa.")
+                }
+                if (userRank.ordinal < liveMission.minRankRequired.ordinal) {
+                    throw IllegalStateException("Requiere rango ${liveMission.minRankRequired.displayName} o superior.")
                 }
                 val wSnap = tx.get(wRef)
                 val current = wSnap
@@ -222,8 +231,8 @@ class EconomyEngagementRepository(
                     ?.toDomain()
                     ?: EconomyWalletExt(userId = userId, seasonId = liveMission.seasonId)
 
-                val reward = liveMission.rewardPoints.coerceIn(0, 5_000)
-                val seasonReward = liveMission.seasonPointsReward.coerceIn(0, 5_000)
+                val reward = (effectiveRewardOverride ?: liveMission.rewardPoints).coerceIn(0, 10_000)
+                val seasonReward = (effectiveSeasonRewardOverride ?: liveMission.seasonPointsReward).coerceIn(0, 10_000)
                 val nextWallet = current.copy(
                     userId = userId,
                     extraEarnedPoints = current.extraEarnedPoints + reward,

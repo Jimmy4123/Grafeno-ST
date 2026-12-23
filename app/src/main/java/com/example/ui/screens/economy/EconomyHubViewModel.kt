@@ -21,8 +21,10 @@ import com.example.domain.model.economy.AuctionStatus
 import com.example.domain.model.economy.ClubMembership
 import com.example.domain.model.economy.CommunityClub
 import com.example.domain.model.economy.CommunityPoll
+import com.example.domain.model.economy.EconomicRank
 import com.example.domain.model.economy.EconomyLeaderboardEntry
 import com.example.domain.model.economy.EconomyLedgerEntry
+import com.example.domain.model.economy.EconomyPricingEngine
 import com.example.domain.model.economy.EconomySeason
 import com.example.domain.model.economy.EconomyUserSettings
 import com.example.domain.model.economy.EconomyWalletExt
@@ -31,7 +33,9 @@ import com.example.domain.model.economy.EventEntryRecord
 import com.example.domain.model.economy.ExclusiveEvent
 import com.example.domain.model.economy.GiftBadgeType
 import com.example.domain.model.economy.GiftDailyLimitState
+import com.example.domain.model.economy.InflationAnalyzer
 import com.example.domain.model.economy.LeaderboardCategory
+import com.example.domain.model.economy.MarketEconomyState
 import com.example.domain.model.economy.MissionClaimRecord
 import com.example.domain.model.economy.MissionDefinition
 import com.example.domain.model.economy.MissionEvaluator
@@ -84,6 +88,7 @@ class EconomyHubViewModel(
     val walletExtLoaded: StateFlow<Boolean> = _walletExtLoaded.asStateFlow()
 
     private val _missionSnapshot = MutableStateFlow(MissionProgressSnapshot())
+    private val _userRankContext = MutableStateFlow(EconomicRank.BRONCE to 0)
 
     private var lastSyncedLeaderboardSignature: String? = null
 
@@ -114,6 +119,21 @@ class EconomyHubViewModel(
     val rankings: StateFlow<List<EconomyLeaderboardEntry>> = _selectedRankCategory
         .flatMapLatest { cat -> ledgerRepo.observeLeaderboard(cat) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val allLeaderboardsMap: StateFlow<Map<String, EconomyLeaderboardEntry>> =
+        ledgerRepo.observeAllLeaderboardsMap(limit = 150L)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    val marketEconomyState: StateFlow<MarketEconomyState> = combine(
+        allLeaderboardsMap,
+        economyConfig,
+    ) { leaders, cfg ->
+        InflationAnalyzer.analyze(
+            leaderboards = leaders.values.toList(),
+            adjustments = emptyList(),
+            macroPolicy = cfg.toMacroPolicy(),
+        ).marketState
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MarketEconomyState())
 
     val seasons: StateFlow<List<EconomySeason>> = engagementRepo.observeSeasons()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), listOf(StarterEconomyCatalog.starterSeason))
@@ -176,6 +196,9 @@ class EconomyHubViewModel(
         sentGifts,
         userMemberships,
         _missionSnapshot,
+        _userRankContext,
+        activeSeason,
+        marketEconomyState,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val defs = values[0] as List<MissionDefinition>
@@ -188,6 +211,10 @@ class EconomyHubViewModel(
         @Suppress("UNCHECKED_CAST")
         val memberships = values[4] as Map<String, ClubMembership>
         val baseSnapshot = values[5] as MissionProgressSnapshot
+        @Suppress("UNCHECKED_CAST")
+        val rankCtx = values[6] as Pair<EconomicRank, Int>
+        val season = values[7] as EconomySeason
+        val market = values[8] as MarketEconomyState
 
         val dayKey = EconomyDocKeys.todayKeyUtc()
         val weekKey = EconomyDocKeys.weekKeyUtc()
@@ -197,7 +224,17 @@ class EconomyHubViewModel(
             giftsSent = sent.size,
             clubsJoined = memberships.size,
         )
-        MissionEvaluator.evaluateAll(defs, fullSnapshot, claimedIds, dayKey, weekKey)
+        MissionEvaluator.evaluateAll(
+            definitions = defs,
+            snapshot = fullSnapshot,
+            claimedIds = claimedIds,
+            dayKey = dayKey,
+            weekKey = weekKey,
+            userRank = rankCtx.first,
+            lifetimePoints = rankCtx.second,
+            seasonMultiplier = season.bonusMultiplier,
+            marketState = market,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     init {
@@ -275,7 +312,7 @@ class EconomyHubViewModel(
                     val mission = list.firstOrNull { "${it.definition.missionId}_${it.periodKey}" in newlyClaimable }
                     if (mission != null) {
                         notificationHub.post(
-                            message = "Misión completada: \"${mission.definition.title}\" (+${mission.definition.rewardPoints} pts).",
+                            message = "Misión completada: \"${mission.definition.title}\" (+${mission.effectiveRewardPoints} pts).",
                             severity = NotificationSeverity.SUCCESS,
                             dedupKey = "econ_mission_ready_${mission.definition.missionId}_${mission.periodKey}",
                         )
@@ -299,6 +336,13 @@ class EconomyHubViewModel(
         )
         if (_missionSnapshot.value != next) {
             _missionSnapshot.value = next
+        }
+    }
+
+    fun updateUserRankContext(rank: EconomicRank, lifetimePoints: Int) {
+        val next = rank to lifetimePoints.coerceAtLeast(0)
+        if (_userRankContext.value != next) {
+            _userRankContext.value = next
         }
     }
 
@@ -381,13 +425,16 @@ class EconomyHubViewModel(
         snapshot: UnifiedEconomySnapshot,
     ) {
         if (!ensureSignedIn("iniciar sesión para reclamar misiones")) return
-        runGuarded("Recompensa reclamada: +${evaluated.definition.rewardPoints} pts") {
+        runGuarded("Recompensa reclamada: +${evaluated.effectiveRewardPoints} pts") {
             engagementRepo.claimMission(
                 userId = currentUserId,
                 mission = evaluated.definition,
                 periodKey = evaluated.periodKey,
                 currentAvailableBalance = snapshot.availablePoints,
                 currentLifetimePoints = snapshot.lifetimeEarnedPoints,
+                userRank = snapshot.rankProgress.rank,
+                effectiveRewardOverride = evaluated.effectiveRewardPoints,
+                effectiveSeasonRewardOverride = evaluated.effectiveSeasonPoints,
             )
         }
     }
@@ -449,8 +496,19 @@ class EconomyHubViewModel(
             onResult(false)
             return
         }
+        val quote = EconomyPricingEngine.quoteGift(
+            grossAmount = amountPoints,
+            market = marketEconomyState.value,
+            rank = snapshot.rankProgress.rank,
+            lifetimePoints = snapshot.lifetimeEarnedPoints,
+        )
+        val summaryMsg = if (quote.feeBurned > 0) {
+            "Regalo enviado a ${receiver.displayIdentity} (neto +${quote.recipientNet} pts, comisión quemada ${quote.feeBurned} pts)"
+        } else {
+            "Regalo enviado a ${receiver.displayIdentity}"
+        }
         runGuarded(
-            successMessage = "Regalo enviado a ${receiver.displayIdentity}",
+            successMessage = summaryMsg,
             onResult = onResult,
         ) {
             socialRepo.sendGift(
@@ -465,11 +523,23 @@ class EconomyHubViewModel(
                 message = message,
                 senderAvailableBalance = snapshot.availablePoints,
                 senderIsSanctioned = isSanctioned,
-                policy = economyConfig.value.toGiftLimitPolicy(),
+                policy = economyConfig.value.toGiftLimitPolicy(
+                    rank = snapshot.rankProgress.rank,
+                    lifetimePoints = snapshot.lifetimeEarnedPoints,
+                ),
                 seasonId = activeSeason.value.seasonId,
                 currentLifetimePoints = snapshot.lifetimeEarnedPoints,
                 expectedWalletExtNetDelta = snapshot.walletExt.netAvailableDelta,
-            ).map { Unit }
+                feeBurned = quote.feeBurned,
+            ).onSuccess { flagged ->
+                if (flagged) {
+                    notificationHub.post(
+                        message = "Tu transferencia fue enviada y marcada para revisión automática por monto inusual.",
+                        severity = NotificationSeverity.WARNING,
+                        dedupKey = "econ_gift_flagged_${receiver.userId}_$amountPoints",
+                    )
+                }
+            }.map { Unit }
         }
     }
 
@@ -486,9 +556,14 @@ class EconomyHubViewModel(
             onResult(false)
             return
         }
-        val cost = economyConfig.value.clubCreateCost
+        val quote = EconomyPricingEngine.quoteClubAction(
+            baseCost = economyConfig.value.clubCreateCost,
+            market = marketEconomyState.value,
+            rank = snapshot.rankProgress.rank,
+            lifetimePoints = snapshot.lifetimeEarnedPoints,
+        )
         runGuarded(
-            successMessage = "Club creado correctamente",
+            successMessage = "Club creado correctamente (-${quote.finalCost} pts)",
             onResult = onResult,
         ) {
             socialRepo.createClub(
@@ -498,7 +573,7 @@ class EconomyHubViewModel(
                 description = description,
                 badgeLabel = badgeLabel,
                 accentColorHex = accentColorHex,
-                createCost = cost,
+                createCost = quote.finalCost,
                 availableBalance = snapshot.availablePoints,
                 seasonId = activeSeason.value.seasonId,
                 currentLifetimePoints = snapshot.lifetimeEarnedPoints,
@@ -552,12 +627,17 @@ class EconomyHubViewModel(
 
     fun expandClub(club: CommunityClub, snapshot: UnifiedEconomySnapshot) {
         if (!ensureSignedIn("iniciar sesión para expandir un club")) return
-        val cost = economyConfig.value.clubExpandSlotCost
-        runGuarded("Se agregaron +15 espacios a ${club.name}") {
+        val quote = EconomyPricingEngine.quoteClubAction(
+            baseCost = economyConfig.value.clubExpandSlotCost,
+            market = marketEconomyState.value,
+            rank = snapshot.rankProgress.rank,
+            lifetimePoints = snapshot.lifetimeEarnedPoints,
+        )
+        runGuarded("Se agregaron +15 espacios a ${club.name} (-${quote.finalCost} pts)") {
             socialRepo.expandClubSlots(
                 ownerId = currentUserId,
                 club = club,
-                cost = cost,
+                cost = quote.finalCost,
                 availableBalance = snapshot.availablePoints,
                 seasonId = activeSeason.value.seasonId,
                 currentLifetimePoints = snapshot.lifetimeEarnedPoints,
@@ -586,6 +666,7 @@ class EconomyHubViewModel(
                 seasonId = activeSeason.value.seasonId,
                 currentLifetimePoints = snapshot.lifetimeEarnedPoints,
                 expectedWalletExtNetDelta = snapshot.walletExt.netAvailableDelta,
+                bidderRank = snapshot.rankProgress.rank,
             )
         }
     }

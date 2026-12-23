@@ -58,6 +58,7 @@ import com.example.domain.model.economy.EconomyAdjustmentRecord
 import com.example.domain.model.economy.EconomyInflationMetrics
 import com.example.domain.model.economy.EconomySeason
 import com.example.domain.model.economy.ExclusiveEvent
+import com.example.domain.model.economy.MacroEconomyEngine
 import com.example.domain.model.economy.MissionDefinition
 import com.example.domain.model.economy.PointGiftRecord
 import com.example.ui.screens.admin.economy.AdminEconomyAdjustSection
@@ -212,7 +213,34 @@ private fun AdminEconomyConfigCard(
     var activeSeasonIdText by remember(currentConfig.updatedAtMs) { mutableStateOf(currentConfig.activeSeasonId) }
     var multiplierActive by remember(currentConfig.updatedAtMs) { mutableStateOf(currentConfig.multiplierActive) }
     var multiplierValue by remember(currentConfig.updatedAtMs) { mutableFloatStateOf(currentConfig.globalMultiplier.coerceIn(1.0f, 3.0f)) }
+
+    // Macroeconomy policy state
+    var autoStabilizationEnabled by remember(currentConfig.updatedAtMs) { mutableStateOf(currentConfig.autoStabilizationEnabled) }
+    var starterPriceProtection by remember(currentConfig.updatedAtMs) { mutableStateOf(currentConfig.starterPriceProtection) }
+    var targetBurnPctText by remember(currentConfig.updatedAtMs) {
+        mutableStateOf((currentConfig.targetBurnRatio * 100f).roundToInt().coerceIn(15, 70).toString())
+    }
+    var minPriceMultText by remember(currentConfig.updatedAtMs) {
+        mutableStateOf(String.format(Locale.US, "%.2f", currentConfig.minPriceMultiplier))
+    }
+    var maxPriceMultText by remember(currentConfig.updatedAtMs) {
+        mutableStateOf(String.format(Locale.US, "%.2f", currentConfig.maxPriceMultiplier))
+    }
+    var minRewardMultText by remember(currentConfig.updatedAtMs) {
+        mutableStateOf(String.format(Locale.US, "%.2f", currentConfig.minRewardMultiplier))
+    }
+    var maxRewardMultText by remember(currentConfig.updatedAtMs) {
+        mutableStateOf(String.format(Locale.US, "%.2f", currentConfig.maxRewardMultiplier))
+    }
+    var baseP2pFeePctText by remember(currentConfig.updatedAtMs) {
+        mutableStateOf((currentConfig.baseP2pFeeRate * 100f).roundToInt().coerceIn(0, 20).toString())
+    }
+    var baseAuctionFeePctText by remember(currentConfig.updatedAtMs) {
+        mutableStateOf((currentConfig.baseAuctionFeeRate * 100f).roundToInt().coerceIn(0, 15).toString())
+    }
+
     var simEpisodesPerDay by remember { mutableFloatStateOf(3f) }
+    var simBurnPct by remember { mutableFloatStateOf(20f) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     val draftConfig = remember(
@@ -223,7 +251,14 @@ private fun AdminEconomyConfigCard(
         giftCooldownText, giftAnomalyText, pollMaxVotesText,
         clubCreateCostText, clubExpandCostText, auctionIncPctText, activeSeasonIdText,
         multiplierActive, multiplierValue,
+        autoStabilizationEnabled, starterPriceProtection, targetBurnPctText,
+        minPriceMultText, maxPriceMultText, minRewardMultText, maxRewardMultText,
+        baseP2pFeePctText, baseAuctionFeePctText,
     ) {
+        val minP = minPriceMultText.replace(',', '.').toFloatOrNull()?.coerceIn(0.75f, 1.05f) ?: currentConfig.minPriceMultiplier
+        val maxP = maxPriceMultText.replace(',', '.').toFloatOrNull()?.coerceIn(maxOf(1.00f, minP), 1.75f) ?: currentConfig.maxPriceMultiplier
+        val minR = minRewardMultText.replace(',', '.').toFloatOrNull()?.coerceIn(0.50f, 1.00f) ?: currentConfig.minRewardMultiplier
+        val maxR = maxRewardMultText.replace(',', '.').toFloatOrNull()?.coerceIn(maxOf(1.00f, minR), 1.50f) ?: currentConfig.maxRewardMultiplier
         EconomyConfig(
             welcomeBonus = welcomeText.toIntOrNull()?.coerceIn(0, 5_000) ?: currentConfig.welcomeBonus,
             pointsPerEpisode = episodeText.toIntOrNull()?.coerceIn(0, 500) ?: currentConfig.pointsPerEpisode,
@@ -249,6 +284,15 @@ private fun AdminEconomyConfigCard(
             clubExpandSlotCost = clubExpandCostText.toIntOrNull()?.coerceIn(0, 20_000) ?: currentConfig.clubExpandSlotCost,
             auctionMinIncrementPercent = auctionIncPctText.toIntOrNull()?.let { (it / 100f).coerceIn(0.01f, 0.50f) } ?: currentConfig.auctionMinIncrementPercent,
             activeSeasonId = activeSeasonIdText.trim().ifBlank { currentConfig.activeSeasonId },
+            autoStabilizationEnabled = autoStabilizationEnabled,
+            targetBurnRatio = targetBurnPctText.toIntOrNull()?.let { (it / 100f).coerceIn(0.15f, 0.70f) } ?: currentConfig.targetBurnRatio,
+            minPriceMultiplier = minP,
+            maxPriceMultiplier = maxP,
+            minRewardMultiplier = minR,
+            maxRewardMultiplier = maxR,
+            baseP2pFeeRate = baseP2pFeePctText.toIntOrNull()?.let { (it / 100f).coerceIn(0f, 0.20f) } ?: currentConfig.baseP2pFeeRate,
+            baseAuctionFeeRate = baseAuctionFeePctText.toIntOrNull()?.let { (it / 100f).coerceIn(0f, 0.15f) } ?: currentConfig.baseAuctionFeeRate,
+            starterPriceProtection = starterPriceProtection,
         )
     }
 
@@ -408,6 +452,77 @@ private fun AdminEconomyConfigCard(
                     )
                 }
 
+                SectionLabel("Estabilización macroeconómica")
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = presetTheme.glassSurfaceElevated,
+                    border = BorderStroke(1.dp, presetTheme.glassBorder),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Índices dinámicos automáticos",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = KoriPalette.TextPrimary,
+                                )
+                                Text(
+                                    text = "Ajusta CPI, comisiones y recompensas dentro de tus límites.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = KoriPalette.TextSecondary,
+                                )
+                            }
+                            com.example.ui.theme.StyledSwitch(
+                                checked = autoStabilizationEnabled,
+                                onCheckedChange = { autoStabilizationEnabled = it },
+                                modifier = Modifier.testTag("admin_econ_auto_stab_switch"),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Proteger ítems iniciales (≤120 pts)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = KoriPalette.TextPrimary,
+                                )
+                                Text(
+                                    text = "Evita encarecer cosméticos de entrada durante inflación.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = KoriPalette.TextSecondary,
+                                )
+                            }
+                            com.example.ui.theme.StyledSwitch(
+                                checked = starterPriceProtection,
+                                onCheckedChange = { starterPriceProtection = it },
+                            )
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumericInput("Meta quema (%)", targetBurnPctText, { if (it.length <= 2) targetBurnPctText = it }, Modifier.weight(1f))
+                    NumericInput("Fee P2P (%)", baseP2pFeePctText, { if (it.length <= 2) baseP2pFeePctText = it }, Modifier.weight(1f))
+                    NumericInput("Fee sub. (%)", baseAuctionFeePctText, { if (it.length <= 2) baseAuctionFeePctText = it }, Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DecimalInput("Precio mín (x)", minPriceMultText, { if (it.length <= 4) minPriceMultText = it }, Modifier.weight(1f))
+                    DecimalInput("Precio máx (x)", maxPriceMultText, { if (it.length <= 4) maxPriceMultText = it }, Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DecimalInput("Recomp. mín (x)", minRewardMultText, { if (it.length <= 4) minRewardMultText = it }, Modifier.weight(1f))
+                    DecimalInput("Recomp. máx (x)", maxRewardMultText, { if (it.length <= 4) maxRewardMultText = it }, Modifier.weight(1f))
+                }
+
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = presetTheme.glassSurfaceElevated,
@@ -520,6 +635,49 @@ private fun AdminEconomyConfigCard(
                     SimTierCard("Destacado", 180, draftConfig, epsPerDayInt, KoriPalette.BadgePurple, Modifier.weight(1f))
                     SimTierCard("Limitado", 320, draftConfig, epsPerDayInt, KoriPalette.BadgeAmber, Modifier.weight(1f))
                 }
+                val simDailyEmit = (epsPerDayInt * draftConfig.effectiveEpisodeReward)
+                    .coerceAtMost(draftConfig.dailyEarnedCap.coerceAtLeast(draftConfig.effectiveEpisodeReward))
+                val simDailyBurn = (simDailyEmit * (simBurnPct / 100f)).roundToInt()
+                val simAuto = remember(draftConfig, simDailyEmit, simDailyBurn) {
+                    MacroEconomyEngine.simulateCycles(
+                        days = 30,
+                        activeUsers = 50,
+                        dailyBaseEmitPerUser = simDailyEmit,
+                        dailyBaseBurnPerUser = simDailyBurn,
+                        policy = draftConfig.toMacroPolicy().copy(autoStabilizationEnabled = true),
+                    )
+                }
+                val simStatic = remember(draftConfig, simDailyEmit, simDailyBurn) {
+                    MacroEconomyEngine.simulateCycles(
+                        days = 30,
+                        activeUsers = 50,
+                        dailyBaseEmitPerUser = simDailyEmit,
+                        dailyBaseBurnPerUser = simDailyBurn,
+                        policy = draftConfig.toMacroPolicy().copy(autoStabilizationEnabled = false),
+                    )
+                }
+                Text(
+                    text = "Estrés a 30 días (quema base ${simBurnPct.roundToInt()}%)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = KoriPalette.TextPrimary,
+                )
+                Slider(
+                    value = simBurnPct,
+                    onValueChange = { simBurnPct = it },
+                    valueRange = 5f..80f,
+                    steps = 14,
+                    colors = SliderDefaults.colors(
+                        thumbColor = KoriPalette.BadgeAmber,
+                        activeTrackColor = KoriPalette.BadgeAmber,
+                    ),
+                )
+                Text(
+                    text = "Estático: quema ${(simStatic.finalBurnRatio * 100f).roundToInt()}% · ${simStatic.finalHealth.label} (${simStatic.finalCirculating} pts)\n" +
+                        "Auto-estabilizado: quema ${(simAuto.finalBurnRatio * 100f).roundToInt()}% · CPI ${(simAuto.finalPriceMultiplier * 100f).roundToInt()} · ${simAuto.finalHealth.label} (${simAuto.finalCirculating} pts)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = KoriPalette.TextSecondary,
+                )
             }
         }
     }
@@ -548,6 +706,30 @@ private fun NumericInput(
         label = { Text(label) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        colors = adminInputColors(),
+    )
+}
+
+@Composable
+private fun DecimalInput(
+    label: String,
+    value: String,
+    onChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { raw ->
+            val cleaned = raw.replace(',', '.')
+            if (cleaned.all { it.isDigit() || it == '.' } && cleaned.count { it == '.' } <= 1) {
+                onChange(cleaned)
+            }
+        },
+        label = { Text(label) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         modifier = modifier,
         shape = RoundedCornerShape(14.dp),
         colors = adminInputColors(),

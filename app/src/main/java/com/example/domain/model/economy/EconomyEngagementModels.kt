@@ -45,6 +45,8 @@ data class MissionDefinition(
     val badgeRewardLabel: String = "",
     val active: Boolean = true,
     val seasonId: String = EconomyWalletExt.DEFAULT_SEASON_ID,
+    val minRankRequired: EconomicRank = EconomicRank.BRONCE,
+    val isPreview: Boolean = false,
     val createdBy: String = "catalog_core",
     val updatedAtMs: Long = 0L,
 )
@@ -85,6 +87,9 @@ data class EvaluatedMission(
     val targetCount: Int,
     val periodKey: String,
     val claimed: Boolean,
+    val isLockedByRank: Boolean = false,
+    val effectiveRewardPoints: Int = definition.rewardPoints,
+    val effectiveSeasonPoints: Int = definition.seasonPointsReward,
 ) {
     val progressFraction: Float
         get() = if (targetCount <= 0) 1f else (currentProgress.toFloat() / targetCount.toFloat()).coerceIn(0f, 1f)
@@ -93,7 +98,7 @@ data class EvaluatedMission(
         get() = currentProgress >= targetCount.coerceAtLeast(1)
 
     val canClaim: Boolean
-        get() = definition.active && isCompleted && !claimed
+        get() = definition.active && !isLockedByRank && !definition.isPreview && isCompleted && !claimed
 }
 
 object MissionEvaluator {
@@ -114,23 +119,46 @@ object MissionEvaluator {
         claimedIds: Set<String>,
         dayKey: String,
         weekKey: String,
+        userRank: EconomicRank = EconomicRank.BRONCE,
+        lifetimePoints: Int = userRank.minLifetimePoints,
+        seasonMultiplier: Float = 1.0f,
+        marketState: MarketEconomyState = MarketEconomyState(),
     ): List<EvaluatedMission> = definitions
         .filter { it.active }
         .map { def ->
             val pKey = periodKeyFor(def.period, dayKey, weekKey, def.seasonId)
             val claimId = claimDocId(def.missionId, pKey)
             val progress = snapshot.countFor(def.triggerType)
+            val locked = !RankGateValidator.canAccess(userRank, def.minRankRequired)
+            val effReward = EconomyPricingEngine.effectiveMissionReward(
+                baseReward = def.rewardPoints,
+                seasonMultiplier = seasonMultiplier,
+                market = marketState,
+                rank = userRank,
+                lifetimePoints = lifetimePoints,
+            )
+            val effSeason = EconomyPricingEngine.effectiveMissionReward(
+                baseReward = def.seasonPointsReward,
+                seasonMultiplier = seasonMultiplier,
+                market = MarketEconomyState(autoStabilizationActive = false, rewardDampingMultiplier = 1.0f),
+                rank = userRank,
+                lifetimePoints = lifetimePoints,
+            )
             EvaluatedMission(
                 definition = def,
                 currentProgress = progress.coerceAtMost(def.targetCount.coerceAtLeast(1)),
                 targetCount = def.targetCount.coerceAtLeast(1),
                 periodKey = pKey,
                 claimed = claimId in claimedIds,
+                isLockedByRank = locked,
+                effectiveRewardPoints = effReward,
+                effectiveSeasonPoints = effSeason,
             )
         }
         .sortedWith(
             compareByDescending<EvaluatedMission> { it.canClaim }
                 .thenBy { it.claimed }
+                .thenBy { it.isLockedByRank }
                 .thenBy { it.definition.period.ordinal }
                 .thenByDescending { it.progressFraction },
         )

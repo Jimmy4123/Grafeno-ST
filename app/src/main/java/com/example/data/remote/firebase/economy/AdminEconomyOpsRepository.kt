@@ -155,6 +155,12 @@ class AdminEconomyOpsRepository(
                 )
 
                 val delta = if (action == EconomyAdjustmentAction.EMIT) amount else -amount
+                val projectedWalletExt = wallet.copy(
+                    adminEmitPoints = nextEmit,
+                    adminBurnPoints = nextBurn,
+                )
+                val projectedBalanceAfter = (projectedWalletExt.netAvailableDelta).coerceAtLeast(0)
+                val projectedLifetimeAfter = (projectedWalletExt.netLifetimeDelta).coerceAtLeast(0)
                 tx.set(
                     lRef,
                     EconomyLedgerDoc.toCreateMap(
@@ -163,8 +169,8 @@ class AdminEconomyOpsRepository(
                             userId = targetUserId,
                             type = if (action == EconomyAdjustmentAction.EMIT) EconomyLedgerType.ADMIN_EMIT else EconomyLedgerType.ADMIN_BURN,
                             amountDelta = delta,
-                            balanceAfter = delta.coerceAtLeast(0),
-                            lifetimeAfter = 0,
+                            balanceAfter = projectedBalanceAfter,
+                            lifetimeAfter = projectedLifetimeAfter,
                             referenceId = adjId,
                             note = "${action.label}: $cleanReason".take(180),
                             seasonId = seasonId,
@@ -242,6 +248,7 @@ class AdminEconomyOpsRepository(
                 "badgeRewardLabel" to mission.badgeRewardLabel.trim().take(30),
                 "active" to mission.active,
                 "seasonId" to mission.seasonId.ifBlank { EconomyWalletExt.DEFAULT_SEASON_ID },
+                "minRankRequired" to mission.minRankRequired.name,
                 "createdBy" to actorEmail.take(128),
                 "updatedAtMs" to System.currentTimeMillis(),
                 "updatedAt" to FieldValue.serverTimestamp(),
@@ -379,6 +386,7 @@ class AdminEconomyOpsRepository(
                 "startsAtMs" to auction.startsAtMs.coerceAtLeast(0L),
                 "endsAtMs" to auction.endsAtMs.coerceAtLeast(0L),
                 "sellerId" to auction.sellerId.ifBlank { "system" },
+                "minRankRequired" to auction.minRankRequired.name,
                 "createdBy" to actorEmail.take(128),
                 "updatedAtMs" to System.currentTimeMillis(),
                 "updatedAt" to FieldValue.serverTimestamp(),
@@ -447,6 +455,7 @@ class AdminEconomyOpsRepository(
                         )
                     }
                     val ledId = EconomyDocKeys.safeId("led_acxl_${UUID.randomUUID().toString().take(12)}")
+                    val refundedWallet = wallet.copy(auctionRefundPoints = wallet.auctionRefundPoints + live.currentBid)
                     tx.set(
                         db.collection(EconomyDocKeys.USERS)
                             .document(live.highestBidderId)
@@ -458,8 +467,8 @@ class AdminEconomyOpsRepository(
                                 userId = live.highestBidderId,
                                 type = EconomyLedgerType.AUCTION_REFUND,
                                 amountDelta = live.currentBid,
-                                balanceAfter = live.currentBid,
-                                lifetimeAfter = 0,
+                                balanceAfter = refundedWallet.netAvailableDelta.coerceAtLeast(0),
+                                lifetimeAfter = refundedWallet.netLifetimeDelta.coerceAtLeast(0),
                                 referenceId = live.auctionId,
                                 note = "Reembolso por subasta cancelada: ${live.title}".take(180),
                                 seasonId = wallet.seasonId,

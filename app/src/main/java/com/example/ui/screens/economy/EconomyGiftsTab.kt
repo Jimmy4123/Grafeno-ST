@@ -32,9 +32,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.PublicUserProfile
+import com.example.domain.model.economy.EconomicRank
+import com.example.domain.model.economy.EconomyPricingEngine
 import com.example.domain.model.economy.GiftBadgeType
 import com.example.domain.model.economy.GiftDailyLimitState
 import com.example.domain.model.economy.GiftLimitPolicy
+import com.example.domain.model.economy.MarketEconomyState
 import com.example.domain.model.economy.PointGiftRecord
 import com.example.ui.components.economy.EconomyAnimatedProgressBar
 import com.example.ui.components.economy.EconomyEmptyState
@@ -54,6 +57,9 @@ fun EconomyGiftsTab(
     isSignedIn: Boolean,
     availableBalance: Int,
     policy: GiftLimitPolicy,
+    marketState: MarketEconomyState = MarketEconomyState(),
+    userRank: EconomicRank = EconomicRank.BRONCE,
+    lifetimePoints: Int = userRank.minLifetimePoints,
     dailyLimit: GiftDailyLimitState?,
     communityProfiles: List<PublicUserProfile>,
     receivedGifts: List<PointGiftRecord>,
@@ -259,9 +265,43 @@ fun EconomyGiftsTab(
                     )
 
                     val parsedAmount = amountText.toIntOrNull() ?: 0
+                    val quote = remember(parsedAmount, marketState, userRank, lifetimePoints) {
+                        EconomyPricingEngine.quoteGift(
+                            grossAmount = parsedAmount,
+                            market = marketState,
+                            rank = userRank,
+                            lifetimePoints = lifetimePoints,
+                        )
+                    }
                     val exceedsSingle = parsedAmount > policy.maxSingleGift
                     val exceedsBalance = parsedAmount > availableBalance
-                    if (parsedAmount > 0 && (exceedsSingle || exceedsBalance)) {
+                    if (parsedAmount > 0 && !exceedsSingle && !exceedsBalance) {
+                        val feePct = (quote.feeRateApplied * 100f).toInt()
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Envías ${formatEconomyPoints(parsedAmount)} pts · Comisión quemada: ${formatEconomyPoints(quote.feeBurned)} pts ($feePct%) · Recibe neto: ${formatEconomyPoints(quote.recipientNet)} pts",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = design.colors.textSecondary,
+                            )
+                            if (quote.rankDiscount > 0) {
+                                Text(
+                                    text = "Ahorro por rango ${userRank.displayName}: -${formatEconomyPoints(quote.rankDiscount)} pts en comisión.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = design.colors.badgeEmerald,
+                                )
+                            }
+                            if (parsedAmount >= policy.anomalyAlertThreshold) {
+                                Text(
+                                    text = "Aviso: los envíos desde ${formatEconomyPoints(policy.anomalyAlertThreshold)} pts se marcan para revisión automática antifraude.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = design.colors.badgeAmber,
+                                )
+                            }
+                        }
+                    } else if (parsedAmount > 0) {
                         Text(
                             text = if (exceedsBalance) {
                                 "La cantidad supera tu saldo disponible (${formatEconomyPoints(availableBalance)} pts)."
@@ -291,7 +331,7 @@ fun EconomyGiftsTab(
                             text = when {
                                 recipient == null -> "Selecciona un destinatario"
                                 parsedAmount <= 0 -> "Ingresa una cantidad válida"
-                                else -> "Enviar ${formatEconomyPoints(parsedAmount)} pts a ${recipient.displayIdentity}"
+                                else -> "Enviar ${formatEconomyPoints(parsedAmount)} pts (neto ${formatEconomyPoints(quote.recipientNet)})"
                             },
                             fontWeight = FontWeight.Bold,
                         )
@@ -326,11 +366,13 @@ fun EconomyGiftsTab(
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         slice.forEachIndexed { idx, gift ->
+                            val netReceived = if (gift.netAmountPoints > 0) gift.netAmountPoints else gift.amountPoints
+                            val feeMeta = if (gift.feeBurned > 0) " · comisión ${formatEconomyPoints(gift.feeBurned)} quemada" else ""
                             GiftHistoryRow(
                                 headline = "De ${gift.senderName} · ${gift.badgeType.label}",
                                 message = gift.message,
-                                dateLabel = formatEconomyDate(gift.createdAtMs),
-                                amountLabel = "+${formatEconomyPoints(gift.amountPoints)}",
+                                dateLabel = formatEconomyDate(gift.createdAtMs) + feeMeta,
+                                amountLabel = "+${formatEconomyPoints(netReceived)}",
                                 accent = design.colors.badgeEmerald,
                             )
                             if (idx < slice.lastIndex) {
@@ -359,10 +401,11 @@ fun EconomyGiftsTab(
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         slice.forEachIndexed { idx, gift ->
+                            val feeMeta = if (gift.feeBurned > 0) " · neto ${formatEconomyPoints(gift.netAmountPoints)} · comisión ${formatEconomyPoints(gift.feeBurned)}" else ""
                             GiftHistoryRow(
                                 headline = "Para ${gift.receiverName} · ${gift.badgeType.label}",
                                 message = gift.message,
-                                dateLabel = formatEconomyDate(gift.createdAtMs),
+                                dateLabel = formatEconomyDate(gift.createdAtMs) + feeMeta,
                                 amountLabel = "-${formatEconomyPoints(gift.amountPoints)}",
                                 accent = design.colors.badgeAmber,
                             )

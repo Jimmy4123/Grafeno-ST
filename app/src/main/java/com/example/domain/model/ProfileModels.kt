@@ -640,6 +640,15 @@ data class EconomyConfig(
     val clubExpandSlotCost: Int = DEFAULT_CLUB_EXPAND_COST,
     val auctionMinIncrementPercent: Float = DEFAULT_AUCTION_MIN_INCREMENT_PCT,
     val activeSeasonId: String = DEFAULT_SEASON_ID,
+    val autoStabilizationEnabled: Boolean = true,
+    val targetBurnRatio: Float = DEFAULT_TARGET_BURN_RATIO,
+    val minPriceMultiplier: Float = DEFAULT_MIN_PRICE_MULT,
+    val maxPriceMultiplier: Float = DEFAULT_MAX_PRICE_MULT,
+    val minRewardMultiplier: Float = DEFAULT_MIN_REWARD_MULT,
+    val maxRewardMultiplier: Float = DEFAULT_MAX_REWARD_MULT,
+    val baseP2pFeeRate: Float = DEFAULT_BASE_P2P_FEE_RATE,
+    val baseAuctionFeeRate: Float = DEFAULT_BASE_AUCTION_FEE_RATE,
+    val starterPriceProtection: Boolean = true,
     val updatedBy: String = "",
     val updatedAtMs: Long = 0L,
 ) {
@@ -649,14 +658,32 @@ data class EconomyConfig(
     val effectiveEpisodeReward: Int
         get() = (pointsPerEpisode * effectiveMultiplier).toInt().coerceAtLeast(0)
 
-    fun toGiftLimitPolicy(): com.example.domain.model.economy.GiftLimitPolicy =
-        com.example.domain.model.economy.GiftLimitPolicy(
+    fun toMacroPolicy(): com.example.domain.model.economy.MacroPolicyConfig =
+        com.example.domain.model.economy.MacroPolicyConfig(
+            autoStabilizationEnabled = autoStabilizationEnabled,
+            targetBurnRatio = targetBurnRatio,
+            minPriceMultiplier = minPriceMultiplier,
+            maxPriceMultiplier = maxPriceMultiplier,
+            minRewardMultiplier = minRewardMultiplier,
+            maxRewardMultiplier = maxRewardMultiplier,
+            baseP2pFeeRate = baseP2pFeeRate,
+            baseAuctionFeeRate = baseAuctionFeeRate,
+            starterPriceProtection = starterPriceProtection,
+        ).normalized()
+
+    fun toGiftLimitPolicy(
+        rank: com.example.domain.model.economy.EconomicRank = com.example.domain.model.economy.EconomicRank.BRONCE,
+        lifetimePoints: Int = rank.minLifetimePoints,
+    ): com.example.domain.model.economy.GiftLimitPolicy {
+        val baseDaily = giftDailySendCap.coerceIn(10, 25_000)
+        return com.example.domain.model.economy.GiftLimitPolicy(
             maxSingleGift = giftMaxSingleAmount.coerceIn(10, 10_000),
-            dailySendCap = giftDailySendCap.coerceIn(10, 25_000),
+            dailySendCap = com.example.domain.model.economy.RankPerksCatalog.effectiveDailyGiftCap(baseDaily, rank, lifetimePoints),
             dailyReceiveCap = giftDailyReceiveCap.coerceIn(10, 50_000),
             cooldownSeconds = giftCooldownSeconds.coerceIn(0, 3_600),
             anomalyAlertThreshold = giftAnomalyThreshold.coerceIn(50, 25_000),
         )
+    }
 
     fun simulateDaysToAfford(targetCost: Int, episodesPerDay: Int = 3): Int {
         if (targetCost <= welcomeBonus) return 0
@@ -687,6 +714,13 @@ data class EconomyConfig(
         const val DEFAULT_CLUB_EXPAND_COST = 200
         const val DEFAULT_AUCTION_MIN_INCREMENT_PCT = 0.05f
         const val DEFAULT_SEASON_ID = "season_2025_q1"
+        const val DEFAULT_TARGET_BURN_RATIO = 0.38f
+        const val DEFAULT_MIN_PRICE_MULT = 0.90f
+        const val DEFAULT_MAX_PRICE_MULT = 1.35f
+        const val DEFAULT_MIN_REWARD_MULT = 0.70f
+        const val DEFAULT_MAX_REWARD_MULT = 1.15f
+        const val DEFAULT_BASE_P2P_FEE_RATE = 0.06f
+        const val DEFAULT_BASE_AUCTION_FEE_RATE = 0.05f
     }
 }
 

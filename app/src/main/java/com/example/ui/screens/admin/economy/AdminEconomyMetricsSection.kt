@@ -158,6 +158,59 @@ fun AdminEconomyMetricsSection(
                     )
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MetricBox("CPI", "${metrics.marketState.cpiIndexPoints}", healthColor, Modifier.weight(1f))
+                    MetricBox("Gini", String.format("%.2f", metrics.giniCoefficient), Color(0xFF38BDF8), Modifier.weight(1f))
+                    MetricBox("Velocidad", String.format("%.2fx", metrics.velocityEstimate), Color(0xFFA78BFA), Modifier.weight(1f))
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MetricBox("Top cuenta", "${(metrics.topHolderShare * 100f).toInt()}%", Color(0xFFF59E0B), Modifier.weight(1f))
+                    MetricBox("Recomp.", String.format("%.2fx", metrics.marketState.rewardDampingMultiplier), Color(0xFF22C55E), Modifier.weight(1f))
+                    MetricBox("P2P / Sub.", "${(metrics.marketState.p2pTransferFeeRate * 100f).toInt()}% / ${(metrics.marketState.auctionBuyerFeeRate * 100f).toInt()}%", Color(0xFF60A5FA), Modifier.weight(1f))
+                }
+
+                Text(
+                    text = metrics.marketState.adminDiagnosis,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = design.colors.textSecondary,
+                )
+
+                if (metrics.riskFlags.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = design.colors.errorRed.copy(alpha = 0.12f),
+                        border = BorderStroke(0.75.dp, design.colors.errorRed.copy(alpha = 0.45f)),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "Alertas de riesgo (${metrics.riskFlags.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = design.colors.errorRed,
+                            )
+                            metrics.riskFlags.forEach { flag ->
+                                Text(
+                                    text = "• $flag",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = design.colors.textPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (flaggedGifts.isNotEmpty()) {
                     Text(
                         text = "${flaggedGifts.size} regalo(s) marcado(s) por monto anómalo",
@@ -217,10 +270,20 @@ fun AdminEconomyMetricsSection(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "${gift.badgeType.label} · ${formatEconomyDate(gift.createdAtMs)}",
+                                    text = "${gift.badgeType.label} · ${formatEconomyDate(gift.createdAtMs)}" +
+                                        if (gift.feeBurned > 0) " · fee ${gift.feeBurned}" else "",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = design.colors.textSecondary,
                                 )
+                                if (gift.anomalyReason.isNotBlank()) {
+                                    Text(
+                                        text = gift.anomalyReason,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = design.colors.errorRed,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                             Text(
                                 text = "${formatEconomyPoints(gift.amountPoints)} pts",

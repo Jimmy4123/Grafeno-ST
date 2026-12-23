@@ -8,6 +8,7 @@ import com.example.domain.model.economy.AuctionListing
 import com.example.domain.model.economy.ClubMembership
 import com.example.domain.model.economy.ClubRole
 import com.example.domain.model.economy.CommunityClub
+import com.example.domain.model.economy.EconomicRank
 import com.example.domain.model.economy.EconomyLedgerEntry
 import com.example.domain.model.economy.EconomyLedgerType
 import com.example.domain.model.economy.EconomyWalletExt
@@ -137,6 +138,7 @@ class EconomySocialRepository(
         seasonId: String,
         currentLifetimePoints: Int = 0,
         expectedWalletExtNetDelta: Int = Int.MIN_VALUE,
+        feeBurned: Int = 0,
     ): Result<Boolean> {
         if (senderId.isBlank() || receiverId.isBlank()) {
             return Result.failure(IllegalArgumentException("Selecciona un destinatario válido."))
@@ -147,6 +149,8 @@ class EconomySocialRepository(
         if (amountPoints <= 0) {
             return Result.failure(IllegalArgumentException("La cantidad debe ser mayor que cero."))
         }
+        val safeFee = feeBurned.coerceIn(0, (amountPoints - 1).coerceAtLeast(0))
+        val netAmount = (amountPoints - safeFee).coerceAtLeast(1)
         val nowMs = System.currentTimeMillis()
         val dayKey = EconomyDocKeys.todayKeyUtc(nowMs)
         val giftId = EconomyDocKeys.safeId("gift_${UUID.randomUUID().toString().take(14)}")
@@ -156,10 +160,11 @@ class EconomySocialRepository(
         val sLimitRef = limitRef(senderId, dayKey)
         val rLimitRef = limitRef(receiverId, dayKey)
         val sLedId = EconomyDocKeys.safeId("led_gs_${UUID.randomUUID().toString().take(12)}")
+        val sFeeLedId = EconomyDocKeys.safeId("led_gf_${UUID.randomUUID().toString().take(12)}")
         val rLedId = EconomyDocKeys.safeId("led_gr_${UUID.randomUUID().toString().take(12)}")
 
         return try {
-            db.runTransaction { tx ->
+            val wasFlagged = db.runTransaction { tx ->
                 val sLimitSnap = tx.get(sLimitRef)
                 val rLimitSnap = tx.get(rLimitRef)
                 val sWalletSnap = tx.get(sWalletRef)
@@ -176,7 +181,7 @@ class EconomySocialRepository(
                     senderAvailableBalance
                 }
 
-                when (val check = GiftAntiFraudValidator.validate(
+                val allowedCheck = when (val check = GiftAntiFraudValidator.validate(
                     senderId = senderId,
                     receiverId = receiverId,
                     amountPoints = amountPoints,
@@ -189,7 +194,7 @@ class EconomySocialRepository(
                     dayKey = dayKey,
                 )) {
                     is GiftValidationResult.Rejected -> throw IllegalStateException(check.message)
-                    is GiftValidationResult.Allowed -> Unit
+                    is GiftValidationResult.Allowed -> check
                 }
 
                 tx.set(
@@ -203,10 +208,13 @@ class EconomySocialRepository(
                         "receiverName" to receiverName.trim().take(40).ifBlank { "Explorador" },
                         "receiverHandle" to receiverHandle.trim().take(24),
                         "amountPoints" to amountPoints.toLong(),
+                        "feeBurned" to safeFee.toLong(),
+                        "netAmountPoints" to netAmount.toLong(),
                         "badgeType" to badgeType.name,
                         "message" to message.trim().take(160).ifBlank { badgeType.defaultNote },
                         "dayKey" to dayKey,
-                        "flaggedAnomaly" to false,
+                        "flaggedAnomaly" to allowedCheck.flagAnomaly,
+                        "anomalyReason" to allowedCheck.anomalyReason.take(200),
                         "createdAtMs" to nowMs,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp(),
@@ -215,17 +223,19 @@ class EconomySocialRepository(
 
                 val nextSender = sWallet.copy(
                     userId = senderId,
-                    giftsSentPoints = sWallet.giftsSentPoints + amountPoints,
-                    seasonPoints = sWallet.seasonPoints + (amountPoints / 5).coerceAtLeast(5),
+                    giftsSentPoints = sWallet.giftsSentPoints + netAmount,
+                    extraSpentPoints = sWallet.extraSpentPoints + safeFee,
+                    seasonPoints = sWallet.seasonPoints + (netAmount / 5).coerceAtLeast(5),
                     updatedAtMs = nowMs,
                 )
                 tx.set(sWalletRef, EconomyWalletExtDoc.toFullMap(nextSender, includeCreatedAt = !sWalletSnap.exists()))
 
+                val nextReceiverNetTotal = rWallet.giftsReceivedPoints + netAmount
                 if (rWalletSnap.exists()) {
                     tx.update(
                         rWalletRef,
                         mapOf(
-                            "giftsReceivedPoints" to (rWallet.giftsReceivedPoints + amountPoints).toLong(),
+                            "giftsReceivedPoints" to nextReceiverNetTotal.toLong(),
                             "receivedGiftsCount" to (rWallet.receivedGiftsCount + 1).toLong(),
                             "lastGiftId" to giftId,
                             "updatedAtMs" to nowMs,
@@ -235,7 +245,7 @@ class EconomySocialRepository(
                 } else {
                     val nextReceiver = rWallet.copy(
                         userId = receiverId,
-                        giftsReceivedPoints = amountPoints,
+                        giftsReceivedPoints = netAmount,
                         receivedGiftsCount = 1,
                         updatedAtMs = nowMs,
                     )
@@ -264,7 +274,7 @@ class EconomySocialRepository(
                     tx.update(
                         rLimitRef,
                         mapOf(
-                            "receivedPointsToday" to ((rLimit?.receivedPointsToday ?: 0) + amountPoints).toLong(),
+                            "receivedPointsToday" to ((rLimit?.receivedPointsToday ?: 0) + netAmount).toLong(),
                             "lastGiftId" to giftId,
                             "updatedAtMs" to nowMs,
                             "updatedAt" to FieldValue.serverTimestamp(),
@@ -278,7 +288,7 @@ class EconomySocialRepository(
                             "dayKey" to dayKey,
                             "sentPointsToday" to 0L,
                             "sentCountToday" to 0L,
-                            "receivedPointsToday" to amountPoints.toLong(),
+                            "receivedPointsToday" to netAmount.toLong(),
                             "lastGiftId" to giftId,
                             "lastSentAtMs" to 0L,
                             "updatedAtMs" to nowMs,
@@ -288,6 +298,8 @@ class EconomySocialRepository(
                     )
                 }
 
+                val senderAfterNet = (liveSenderBalance - netAmount).coerceAtLeast(0)
+                val senderAfterAll = (liveSenderBalance - amountPoints).coerceAtLeast(0)
                 tx.set(
                     ledgerRef(senderId, sLedId),
                     EconomyLedgerDoc.toCreateMap(
@@ -295,16 +307,36 @@ class EconomySocialRepository(
                             entryId = sLedId,
                             userId = senderId,
                             type = EconomyLedgerType.GIFT_SENT,
-                            amountDelta = -amountPoints,
-                            balanceAfter = (liveSenderBalance - amountPoints).coerceAtLeast(0),
+                            amountDelta = -netAmount,
+                            balanceAfter = senderAfterNet,
                             lifetimeAfter = currentLifetimePoints.coerceAtLeast(0),
                             referenceId = giftId,
-                            note = "${badgeType.label} para $receiverName".take(180),
+                            note = "${badgeType.label} para $receiverName (neto $netAmount pts)".take(180),
                             seasonId = seasonId,
                             createdAtMs = nowMs,
                         ),
                     ),
                 )
+                if (safeFee > 0) {
+                    tx.set(
+                        ledgerRef(senderId, sFeeLedId),
+                        EconomyLedgerDoc.toCreateMap(
+                            EconomyLedgerEntry(
+                                entryId = sFeeLedId,
+                                userId = senderId,
+                                type = EconomyLedgerType.TRANSFER_FEE,
+                                amountDelta = -safeFee,
+                                balanceAfter = senderAfterAll,
+                                lifetimeAfter = currentLifetimePoints.coerceAtLeast(0),
+                                referenceId = giftId,
+                                note = "Comisión quemada de regalo a $receiverName".take(180),
+                                seasonId = seasonId,
+                                createdAtMs = nowMs,
+                            ),
+                        ),
+                    )
+                }
+                val receiverProjected = rWallet.copy(giftsReceivedPoints = nextReceiverNetTotal)
                 tx.set(
                     ledgerRef(receiverId, rLedId),
                     EconomyLedgerDoc.toCreateMap(
@@ -312,9 +344,9 @@ class EconomySocialRepository(
                             entryId = rLedId,
                             userId = receiverId,
                             type = EconomyLedgerType.GIFT_RECEIVED,
-                            amountDelta = amountPoints,
-                            balanceAfter = amountPoints,
-                            lifetimeAfter = 0,
+                            amountDelta = netAmount,
+                            balanceAfter = receiverProjected.netAvailableDelta.coerceAtLeast(0),
+                            lifetimeAfter = receiverProjected.netLifetimeDelta.coerceAtLeast(0),
                             referenceId = giftId,
                             note = "${badgeType.label} de $senderName".take(180),
                             seasonId = seasonId,
@@ -322,9 +354,10 @@ class EconomySocialRepository(
                         ),
                     ),
                 )
+                allowedCheck.flagAnomaly
             }.await()
 
-            Result.success(false)
+            Result.success(wasFlagged)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -772,6 +805,7 @@ class EconomySocialRepository(
         seasonId: String,
         currentLifetimePoints: Int = 0,
         expectedWalletExtNetDelta: Int = Int.MIN_VALUE,
+        bidderRank: EconomicRank = EconomicRank.BRONCE,
     ): Result<Unit> {
         if (auctionId.isBlank() || bidderId.isBlank()) {
             return Result.failure(IllegalArgumentException("Subasta o cuenta inválida."))
@@ -807,6 +841,7 @@ class EconomySocialRepository(
                     isSanctioned = isSanctioned,
                     nowMs = nowMs,
                     minIncrementPercent = minIncrementPercent,
+                    bidderRank = bidderRank,
                 )) {
                     is AuctionBidValidationResult.Rejected -> throw IllegalStateException(check.message)
                     is AuctionBidValidationResult.Valid -> check
@@ -895,6 +930,7 @@ class EconomySocialRepository(
                         )
                     }
                     val refundLedId = EconomyDocKeys.safeId("led_aref_${UUID.randomUUID().toString().take(12)}")
+                    val prevProjected = prevWallet.copy(auctionRefundPoints = prevWallet.auctionRefundPoints + valid.refundAmount)
                     tx.set(
                         ledgerRef(valid.displacedBidderId, refundLedId),
                         EconomyLedgerDoc.toCreateMap(
@@ -903,8 +939,8 @@ class EconomySocialRepository(
                                 userId = valid.displacedBidderId,
                                 type = EconomyLedgerType.AUCTION_REFUND,
                                 amountDelta = valid.refundAmount,
-                                balanceAfter = valid.refundAmount,
-                                lifetimeAfter = 0,
+                                balanceAfter = prevProjected.netAvailableDelta.coerceAtLeast(0),
+                                lifetimeAfter = prevProjected.netLifetimeDelta.coerceAtLeast(0),
                                 referenceId = auctionId,
                                 note = "Reembolso oferta superada: ${listing.title}".take(180),
                                 seasonId = seasonId,

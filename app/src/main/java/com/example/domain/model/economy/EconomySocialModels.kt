@@ -29,10 +29,13 @@ data class PointGiftRecord(
     val receiverName: String = "",
     val receiverHandle: String = "",
     val amountPoints: Int = 0,
+    val feeBurned: Int = 0,
+    val netAmountPoints: Int = amountPoints,
     val badgeType: GiftBadgeType = GiftBadgeType.RECOGNITION,
     val message: String = "",
     val dayKey: String = "",
     val flaggedAnomaly: Boolean = false,
+    val anomalyReason: String = "",
     val createdAtMs: Long = 0L,
 )
 
@@ -202,6 +205,7 @@ data class AuctionListing(
     val startsAtMs: Long = 0L,
     val endsAtMs: Long = 0L,
     val sellerId: String = "system",
+    val minRankRequired: EconomicRank = EconomicRank.BRONCE,
     val createdBy: String = "",
     val updatedAtMs: Long = 0L,
 ) {
@@ -251,12 +255,16 @@ object AuctionBidValidator {
         isSanctioned: Boolean,
         nowMs: Long,
         minIncrementPercent: Float = 0.05f,
+        bidderRank: EconomicRank = EconomicRank.BRONCE,
     ): AuctionBidValidationResult {
         if (bidderId.isBlank()) {
             return AuctionBidValidationResult.Rejected("Inicia sesión para ofertar.")
         }
         if (isSanctioned) {
             return AuctionBidValidationResult.Rejected("Tu cuenta tiene restricciones activas para participar.")
+        }
+        if (!RankGateValidator.canAccess(bidderRank, listing.minRankRequired)) {
+            return AuctionBidValidationResult.Rejected("Requiere rango ${listing.minRankRequired.displayName} o superior para ofertar.")
         }
         if (listing.status == AuctionStatus.PAUSED) {
             return AuctionBidValidationResult.Rejected("Esta subasta está pausada temporalmente.")

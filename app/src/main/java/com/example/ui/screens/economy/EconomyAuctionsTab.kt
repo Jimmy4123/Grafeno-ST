@@ -16,8 +16,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -38,6 +41,10 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.model.economy.AuctionBidRecord
 import com.example.domain.model.economy.AuctionBidValidator
 import com.example.domain.model.economy.AuctionListing
+import com.example.domain.model.economy.EconomicRank
+import com.example.domain.model.economy.EconomyPricingEngine
+import com.example.domain.model.economy.MarketEconomyState
+import com.example.domain.model.economy.RankGateValidator
 import com.example.ui.components.economy.EconomyCountdownChip
 import com.example.ui.components.economy.EconomyEmptyState
 import com.example.ui.components.economy.formatEconomyDate
@@ -61,6 +68,9 @@ fun EconomyAuctionsTab(
     currentUserId: String,
     availableBalance: Int,
     minIncrementPercent: Float,
+    marketState: MarketEconomyState = MarketEconomyState(),
+    userRank: EconomicRank = EconomicRank.BRONCE,
+    lifetimePoints: Int = userRank.minLifetimePoints,
     isSignedIn: Boolean,
     isBusy: Boolean,
     reduceMotion: Boolean,
@@ -127,6 +137,7 @@ fun EconomyAuctionsTab(
                     mutableStateOf(minNextBid.toString())
                 }
                 val isLeading = auction.bidsCount > 0 && auction.highestBidderId == currentUserId
+                val isRankLocked = !RankGateValidator.canAccess(userRank, auction.minRankRequired)
                 val open = auction.isOpenAt(nowMs)
                 val expanded = selectedAuctionId == auction.auctionId
 
@@ -136,6 +147,7 @@ fun EconomyAuctionsTab(
                     borderColor = when {
                         design.style == AppVisualStyle.NEOBRUTALISM -> design.colors.border
                         isLeading && open -> design.colors.badgeEmerald.copy(alpha = 0.65f)
+                        isRankLocked -> design.colors.badgeAmber.copy(alpha = 0.45f)
                         else -> accent.copy(alpha = 0.36f)
                     },
                     contentPadding = PaddingValues(14.dp),
@@ -149,21 +161,56 @@ fun EconomyAuctionsTab(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Surface(
-                                shape = design.shapes.badge,
-                                color = accent.copy(alpha = if (design.isDark) 0.18f else 0.14f),
-                                border = if (design.style == AppVisualStyle.NEOBRUTALISM) {
-                                    BorderStroke(1.5.dp, design.colors.border)
-                                } else {
-                                    null
-                                },
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = "${auction.rarityLabel} · ${auction.status.label}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = accent,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                )
+                                Surface(
+                                    shape = design.shapes.badge,
+                                    color = accent.copy(alpha = if (design.isDark) 0.18f else 0.14f),
+                                    border = if (design.style == AppVisualStyle.NEOBRUTALISM) {
+                                        BorderStroke(1.5.dp, design.colors.border)
+                                    } else {
+                                        null
+                                    },
+                                ) {
+                                    Text(
+                                        text = "${auction.rarityLabel} · ${auction.status.label}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = accent,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                                if (auction.minRankRequired != EconomicRank.BRONCE) {
+                                    Surface(
+                                        shape = design.shapes.badge,
+                                        color = if (isRankLocked) {
+                                            design.colors.badgeAmber.copy(alpha = 0.18f)
+                                        } else {
+                                            design.colors.badgePurple.copy(alpha = 0.16f)
+                                        },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            if (isRankLocked) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Lock,
+                                                    contentDescription = "Rango requerido",
+                                                    tint = design.colors.badgeAmber,
+                                                    modifier = Modifier.size(11.dp),
+                                                )
+                                            }
+                                            Text(
+                                                text = "${auction.minRankRequired.displayName}+",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = if (isRankLocked) design.colors.badgeAmber else design.colors.badgePurple,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             if (auction.endsAtMs > 0L) {
                                 EconomyCountdownChip(remainingMs = auction.remainingMs(nowMs))
@@ -236,43 +283,79 @@ fun EconomyAuctionsTab(
                         }
 
                         if (open && !isLeading) {
-                            val parsed = bidText.toIntOrNull() ?: 0
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                OutlinedTextField(
-                                    value = bidText,
-                                    onValueChange = { raw -> bidText = raw.filter { it.isDigit() }.take(7) },
-                                    label = { Text("Tu oferta (mín. ${formatEconomyPoints(minNextBid)})") },
-                                    singleLine = true,
-                                    shape = design.shapes.input,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("econ_bid_input_${auction.auctionId}"),
-                                )
-                                StyledButton(
-                                    onClick = { onPlaceBid(auction, parsed) },
-                                    enabled = isSignedIn && !isBusy && parsed >= minNextBid && parsed <= availableBalance,
-                                    modifier = Modifier.testTag("econ_bid_btn_${auction.auctionId}"),
+                            if (isRankLocked) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Text("Ofertar", fontWeight = FontWeight.Bold)
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lock,
+                                        contentDescription = "Subasta exclusiva",
+                                        tint = design.colors.badgeAmber,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "Subasta exclusiva para rango ${auction.minRankRequired.displayName} o superior (${formatEconomyPoints(auction.minRankRequired.minLifetimePoints)} pts históricos).",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = design.colors.badgeAmber,
+                                    )
                                 }
-                            }
-                            if (parsed > availableBalance) {
-                                Text(
-                                    text = "Saldo insuficiente (${formatEconomyPoints(availableBalance)} pts disponibles).",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = design.colors.errorRed,
-                                )
-                            } else if (bidText != minNextBid.toString()) {
-                                StyledPill(
-                                    label = "Usar mínima (${formatEconomyPoints(minNextBid)} pts)",
-                                    selected = false,
-                                    onClick = { bidText = minNextBid.toString() },
-                                )
+                            } else {
+                                val parsed = bidText.toIntOrNull() ?: 0
+                                val bidQuote = remember(parsed, marketState, userRank, lifetimePoints) {
+                                    EconomyPricingEngine.quoteAuctionBid(
+                                        bidAmount = parsed,
+                                        market = marketState,
+                                        rank = userRank,
+                                        lifetimePoints = lifetimePoints,
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    OutlinedTextField(
+                                        value = bidText,
+                                        onValueChange = { raw -> bidText = raw.filter { it.isDigit() }.take(7) },
+                                        label = { Text("Tu oferta (mín. ${formatEconomyPoints(minNextBid)})") },
+                                        singleLine = true,
+                                        shape = design.shapes.input,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("econ_bid_input_${auction.auctionId}"),
+                                    )
+                                    StyledButton(
+                                        onClick = { onPlaceBid(auction, parsed) },
+                                        enabled = isSignedIn && !isBusy && parsed >= minNextBid && parsed <= availableBalance,
+                                        modifier = Modifier.testTag("econ_bid_btn_${auction.auctionId}"),
+                                    ) {
+                                        Text("Ofertar", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                if (bidQuote.feeBurned > 0 && parsed >= minNextBid) {
+                                    val feePct = (bidQuote.feeRateApplied * 100f).toInt()
+                                    val savings = if (bidQuote.rankDiscount > 0) " · ahorro rango -${formatEconomyPoints(bidQuote.rankDiscount)} pts" else ""
+                                    Text(
+                                        text = "Tasa de quema estimada al cierre: ~${formatEconomyPoints(bidQuote.feeBurned)} pts ($feePct%)$savings",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                        color = design.colors.textSecondary,
+                                    )
+                                }
+                                if (parsed > availableBalance) {
+                                    Text(
+                                        text = "Saldo insuficiente (${formatEconomyPoints(availableBalance)} pts disponibles).",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = design.colors.errorRed,
+                                    )
+                                } else if (bidText != minNextBid.toString()) {
+                                    StyledPill(
+                                        label = "Usar mínima (${formatEconomyPoints(minNextBid)} pts)",
+                                        selected = false,
+                                        onClick = { bidText = minNextBid.toString() },
+                                    )
+                                }
                             }
                         }
 

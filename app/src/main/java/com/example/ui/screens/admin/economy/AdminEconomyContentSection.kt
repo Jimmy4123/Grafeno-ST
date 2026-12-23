@@ -45,6 +45,7 @@ import com.example.domain.model.economy.AuctionListing
 import com.example.domain.model.economy.AuctionStatus
 import com.example.domain.model.economy.CommunityClub
 import com.example.domain.model.economy.CommunityPoll
+import com.example.domain.model.economy.EconomicRank
 import com.example.domain.model.economy.EconomySeason
 import com.example.domain.model.economy.EconomySeasonStatus
 import com.example.domain.model.economy.ExclusiveEvent
@@ -151,6 +152,7 @@ fun AdminEconomyContentSection(
         var missionTarget by remember { mutableStateOf("3") }
         var missionPeriod by remember { mutableStateOf(MissionPeriod.WEEKLY) }
         var missionTrigger by remember { mutableStateOf(MissionTriggerType.EPISODES_WATCHED) }
+        var missionMinRank by remember { mutableStateOf(EconomicRank.BRONCE) }
         GlassCard(shape = RoundedCornerShape(20.dp), contentPadding = PaddingValues(14.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Misiones y contratos (${missions.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = design.colors.textPrimary)
@@ -170,6 +172,12 @@ fun AdminEconomyContentSection(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(MissionTriggerType.entries) { t ->
                         FilterChip(selected = missionTrigger == t, onClick = { missionTrigger = t }, label = { Text(t.label) })
+                    }
+                }
+                Text("Rango mínimo", style = MaterialTheme.typography.labelSmall, color = design.colors.textSecondary)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(EconomicRank.entries) { r ->
+                        FilterChip(selected = missionMinRank == r, onClick = { missionMinRank = r }, label = { Text(r.displayName) })
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -205,6 +213,8 @@ fun AdminEconomyContentSection(
                                     rewardPoints = (missionReward.toIntOrNull() ?: 50).coerceIn(0, 5_000),
                                     seasonPointsReward = (missionReward.toIntOrNull() ?: 50).coerceIn(0, 5_000),
                                     seasonId = activeSeasonId,
+                                    minRankRequired = missionMinRank,
+                                    isPreview = false,
                                 ),
                             )
                             missionTitle = ""
@@ -223,7 +233,7 @@ fun AdminEconomyContentSection(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(m.title, style = MaterialTheme.typography.labelMedium, color = design.colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${m.period.label} · +${m.rewardPoints} pts", style = MaterialTheme.typography.labelSmall, color = design.colors.textSecondary)
+                            Text("${m.period.label} · +${m.rewardPoints} pts · ${m.minRankRequired.displayName}+", style = MaterialTheme.typography.labelSmall, color = design.colors.textSecondary)
                         }
                         IconButton(onClick = { onDeleteMission(m.missionId) }, enabled = !busy) {
                             Icon(Icons.Rounded.DeleteOutline, contentDescription = "Eliminar misión", tint = design.colors.errorRed)
@@ -384,6 +394,7 @@ fun AdminEconomyContentSection(
         // 5. Auctions lifecycle
         var aucTitle by remember { mutableStateOf("") }
         var aucStart by remember { mutableStateOf("500") }
+        var aucMinRank by remember { mutableStateOf(EconomicRank.BRONCE) }
         GlassCard(shape = RoundedCornerShape(20.dp), contentPadding = PaddingValues(14.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -409,6 +420,12 @@ fun AdminEconomyContentSection(
                         modifier = Modifier.weight(1f),
                     )
                 }
+                Text("Rango mínimo para ofertar", style = MaterialTheme.typography.labelSmall, color = design.colors.textSecondary)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(EconomicRank.entries) { r ->
+                        FilterChip(selected = aucMinRank == r, onClick = { aucMinRank = r }, label = { Text(r.displayName) })
+                    }
+                }
                 Button(
                     onClick = {
                         if (aucTitle.trim().length >= 3) {
@@ -423,6 +440,7 @@ fun AdminEconomyContentSection(
                                     currentBid = 0,
                                     minIncrement = (startBid * 0.1f).toInt().coerceAtLeast(25),
                                     status = AuctionStatus.ACTIVE,
+                                    minRankRequired = aucMinRank,
                                     startsAtMs = System.currentTimeMillis(),
                                     endsAtMs = System.currentTimeMillis() + 72L * 3_600_000L,
                                 ),
@@ -451,7 +469,7 @@ fun AdminEconomyContentSection(
                                 Text(auc.status.label, style = MaterialTheme.typography.labelSmall, color = design.colors.primaryAccent)
                             }
                             Text(
-                                text = "Puja: ${formatEconomyPoints(if (auc.currentBid > 0) auc.currentBid else auc.startingBid)} pts · ${auc.bidsCount} oferta(s)",
+                                text = "Puja: ${formatEconomyPoints(if (auc.currentBid > 0) auc.currentBid else auc.startingBid)} pts · ${auc.bidsCount} oferta(s) · ${auc.minRankRequired.displayName}+",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                                 color = design.colors.textSecondary,
                             )

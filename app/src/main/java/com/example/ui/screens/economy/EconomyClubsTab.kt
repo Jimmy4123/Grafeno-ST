@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.economy.ClubMembership
 import com.example.domain.model.economy.CommunityClub
+import com.example.domain.model.economy.EffectivePriceQuote
 import com.example.ui.components.economy.EconomyEmptyState
 import com.example.ui.components.economy.formatEconomyPoints
 import com.example.ui.components.economy.parseEconomyHex
@@ -74,6 +75,8 @@ fun EconomyClubsTab(
     currentUserId: String,
     createCost: Int,
     expandCost: Int,
+    createQuote: EffectivePriceQuote? = null,
+    expandQuote: EffectivePriceQuote? = null,
     isSignedIn: Boolean,
     isBusy: Boolean,
     reduceMotion: Boolean,
@@ -168,6 +171,22 @@ fun EconomyClubsTab(
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                             color = design.colors.textPrimary,
                         )
+                        if (createQuote != null && (createQuote.marketAdjustment != 0 || createQuote.rankDiscount > 0)) {
+                            Text(
+                                text = buildString {
+                                    append("Base ${formatEconomyPoints(createQuote.basePrice)}")
+                                    if (createQuote.marketAdjustment != 0) {
+                                        val sign = if (createQuote.marketAdjustment > 0) "+" else ""
+                                        append(" · Mercado $sign${formatEconomyPoints(createQuote.marketAdjustment)}")
+                                    }
+                                    if (createQuote.rankDiscount > 0) {
+                                        append(" · Desc. rango -${formatEconomyPoints(createQuote.rankDiscount)}")
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = design.colors.primaryAccent,
+                            )
+                        }
                         OutlinedTextField(
                             value = nameInput,
                             onValueChange = { nameInput = it.take(50) },
@@ -345,7 +364,8 @@ fun EconomyClubsTab(
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                         modifier = Modifier.weight(1f),
                                     ) {
-                                        Text("+15 cupos (${formatEconomyPoints(expandCost)})", fontWeight = FontWeight.SemiBold)
+                                        val discountSuffix = if ((expandQuote?.rankDiscount ?: 0) > 0) " ↓" else ""
+                                        Text("+15 cupos (${formatEconomyPoints(expandCost)}$discountSuffix)", fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                                 isMember -> {

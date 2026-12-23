@@ -1,18 +1,30 @@
 package com.example.ui.screens.economy
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
@@ -24,6 +36,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,7 +52,11 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.model.economy.EconomicRank
 import com.example.domain.model.economy.EconomyLedgerEntry
 import com.example.domain.model.economy.EconomySeason
+import com.example.domain.model.economy.InflationHealth
+import com.example.domain.model.economy.MarketEconomyState
+import com.example.domain.model.economy.RankPerksCatalog
 import com.example.domain.model.economy.UnifiedEconomySnapshot
+import kotlin.math.roundToInt
 import com.example.ui.components.economy.EconomicRankBadge
 import com.example.ui.components.economy.EconomyEmptyState
 import com.example.ui.components.economy.LedgerEntryRow
@@ -55,6 +75,7 @@ import com.example.ui.theme.TintedIconBadge
 fun EconomyOverviewTab(
     snapshot: UnifiedEconomySnapshot,
     activeSeason: EconomySeason,
+    marketState: MarketEconomyState = MarketEconomyState(),
     ledger: List<EconomyLedgerEntry>,
     showBalance: Boolean,
     isSignedIn: Boolean,
@@ -68,6 +89,9 @@ fun EconomyOverviewTab(
     val design = LocalAppDesign.current
     val receivedCount = snapshot.walletExt.receivedGiftsCount
     val recentLedger = ledger.take(15)
+    val activePerks = remember(snapshot.rankProgress.rank, snapshot.lifetimeEarnedPoints) {
+        RankPerksCatalog.forRank(snapshot.rankProgress.rank, snapshot.lifetimeEarnedPoints)
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
@@ -145,6 +169,14 @@ fun EconomyOverviewTab(
                 seasonName = activeSeason.name,
                 seasonAccentHex = activeSeason.themeAccentHex,
                 progress = snapshot.seasonLevel,
+                reduceMotion = reduceMotion,
+            )
+        }
+
+        item(key = "overview_market_pulse") {
+            MarketPulseCard(
+                marketState = marketState,
+                activePerksSummary = activePerks.shortSummary,
                 reduceMotion = reduceMotion,
             )
         }
@@ -254,13 +286,14 @@ fun EconomyOverviewTab(
                     EconomicRank.entries.forEach { tier ->
                         val isCurrent = tier == snapshot.rankProgress.rank
                         val tierAccent = rankAccentColor(tier)
+                        val tierPerks = if (isCurrent) activePerks else RankPerksCatalog.forTier(tier)
                         val rangeLabel = if (tier.maxLifetimePoints == null) {
                             "${formatEconomyPoints(tier.minLifetimePoints)}+ pts"
                         } else {
                             "${formatEconomyPoints(tier.minLifetimePoints)} – ${formatEconomyPoints(tier.maxLifetimePoints)} pts"
                         }
                         val rowShape = design.shapes.cardCompact
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .then(
@@ -273,34 +306,46 @@ fun EconomyOverviewTab(
                                                 color = if (design.style == AppVisualStyle.NEOBRUTALISM) design.colors.border else tierAccent.copy(alpha = 0.48f),
                                                 shape = rowShape,
                                             )
-                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
                                     } else {
-                                        Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     },
                                 ),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                EconomicRankBadge(rank = tier, label = tier.displayName)
-                                if (isCurrent) {
-                                    Text(
-                                        text = "Actual",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = tierAccent,
-                                    )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    EconomicRankBadge(rank = tier, label = if (isCurrent) tierPerks.tierLabel else tier.displayName)
+                                    if (isCurrent) {
+                                        Text(
+                                            text = "Actual",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = tierAccent,
+                                        )
+                                    }
                                 }
+                                Text(
+                                    text = rangeLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                    ),
+                                    color = if (isCurrent) design.colors.textPrimary else design.colors.textSecondary,
+                                )
                             }
                             Text(
-                                text = rangeLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                ),
+                                text = "${tierPerks.shortSummary} · ${tierPerks.exclusiveAccessLabel}",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = if (isCurrent) design.colors.textPrimary else design.colors.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -387,6 +432,176 @@ private fun EconomyShortcutCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun MarketPulseCard(
+    marketState: MarketEconomyState,
+    activePerksSummary: String,
+    reduceMotion: Boolean,
+) {
+    val design = LocalAppDesign.current
+    var expanded by remember { mutableStateOf(false) }
+    val healthAccent = when (marketState.health) {
+        InflationHealth.BALANCED -> design.colors.badgeEmerald
+        InflationHealth.EXPANSIVE -> design.colors.badgeAmber
+        InflationHealth.HIGH_INFLATION -> design.colors.errorRed
+        InflationHealth.DEFLATIONARY -> design.colors.badgeCyan
+    }
+    val animDuration = if (reduceMotion) 0 else 200
+    val p2pPct = (marketState.p2pTransferFeeRate * 100f).roundToInt()
+    val auctionPct = (marketState.auctionBuyerFeeRate * 100f).roundToInt()
+    val rewardDelta = marketState.rewardDeltaPercent
+    val rewardDeltaLabel = when {
+        rewardDelta > 0 -> "+$rewardDelta%"
+        rewardDelta < 0 -> "$rewardDelta%"
+        else -> "Estándar"
+    }
+
+    StyledCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("econ_market_pulse_card"),
+        borderColor = if (design.style == AppVisualStyle.NEOBRUTALISM) design.colors.border else healthAccent.copy(alpha = 0.4f),
+        contentPadding = PaddingValues(14.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(design.shapes.cardCompact)
+                    .clickable { expanded = !expanded }
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TintedIconBadge(
+                        icon = Icons.Rounded.AutoGraph,
+                        tint = healthAccent,
+                        contentDescription = "Pulso económico",
+                        size = 38.dp,
+                        cornerRadius = 11.dp,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Pulso económico · ${marketState.health.label}",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = design.colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Tus ventajas: $activePerksSummary",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = design.colors.primaryAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Contraer detalles de mercado" else "Ver detalles de mercado",
+                    tint = design.colors.textSecondary,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                MarketStatChip("Índice CPI", "${marketState.cpiIndexPoints}", healthAccent, Modifier.weight(1f))
+                MarketStatChip("Comisión P2P", "$p2pPct%", design.colors.badgeAmber, Modifier.weight(1f))
+                MarketStatChip("Subastas", "$auctionPct%", design.colors.badgePurple, Modifier.weight(1f))
+                MarketStatChip("Recompensas", rewardDeltaLabel, design.colors.badgeCyan, Modifier.weight(1f))
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn(tween(animDuration)) + expandVertically(tween(animDuration)),
+                exit = fadeOut(tween(animDuration)) + shrinkVertically(tween(animDuration)),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = marketState.userSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = design.colors.textPrimary,
+                    )
+                    Text(
+                        text = "Quema actual: ${(marketState.burnRatio * 100f).roundToInt()}% (meta ${(marketState.targetBurnRatio * 100f).roundToInt()}%) · Concentración Gini: ${"%.2f".format(marketState.giniCoefficient)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = design.colors.textSecondary,
+                    )
+                    Text(
+                        text = if (marketState.autoStabilizationActive) {
+                            "Estabilización automática activa con límites fijados por administración."
+                        } else {
+                            "Tarifas base activas (sin ajuste automático aplicado ahora)."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = design.colors.textMuted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarketStatChip(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    val design = LocalAppDesign.current
+    Surface(
+        modifier = modifier,
+        shape = design.shapes.cardCompact,
+        color = design.colors.surfaceElevated.copy(alpha = if (design.style == AppVisualStyle.GLASSMORPHISM) 0.65f else 1f),
+        border = BorderStroke(
+            width = if (design.style == AppVisualStyle.NEOBRUTALISM) 1.5.dp else 0.75.dp,
+            color = if (design.style == AppVisualStyle.NEOBRUTALISM) design.colors.border else accent.copy(alpha = 0.35f),
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = design.colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = accent,
+                maxLines = 1,
+            )
         }
     }
 }

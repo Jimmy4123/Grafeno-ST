@@ -363,6 +363,7 @@ data class MissionDefinitionDoc(
     val badgeRewardLabel: String = "",
     val active: Boolean = true,
     val seasonId: String = EconomyWalletExt.DEFAULT_SEASON_ID,
+    val minRankRequired: String = EconomicRank.BRONCE.name,
     val createdBy: String = "catalog_core",
     val updatedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -380,6 +381,8 @@ data class MissionDefinitionDoc(
         badgeRewardLabel = badgeRewardLabel,
         active = active,
         seasonId = seasonId,
+        minRankRequired = EconomicRank.fromName(minRankRequired),
+        isPreview = false,
         createdBy = createdBy,
         updatedAtMs = updatedAtMs,
     )
@@ -420,29 +423,40 @@ data class PointGiftDoc(
     val receiverName: String = "",
     val receiverHandle: String = "",
     val amountPoints: Long = 0L,
+    val feeBurned: Long = 0L,
+    val netAmountPoints: Long = -1L,
     val badgeType: String = GiftBadgeType.RECOGNITION.name,
     val message: String = "",
     val dayKey: String = "",
     val flaggedAnomaly: Boolean = false,
+    val anomalyReason: String = "",
     val createdAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
-    fun toDomain(): PointGiftRecord = PointGiftRecord(
-        giftId = giftId,
-        senderId = senderId,
-        senderName = senderName,
-        senderHandle = senderHandle,
-        receiverId = receiverId,
-        receiverName = receiverName,
-        receiverHandle = receiverHandle,
-        amountPoints = amountPoints.toInt().coerceAtLeast(0),
-        badgeType = GiftBadgeType.fromName(badgeType),
-        message = message,
-        dayKey = dayKey,
-        flaggedAnomaly = flaggedAnomaly,
-        createdAtMs = createdAt?.toDate()?.time ?: createdAtMs,
-    )
+    fun toDomain(): PointGiftRecord {
+        val gross = amountPoints.toInt().coerceAtLeast(0)
+        val fee = feeBurned.toInt().coerceIn(0, gross)
+        val net = if (netAmountPoints >= 0L) netAmountPoints.toInt().coerceIn(0, gross) else (gross - fee).coerceAtLeast(0)
+        return PointGiftRecord(
+            giftId = giftId,
+            senderId = senderId,
+            senderName = senderName,
+            senderHandle = senderHandle,
+            receiverId = receiverId,
+            receiverName = receiverName,
+            receiverHandle = receiverHandle,
+            amountPoints = gross,
+            feeBurned = fee,
+            netAmountPoints = net,
+            badgeType = GiftBadgeType.fromName(badgeType),
+            message = message,
+            dayKey = dayKey,
+            flaggedAnomaly = flaggedAnomaly,
+            anomalyReason = anomalyReason,
+            createdAtMs = createdAt?.toDate()?.time ?: createdAtMs,
+        )
+    }
 }
 
 @Keep
@@ -687,6 +701,7 @@ data class AuctionListingDoc(
     val startsAtMs: Long = 0L,
     val endsAtMs: Long = 0L,
     val sellerId: String = "system",
+    val minRankRequired: String = EconomicRank.BRONCE.name,
     val createdBy: String = "",
     val updatedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -710,6 +725,7 @@ data class AuctionListingDoc(
         startsAtMs = startsAtMs,
         endsAtMs = endsAtMs,
         sellerId = sellerId,
+        minRankRequired = EconomicRank.fromName(minRankRequired),
         createdBy = createdBy,
         updatedAtMs = updatedAtMs,
     )

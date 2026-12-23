@@ -824,6 +824,8 @@ class CommunityProfileRepository(
         economyConfig: EconomyConfig,
         adminGrant: UserAdminGrant?,
         redeemedBonusPoints: Int = 0,
+        effectivePriceOverride: Int? = null,
+        priceBreakdownNote: String = "",
     ): Result<StoreWalletState> {
         var path = "users/store_wallet/$WALLET_DOC_ID"
         return try {
@@ -838,6 +840,11 @@ class CommunityProfileRepository(
                 .document(uid)
                 .collection("purchase_receipts")
                 .document(receiptId)
+            val ledId = sanitizeFirestoreDocId("led_store_${item.itemId}_$now")
+            val ledgerRef = db.collection("users")
+                .document(uid)
+                .collection("economy_ledger")
+                .document(ledId)
             path = walletRef.path
 
             val walletDocRef = walletRef
@@ -903,6 +910,17 @@ class CommunityProfileRepository(
                 } else {
                     0
                 }
+                val liveExtTradeVol = if (walletExtSnap.exists()) {
+                    (walletExtSnap.getLong("tradeVolumePoints") ?: 0L).toInt().coerceAtLeast(0)
+                } else {
+                    0
+                }
+                val liveExtLifetime = if (walletExtSnap.exists()) {
+                    ((walletExtSnap.getLong("lifetimeFromMissionsEvents") ?: 0L) +
+                        (walletExtSnap.getLong("adminEmitPoints") ?: 0L)).toInt().coerceAtLeast(0)
+                } else {
+                    0
+                }
                 val summaryBase = PointsEconomySummary.fromClaimsAndEconomy(
                     claims = liveClaims,
                     economy = economyConfig,
@@ -912,10 +930,17 @@ class CommunityProfileRepository(
                     penaltyPoints = livePenalty,
                 )
                 val available = (summaryBase.availablePoints + (liveExtInflow - liveExtOutflow)).coerceAtLeast(0)
-                val price = if (cosmeticSnap.exists()) {
+                val basePrice = if (cosmeticSnap.exists()) {
                     (cosmeticSnap.getLong("pricePoints") ?: item.pricePoints.toLong()).toInt().coerceAtLeast(0)
                 } else {
                     item.pricePoints.coerceAtLeast(0)
+                }
+                // Guard effective price override against unreasonable tampering (max 25% discount from rank/market).
+                val minAllowedPrice = if (basePrice == 0 || item.isFreeStarter) 0 else (basePrice * 0.65f).toInt().coerceAtLeast(1)
+                val price = if (effectivePriceOverride != null && effectivePriceOverride >= minAllowedPrice) {
+                    effectivePriceOverride.coerceAtLeast(0)
+                } else {
+                    basePrice
                 }
                 if (available < price) {
                     val missing = price - available
@@ -944,6 +969,53 @@ class CommunityProfileRepository(
                     tx.update(walletDocRef, nextDoc.toUpdateMap())
                 } else {
                     tx.set(walletDocRef, nextDoc.toCreateMap(uid))
+                }
+                if (price > 0) {
+                    if (walletExtSnap.exists()) {
+                        tx.update(
+                            walletExtRef,
+                            mapOf(
+                                "tradeVolumePoints" to (liveExtTradeVol + price).toLong(),
+                                "updatedAtMs" to now,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    } else {
+                        tx.set(
+                            walletExtRef,
+                            com.example.data.remote.firebase.economy.EconomyWalletExtDoc.toFullMap(
+                                com.example.domain.model.economy.EconomyWalletExt(
+                                    userId = uid,
+                                    tradeVolumePoints = price,
+                                    seasonId = economyConfig.activeSeasonId,
+                                    updatedAtMs = now,
+                                ),
+                                includeCreatedAt = true,
+                            ),
+                        )
+                    }
+                    val noteText = if (priceBreakdownNote.isNotBlank()) {
+                        "Compra: ${item.title} ($priceBreakdownNote)".take(180)
+                    } else {
+                        "Compra: ${item.title}".take(180)
+                    }
+                    tx.set(
+                        ledgerRef,
+                        com.example.data.remote.firebase.economy.EconomyLedgerDoc.toCreateMap(
+                            com.example.domain.model.economy.EconomyLedgerEntry(
+                                entryId = ledId,
+                                userId = uid,
+                                type = com.example.domain.model.economy.EconomyLedgerType.STORE_PURCHASE,
+                                amountDelta = -price,
+                                balanceAfter = (available - price).coerceAtLeast(0),
+                                lifetimeAfter = (summaryBase.totalEarned + liveExtLifetime).coerceAtLeast(0),
+                                referenceId = item.itemId,
+                                note = noteText,
+                                seasonId = economyConfig.activeSeasonId,
+                                createdAtMs = now,
+                            ),
+                        ),
+                    )
                 }
                 nextDoc.toDomain()
             }.await()
