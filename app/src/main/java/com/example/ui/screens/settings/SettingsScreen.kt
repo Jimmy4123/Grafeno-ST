@@ -126,8 +126,15 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
-    val auth = Firebase.auth
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val auth = remember(context) {
+        if (com.example.ui.auth.isFirebaseConfigured(context)) {
+            runCatching { Firebase.auth }.getOrNull()
+        } else {
+            null
+        }
+    }
+    val authStateFlow = remember(auth) { auth?.authStateFlow() ?: kotlinx.coroutines.flow.flowOf(null) }
+    val currentUser by authStateFlow.collectAsStateWithLifecycle(initialValue = auth?.currentUser)
     var isSigningOut by remember { mutableStateOf(false) }
     var isSigningInFromSettings by remember { mutableStateOf(false) }
     var settingsAuthError by remember { mutableStateOf<String?>(null) }

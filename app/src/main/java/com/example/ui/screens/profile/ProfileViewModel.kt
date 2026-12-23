@@ -85,9 +85,9 @@ sealed interface HandleCheckState {
 class ProfileViewModel(
     private val animeRepository: AnimeRepository,
     private val preferences: UserPreferencesRepository,
-    private val communityRepo: CommunityProfileRepository,
-    private val adminRepo: AdminControlRepository,
-    private val adminExtRepo: AdminExtendedRepository,
+    private val communityRepo: CommunityProfileRepository?,
+    private val adminRepo: AdminControlRepository?,
+    private val adminExtRepo: AdminExtendedRepository?,
     private val notificationHub: AppNotificationHub,
     val currentUserId: String,
     private val economyLedgerRepo: EconomyLedgerRepository? = null,
@@ -96,7 +96,7 @@ class ProfileViewModel(
     val isGuest: Boolean get() = currentUserId == "guest" || currentUserId.isBlank()
 
     val adminAccess: StateFlow<AdminAccessState> =
-        if (isGuest) {
+        if (isGuest || adminRepo == null) {
             flowOf(AdminAccessState())
         } else {
             adminRepo.observeOwnAdminAccessState(currentUserId)
@@ -141,29 +141,30 @@ class ProfileViewModel(
     }
 
     private val remoteOwnProfileFlow: Flow<CommunityLoadState<PublicUserProfile?>> =
-        if (isGuest) {
+        if (isGuest || communityRepo == null) {
             flowOf(CommunityLoadState.Success(null))
         } else {
             communityRepo.observePublicProfile(currentUserId)
         }
 
     private val remoteWalletFlow: Flow<CommunityLoadState<StoreWalletState?>> =
-        if (isGuest) {
+        if (isGuest || communityRepo == null) {
             flowOf(CommunityLoadState.Success(null))
         } else {
             communityRepo.observeStoreWallet(currentUserId)
         }
 
     private val remotePointClaimsFlow: Flow<CommunityLoadState<PointClaimsState?>> =
-        if (isGuest) {
+        if (isGuest || communityRepo == null) {
             flowOf(CommunityLoadState.Success(null))
         } else {
             communityRepo.observePointClaims(currentUserId)
         }
 
-    val economyConfig: StateFlow<EconomyConfig> = adminRepo.observeEconomyConfig()
-        .map { (it as? CommunityLoadState.Success)?.data ?: EconomyConfig() }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EconomyConfig())
+    val economyConfig: StateFlow<EconomyConfig> =
+        (adminRepo?.observeEconomyConfig() ?: flowOf(CommunityLoadState.Success(EconomyConfig())))
+            .map { (it as? CommunityLoadState.Success)?.data ?: EconomyConfig() }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EconomyConfig())
 
     val ownWalletExt: StateFlow<EconomyWalletExt> =
         if (isGuest || economyLedgerRepo == null) {
@@ -187,7 +188,7 @@ class ProfileViewModel(
         }
 
     val ownAdminGrant: StateFlow<UserAdminGrant?> =
-        if (isGuest) {
+        if (isGuest || adminRepo == null) {
             flowOf<UserAdminGrant?>(null)
         } else {
             adminRepo.observeOwnAdminGrant(currentUserId)
@@ -240,7 +241,7 @@ class ProfileViewModel(
     }
 
     val ownBanRecord: StateFlow<UserBanRecord?> =
-        if (isGuest) {
+        if (isGuest || adminRepo == null) {
             flowOf<UserBanRecord?>(null)
         } else {
             adminRepo.observeOwnBanRecord(currentUserId)
@@ -248,14 +249,14 @@ class ProfileViewModel(
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val ownRedemptions: StateFlow<List<CodeRedemption>> =
-        if (isGuest) {
+        if (isGuest || adminExtRepo == null) {
             flowOf(emptyList())
         } else {
             adminExtRepo.observeOwnRedemptions(currentUserId)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val activeGlobalEvents: StateFlow<List<GlobalEventAnnouncement>> =
-        adminRepo.observeGlobalEvents(limitCount = 30L)
+        (adminRepo?.observeGlobalEvents(limitCount = 30L) ?: flowOf(CommunityLoadState.Success(emptyList())))
             .map { state ->
                 val list = (state as? CommunityLoadState.Success)?.data.orEmpty()
                 list.filter { it.isVisibleToUser(isSignedIn = !isGuest) }
@@ -269,7 +270,7 @@ class ProfileViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val catalogConfigFlow: StateFlow<StoreCatalogConfig> =
-        adminRepo.observeStoreCatalogConfig()
+        (adminRepo?.observeStoreCatalogConfig() ?: flowOf(CommunityLoadState.Success(StoreCatalogConfig())))
             .map { (it as? CommunityLoadState.Success)?.data ?: StoreCatalogConfig() }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StoreCatalogConfig())
 
@@ -367,7 +368,7 @@ class ProfileViewModel(
                         },
                         "updatedAtMs" to System.currentTimeMillis(),
                     )
-                    communityRepo.updatePublicProfileFields(currentUserId, payload)
+                    communityRepo?.updatePublicProfileFields(currentUserId, payload)
                 }
             }
         }
@@ -392,7 +393,7 @@ class ProfileViewModel(
         val cleanName = when {
             normalizedHandle.isNotBlank() -> normalizedHandle
             base.username.isNotBlank() && base.username != "Explorador" -> base.username
-            !isGuest -> Firebase.auth.currentUser?.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: "Explorador"
+            !isGuest -> runCatching { Firebase.auth.currentUser?.displayName?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull() ?: "Explorador"
             else -> "Explorador"
         }
         val computedGenres = GenreAffinityCalculator.computeAffinity(
@@ -521,7 +522,8 @@ class ProfileViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PointsEconomySummary())
 
     val allCatalogItems: StateFlow<List<StoreCosmeticItem>> = combine(
-        communityRepo.observeStoreCosmetics(limitCount = 150L),
+        communityRepo?.observeStoreCosmetics(limitCount = 150L)
+            ?: flowOf(CommunityLoadState.Success(emptyList())),
         catalogConfigFlow,
     ) { remoteState, cfg ->
         val deletedIds = cfg.deletedItemIds
@@ -550,7 +552,8 @@ class ProfileViewModel(
 
     val communityUsersState: StateFlow<CommunityLoadState<List<PublicUserProfile>>> =
         combine(
-            communityRepo.observePublicProfiles(),
+            communityRepo?.observePublicProfiles()
+                ?: flowOf(CommunityLoadState.Success(emptyList())),
             _searchQuery,
             _remoteSearchResults,
         ) { loadState, query, remoteSearch ->
@@ -605,7 +608,8 @@ class ProfileViewModel(
         }
         searchJob = viewModelScope.launch {
             delay(280L)
-            val res = communityRepo.searchPublicProfiles(trimmed, limitCount = 30L)
+            val res = communityRepo?.searchPublicProfiles(trimmed, limitCount = 30L)
+                ?: Result.success(emptyList())
             if (_searchQuery.value.trim() == trimmed) {
                 _remoteSearchResults.value = res.getOrNull()
             }
@@ -637,19 +641,20 @@ class ProfileViewModel(
         _handleCheckState.value = HandleCheckState.Checking
         handleCheckJob = viewModelScope.launch {
             delay(300L)
-            val res = communityRepo.checkHandleAvailability(
+            val res = communityRepo?.checkHandleAvailability(
                 rawHandle = normalized,
                 excludeUid = if (isGuest) null else currentUserId,
-            )
+            ) ?: Result.failure(IllegalStateException("Firebase no está configurado."))
             res.fold(
                 onSuccess = { available ->
                     if (available) {
                         _handleCheckState.value = HandleCheckState.Available(normalized)
                     } else {
-                        val suggestions = communityRepo.suggestAvailableHandles(
+                        val suggestions = communityRepo?.suggestAvailableHandles(
                             baseHandle = normalized,
                             seedUid = if (isGuest) "guest" else currentUserId,
-                        ).getOrDefault(HandleValidator.buildCandidates(normalized, currentUserId))
+                        )?.getOrDefault(HandleValidator.buildCandidates(normalized, currentUserId))
+                            ?: HandleValidator.buildCandidates(normalized, currentUserId)
                         _handleCheckState.value = HandleCheckState.Taken(normalized, suggestions)
                     }
                 },
@@ -663,10 +668,10 @@ class ProfileViewModel(
     }
 
     fun observePublicUser(userId: String): Flow<CommunityLoadState<PublicUserProfile?>> =
-        communityRepo.observePublicProfile(userId)
+        communityRepo?.observePublicProfile(userId) ?: flowOf(CommunityLoadState.Success(null))
 
     fun observePublicLibrary(userId: String): Flow<CommunityLoadState<List<PublicLibraryItem>>> =
-        communityRepo.observePublicLibrary(userId)
+        communityRepo?.observePublicLibrary(userId) ?: flowOf(CommunityLoadState.Success(emptyList()))
 
     suspend fun clearSkippedAuthOnSignIn() {
         preferences.setAuthSkipped(false)
@@ -720,7 +725,7 @@ class ProfileViewModel(
                     badges = cleanBadges,
                     updatedAtMs = System.currentTimeMillis(),
                 )
-                if (!isGuest) {
+                if (!isGuest && communityRepo != null) {
                     val res = communityRepo.claimProfileAndHandle(updated, cleanHandle)
                     if (res.isFailure) {
                         val err = res.exceptionOrNull()
@@ -864,7 +869,7 @@ class ProfileViewModel(
         _isStoreBusy.value = true
         viewModelScope.launch {
             try {
-                if (!isGuest) {
+                if (!isGuest && communityRepo != null) {
                     val txRes = communityRepo.purchaseStoreItemTransaction(
                         item = item,
                         claimsState = pointClaimsState.value,
@@ -943,10 +948,10 @@ class ProfileViewModel(
         _isStoreBusy.value = true
         viewModelScope.launch {
             try {
-                val res = adminExtRepo.redeemCodeTransaction(
+                val res = adminExtRepo?.redeemCodeTransaction(
                     rawCode = cleanCode,
                     userHandle = ownProfile.value.formattedHandle,
-                )
+                ) ?: Result.failure(IllegalStateException("Firebase no está configurado."))
                 res.fold(
                     onSuccess = { redemption ->
                         val rewardText = buildString {
@@ -1082,7 +1087,7 @@ class ProfileViewModel(
                     return@launch
                 }
                 preferences.saveLocalProfileFor(currentUserId, updated)
-                if (!isGuest) {
+                if (!isGuest && communityRepo != null) {
                     val res = communityRepo.upsertPublicProfile(updated)
                     if (res.isSuccess) {
                         postNotice(actionMessage, NotificationSeverity.INFO, dedupKey = "store_unequip")
@@ -1253,7 +1258,7 @@ class ProfileViewModel(
         )
 
         preferences.saveLocalProfileFor(currentUserId, updated)
-        if (!isGuest) {
+        if (!isGuest && communityRepo != null) {
             val res = communityRepo.upsertPublicProfile(updated)
             if (res.isSuccess) {
                 postNotice(customBannerMessage, NotificationSeverity.SUCCESS, dedupKey = "store_equip")
@@ -1385,12 +1390,13 @@ class ProfileViewModel(
     fun retryPendingProfileSync() {
         val draft = lastFailedProfileDraft ?: ownProfile.value
         if (isGuest) return
+        val repo = communityRepo ?: return
         viewModelScope.launch {
             profileWriteMutex.withLock {
                 _isStoreBusy.value = true
                 _profileSyncStatus.value = ProfileSyncStatus.Syncing
                 try {
-                    val res = communityRepo.upsertPublicProfile(
+                    val res = repo.upsertPublicProfile(
                         draft.copy(userId = currentUserId, updatedAtMs = System.currentTimeMillis()),
                     )
                     if (res.isSuccess) {
@@ -1426,7 +1432,7 @@ class ProfileViewModel(
                         userId = if (isGuest) "guest" else currentUserId,
                         updatedAtMs = System.currentTimeMillis(),
                     )
-                    if (!isGuest) {
+                    if (!isGuest && communityRepo != null) {
                         val res = communityRepo.upsertPublicProfile(updated)
                         if (res.isSuccess) {
                             val confirmed = res.getOrThrow()
@@ -1494,7 +1500,7 @@ class ProfileViewModel(
                         bannerGradient = updatedGradient,
                         updatedAtMs = System.currentTimeMillis(),
                     )
-                    if (!isGuest) {
+                    if (!isGuest && communityRepo != null) {
                         val res = communityRepo.upsertPublicProfile(updated)
                         if (res.isSuccess) {
                             val confirmed = res.getOrThrow()
@@ -1530,9 +1536,9 @@ class ProfileViewModel(
         fun factory(
             animeRepository: AnimeRepository,
             preferences: UserPreferencesRepository,
-            communityRepo: CommunityProfileRepository,
-            adminRepo: AdminControlRepository,
-            adminExtRepo: AdminExtendedRepository,
+            communityRepo: CommunityProfileRepository?,
+            adminRepo: AdminControlRepository?,
+            adminExtRepo: AdminExtendedRepository?,
             notificationHub: AppNotificationHub,
             currentUserId: String,
             economyLedgerRepo: EconomyLedgerRepository? = null,

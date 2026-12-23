@@ -7,7 +7,6 @@ import com.example.data.remote.firebase.CommunityLoadState
 import com.example.data.remote.firebase.CommunityProfileRepository
 import com.example.data.remote.firebase.EpisodeCommentsRepository
 import com.example.data.remote.firebase.economy.EconomyLedgerRepository
-import com.example.domain.model.economy.EconomyLeaderboardEntry
 import com.example.domain.model.CommentReportReason
 import com.example.domain.model.CommentSanitizer
 import com.example.domain.model.CommentSortMode
@@ -16,8 +15,10 @@ import com.example.domain.model.EpisodeComment
 import com.example.domain.model.PublicUserProfile
 import com.example.domain.model.SanitizedCommentResult
 import com.example.domain.model.UserBanRecord
+import com.example.domain.model.economy.EconomyLeaderboardEntry
 import com.example.ui.components.AppNotificationHub
 import com.example.ui.components.NotificationSeverity
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +26,38 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+
+data class EpisodeCommentDraft(
+    val text: String = "",
+    val isSpoiler: Boolean = false,
+)
+
+/**
+ * Almacén puro de borradores por episodio para evitar filtrar texto al cambiar de capítulo (H12).
+ */
+class EpisodeDraftStore {
+    private val drafts = LinkedHashMap<String, EpisodeCommentDraft>()
+
+    fun save(episodeKey: String, text: String, isSpoiler: Boolean) {
+        if (episodeKey.isBlank()) return
+        if (text.isEmpty() && !isSpoiler) {
+            drafts.remove(episodeKey)
+        } else {
+            drafts[episodeKey] = EpisodeCommentDraft(text = text, isSpoiler = isSpoiler)
+        }
+    }
+
+    fun get(episodeKey: String): EpisodeCommentDraft =
+        drafts[episodeKey] ?: EpisodeCommentDraft()
+
+    fun clear(episodeKey: String) {
+        if (episodeKey.isNotBlank()) drafts.remove(episodeKey)
+    }
+}
 
 data class EpisodeCommentsUiState(
     val episodeKey: String = "",
@@ -53,6 +86,7 @@ data class EpisodeCommentsUiState(
     val isSpoiler: Boolean = false,
     val inputError: String? = null,
     val replyTarget: EpisodeComment? = null,
+    val replyToAuthorLabel: String = "",
     val editingComment: EpisodeComment? = null,
     val isSubmitting: Boolean = false,
     val cooldownSecondsRemaining: Int = 0,
@@ -69,8 +103,8 @@ data class EpisodeCommentsUiState(
 
 class EpisodeCommentsViewModel(
     private val currentUserId: String,
-    private val commentsRepo: EpisodeCommentsRepository,
-    private val communityRepo: CommunityProfileRepository,
+    private val commentsRepo: EpisodeCommentsRepository?,
+    private val communityRepo: CommunityProfileRepository?,
     private val notificationHub: AppNotificationHub,
     private val economyLedgerRepo: EconomyLedgerRepository? = null,
 ) : ViewModel() {
@@ -81,10 +115,15 @@ class EpisodeCommentsViewModel(
     val uiState: StateFlow<EpisodeCommentsUiState> = _uiState.asStateFlow()
 
     private var episodeListenerJob: Job? = null
-    private var hydrationJob: Job? = null
-    private var likesJob: Job? = null
+    private var threadsBuildJob: Job? = null
     private var cooldownJob: Job? = null
     private var activeEpisodeKey: String = ""
+
+    private val draftStore = EpisodeDraftStore()
+    private val inFlightProfileIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val syncedLikeIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val pendingLikeStates = ConcurrentHashMap<String, Boolean>()
+    private val likeMutexes = ConcurrentHashMap<String, Mutex>()
 
     init {
         if (economyLedgerRepo != null) {
@@ -94,7 +133,7 @@ class EpisodeCommentsViewModel(
                 }
             }
         }
-        if (currentUserId.isNotBlank() && currentUserId != "guest") {
+        if (currentUserId.isNotBlank() && currentUserId != "guest" && commentsRepo != null) {
             viewModelScope.launch {
                 val restriction = commentsRepo.getActiveCommentRestriction(currentUserId)
                 val moderator = commentsRepo.canCurrentUserModerate()
@@ -108,20 +147,22 @@ class EpisodeCommentsViewModel(
                     )
                 }
             }
-            viewModelScope.launch {
-                communityRepo.observePublicProfile(currentUserId).collect { loadState ->
-                    if (loadState is CommunityLoadState.Success) {
-                        val profile = loadState.data
-                        _uiState.update { state ->
-                            val updatedMap = if (profile != null) {
-                                state.profilesByUserId + (currentUserId to profile)
-                            } else {
-                                state.profilesByUserId
+            if (communityRepo != null) {
+                viewModelScope.launch {
+                    communityRepo.observePublicProfile(currentUserId).collect { loadState ->
+                        if (loadState is CommunityLoadState.Success) {
+                            val profile = loadState.data
+                            _uiState.update { state ->
+                                val updatedMap = if (profile != null) {
+                                    state.profilesByUserId + (currentUserId to profile)
+                                } else {
+                                    state.profilesByUserId
+                                }
+                                state.copy(
+                                    currentUserProfile = profile,
+                                    profilesByUserId = updatedMap,
+                                )
                             }
-                            state.copy(
-                                currentUserProfile = profile,
-                                profilesByUserId = updatedMap,
-                            )
                         }
                     }
                 }
@@ -130,13 +171,32 @@ class EpisodeCommentsViewModel(
     }
 
     fun bindEpisode(slug: String, episodeNumber: Int) {
-        val key = commentsRepo.buildEpisodeKey(slug, episodeNumber)
+        val repo = commentsRepo ?: run {
+            _uiState.update {
+                it.copy(
+                    slug = slug,
+                    episodeNumber = episodeNumber,
+                    isLoading = false,
+                    errorMessage = "Comentarios no disponibles sin Firebase configurado.",
+                )
+            }
+            return
+        }
+        val key = repo.buildEpisodeKey(slug, episodeNumber)
         if (key == activeEpisodeKey && episodeListenerJob?.isActive == true) return
+
+        // H12: Guardar borrador del episodio saliente (solo si no estaba editando) y restaurar el del entrante.
+        val previousState = _uiState.value
+        if (activeEpisodeKey.isNotBlank() && previousState.editingComment == null) {
+            draftStore.save(activeEpisodeKey, previousState.draftText, previousState.isSpoiler)
+        }
+        val restoredDraft = draftStore.get(key)
         activeEpisodeKey = key
 
         episodeListenerJob?.cancel()
-        hydrationJob?.cancel()
-        likesJob?.cancel()
+        threadsBuildJob?.cancel()
+        syncedLikeIds.clear()
+        pendingLikeStates.clear()
 
         _uiState.update {
             it.copy(
@@ -153,7 +213,10 @@ class EpisodeCommentsViewModel(
                 likedCommentIds = emptySet(),
                 revealedSpoilerIds = emptySet(),
                 expandedReplyParentIds = emptySet(),
+                draftText = restoredDraft.text,
+                isSpoiler = restoredDraft.isSpoiler,
                 replyTarget = null,
+                replyToAuthorLabel = "",
                 editingComment = null,
                 inputError = null,
                 showEmojiPanel = false,
@@ -161,7 +224,7 @@ class EpisodeCommentsViewModel(
         }
 
         episodeListenerJob = viewModelScope.launch {
-            commentsRepo.observeEpisodeComments(key).collect { loadState ->
+            repo.observeEpisodeComments(key).collect { loadState ->
                 when (loadState) {
                     CommunityLoadState.Loading -> {
                         _uiState.update { it.copy(isLoading = true, errorMessage = null) }
@@ -176,9 +239,13 @@ class EpisodeCommentsViewModel(
                     }
                     is CommunityLoadState.Success -> {
                         val comments = loadState.data
+                        val sortMode = _uiState.value.sortMode
+                        val built = withContext(Dispatchers.Default) {
+                            buildThreads(comments, sortMode) to comments.count { !it.deleted }
+                        }
+                        if (activeEpisodeKey != key) return@collect
                         _uiState.update { state ->
-                            val threads = buildThreads(comments, state.sortMode)
-                            val count = comments.count { !it.deleted }
+                            val (threads, count) = built
                             state.copy(
                                 isLoading = false,
                                 errorMessage = null,
@@ -189,7 +256,7 @@ class EpisodeCommentsViewModel(
                             )
                         }
                         hydrateMissingProfiles(comments)
-                        syncMyLikes(comments)
+                        syncMyLikes(comments, key)
                     }
                 }
             }
@@ -205,15 +272,23 @@ class EpisodeCommentsViewModel(
     }
 
     fun setSortMode(mode: CommentSortMode) {
-        _uiState.update { state ->
-            if (state.sortMode == mode) return@update state
-            val threads = buildThreads(state.allComments, mode)
-            state.copy(
-                sortMode = mode,
-                threads = threads,
-                visibleRootLimit = 20,
-                hasMoreRoots = threads.size > 20,
-            )
+        val snapshot = _uiState.value
+        if (snapshot.sortMode == mode) return
+        _uiState.update { it.copy(sortMode = mode, visibleRootLimit = 20) }
+        threadsBuildJob?.cancel()
+        threadsBuildJob = viewModelScope.launch {
+            val comments = _uiState.value.allComments
+            val threads = withContext(Dispatchers.Default) { buildThreads(comments, mode) }
+            _uiState.update { state ->
+                if (state.sortMode != mode) {
+                    state
+                } else {
+                    state.copy(
+                        threads = threads,
+                        hasMoreRoots = threads.size > 20,
+                    )
+                }
+            }
         }
     }
 
@@ -230,8 +305,11 @@ class EpisodeCommentsViewModel(
     fun onDraftChanged(raw: String) {
         val normalized = CommentSanitizer.normalizeForInput(raw)
         val hasDanger = CommentSanitizer.containsDangerousPattern(normalized)
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            if (state.editingComment == null && activeEpisodeKey.isNotBlank()) {
+                draftStore.save(activeEpisodeKey, normalized, state.isSpoiler)
+            }
+            state.copy(
                 draftText = normalized,
                 inputError = if (hasDanger) {
                     "No se permiten etiquetas HTML, scripts ni enlaces ejecutables."
@@ -243,7 +321,13 @@ class EpisodeCommentsViewModel(
     }
 
     fun toggleSpoilerDraft() {
-        _uiState.update { it.copy(isSpoiler = !it.isSpoiler) }
+        _uiState.update { state ->
+            val nextSpoiler = !state.isSpoiler
+            if (state.editingComment == null && activeEpisodeKey.isNotBlank()) {
+                draftStore.save(activeEpisodeKey, state.draftText, nextSpoiler)
+            }
+            state.copy(isSpoiler = nextSpoiler)
+        }
     }
 
     fun toggleEmojiPanel() {
@@ -280,7 +364,8 @@ class EpisodeCommentsViewModel(
         }
     }
 
-    fun startReply(rootComment: EpisodeComment) {
+    // M19: Responder a una respuesta conserva parentCommentId raíz (esquema actual) y muestra el autor real.
+    fun startReply(targetComment: EpisodeComment) {
         if (_uiState.value.isGuest) {
             _uiState.update { it.copy(showGuestAuthDialog = true) }
             return
@@ -289,9 +374,18 @@ class EpisodeCommentsViewModel(
             notify("Tu cuenta está suspendida para comentar.", NotificationSeverity.WARNING)
             return
         }
+        val state = _uiState.value
+        val rootComment = if (targetComment.isReply) {
+            state.allComments.firstOrNull { it.commentId == targetComment.parentCommentId } ?: targetComment
+        } else {
+            targetComment
+        }
+        val authorLabel = targetComment.authorHandleSnapshot.takeIf { it.isNotBlank() }?.let { "@$it" }
+            ?: targetComment.authorNameSnapshot
         _uiState.update {
             it.copy(
                 replyTarget = rootComment,
+                replyToAuthorLabel = authorLabel,
                 editingComment = null,
                 inputError = null,
                 expandedReplyParentIds = it.expandedReplyParentIds + rootComment.commentId,
@@ -301,10 +395,14 @@ class EpisodeCommentsViewModel(
 
     fun startEdit(comment: EpisodeComment) {
         if (_uiState.value.isGuest || comment.authorId != currentUserId) return
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            if (state.editingComment == null && activeEpisodeKey.isNotBlank()) {
+                draftStore.save(activeEpisodeKey, state.draftText, state.isSpoiler)
+            }
+            state.copy(
                 editingComment = comment,
                 replyTarget = null,
+                replyToAuthorLabel = "",
                 draftText = comment.body,
                 isSpoiler = comment.spoiler,
                 inputError = null,
@@ -314,13 +412,15 @@ class EpisodeCommentsViewModel(
     }
 
     fun cancelComposerContext() {
-        _uiState.update {
-            val clearDraft = it.editingComment != null
-            it.copy(
+        _uiState.update { state ->
+            val wasEditing = state.editingComment != null
+            val restored = if (wasEditing) draftStore.get(activeEpisodeKey) else null
+            state.copy(
                 replyTarget = null,
+                replyToAuthorLabel = "",
                 editingComment = null,
-                draftText = if (clearDraft) "" else it.draftText,
-                isSpoiler = if (clearDraft) false else it.isSpoiler,
+                draftText = restored?.text ?: state.draftText,
+                isSpoiler = restored?.isSpoiler ?: state.isSpoiler,
                 inputError = null,
             )
         }
@@ -360,21 +460,39 @@ class EpisodeCommentsViewModel(
             }
         }
 
+        val repo = commentsRepo ?: run {
+            _uiState.update { it.copy(inputError = "Comentarios no disponibles sin Firebase configurado.") }
+            return
+        }
+        val targetEpisodeKey = state.episodeKey
+        val replyPrefix = if (editing == null &&
+            state.replyTarget != null &&
+            state.replyToAuthorLabel.isNotBlank() &&
+            !validated.startsWith(state.replyToAuthorLabel) &&
+            state.replyTarget.authorHandleSnapshot.takeIf { it.isNotBlank() }?.let { "@$it" } != state.replyToAuthorLabel
+        ) {
+            "${state.replyToAuthorLabel} "
+        } else {
+            ""
+        }
+        val finalBody = (replyPrefix + validated).take(CommentSanitizer.MAX_COMMENT_LENGTH)
+
         _uiState.update { it.copy(isSubmitting = true, inputError = null, showEmojiPanel = false) }
         viewModelScope.launch {
             if (editing != null) {
-                val result = commentsRepo.editComment(
+                val result = repo.editComment(
                     commentId = editing.commentId,
                     rawBody = validated,
                     spoiler = state.isSpoiler,
                 )
                 result.onSuccess {
+                    val restored = draftStore.get(activeEpisodeKey)
                     _uiState.update {
                         it.copy(
                             isSubmitting = false,
                             editingComment = null,
-                            draftText = "",
-                            isSpoiler = false,
+                            draftText = if (it.episodeKey == targetEpisodeKey) restored.text else it.draftText,
+                            isSpoiler = if (it.episodeKey == targetEpisodeKey) restored.isSpoiler else it.isSpoiler,
                         )
                     }
                     notify("Comentario actualizado", NotificationSeverity.SUCCESS)
@@ -388,27 +506,29 @@ class EpisodeCommentsViewModel(
                 }
             } else {
                 val profile = state.currentUserProfile
-                val result = commentsRepo.postComment(
+                val result = repo.postComment(
                     slug = state.slug,
                     episodeNumber = state.episodeNumber,
-                    rawBody = validated,
+                    rawBody = finalBody,
                     spoiler = state.isSpoiler,
                     parentCommentId = state.replyTarget?.commentId.orEmpty(),
                     authorName = profile?.handleLower?.ifBlank { profile.handle }?.ifBlank { profile.username }.orEmpty(),
                     authorHandle = profile?.handleLower?.ifBlank { profile.handle }.orEmpty(),
                 )
                 result.onSuccess { posted ->
+                    draftStore.clear(targetEpisodeKey)
                     _uiState.update { s ->
-                        val expanded = if (posted.isReply) {
+                        val expanded = if (posted.isReply && s.episodeKey == targetEpisodeKey) {
                             s.expandedReplyParentIds + posted.parentCommentId
                         } else {
                             s.expandedReplyParentIds
                         }
                         s.copy(
                             isSubmitting = false,
-                            replyTarget = null,
-                            draftText = "",
-                            isSpoiler = false,
+                            replyTarget = if (s.episodeKey == targetEpisodeKey) null else s.replyTarget,
+                            replyToAuthorLabel = if (s.episodeKey == targetEpisodeKey) "" else s.replyToAuthorLabel,
+                            draftText = if (s.episodeKey == targetEpisodeKey) "" else s.draftText,
+                            isSpoiler = if (s.episodeKey == targetEpisodeKey) false else s.isSpoiler,
                             expandedReplyParentIds = expanded,
                         )
                     }
@@ -425,6 +545,7 @@ class EpisodeCommentsViewModel(
         }
     }
 
+    // M17: Serializar toggles por comentario y preservar estado optimista frente a syncs concurrentes.
     fun toggleLike(comment: EpisodeComment) {
         val state = _uiState.value
         if (state.isGuest) {
@@ -435,18 +556,16 @@ class EpisodeCommentsViewModel(
             notify("Tu cuenta está suspendida para interactuar.", NotificationSeverity.WARNING)
             return
         }
-        val wasLiked = comment.commentId in state.likedCommentIds
+        val commentId = comment.commentId
+        val wasLiked = commentId in state.likedCommentIds
+        val targetLiked = !wasLiked
         val delta = if (wasLiked) -1 else 1
+        pendingLikeStates[commentId] = targetLiked
 
-        // Optimistic update
         _uiState.update { s ->
-            val nextLiked = if (wasLiked) {
-                s.likedCommentIds - comment.commentId
-            } else {
-                s.likedCommentIds + comment.commentId
-            }
+            val nextLiked = if (targetLiked) s.likedCommentIds + commentId else s.likedCommentIds - commentId
             val updatedComments = s.allComments.map { c ->
-                if (c.commentId == comment.commentId) {
+                if (c.commentId == commentId) {
                     c.copy(likesCount = (c.likesCount + delta).coerceAtLeast(0))
                 } else {
                     c
@@ -459,33 +578,37 @@ class EpisodeCommentsViewModel(
             )
         }
 
+        val repo = commentsRepo ?: return
+        val mutex = likeMutexes.getOrPut(commentId) { Mutex() }
         viewModelScope.launch {
-            val result = commentsRepo.toggleLike(comment.commentId, wasLiked)
-            result.onFailure { error ->
-                // Rollback optimistic change on failure
-                _uiState.update { s ->
-                    val restoredLiked = if (wasLiked) {
-                        s.likedCommentIds + comment.commentId
-                    } else {
-                        s.likedCommentIds - comment.commentId
+            mutex.withLock {
+                val result = repo.toggleLike(commentId, wasLiked)
+                result.onSuccess {
+                    if (pendingLikeStates[commentId] == targetLiked) {
+                        pendingLikeStates.remove(commentId)
                     }
-                    val restoredComments = s.allComments.map { c ->
-                        if (c.commentId == comment.commentId) {
-                            c.copy(likesCount = (c.likesCount - delta).coerceAtLeast(0))
-                        } else {
-                            c
+                }.onFailure { error ->
+                    pendingLikeStates.remove(commentId)
+                    _uiState.update { s ->
+                        val restoredLiked = if (wasLiked) s.likedCommentIds + commentId else s.likedCommentIds - commentId
+                        val restoredComments = s.allComments.map { c ->
+                            if (c.commentId == commentId) {
+                                c.copy(likesCount = (c.likesCount - delta).coerceAtLeast(0))
+                            } else {
+                                c
+                            }
                         }
+                        s.copy(
+                            likedCommentIds = restoredLiked,
+                            allComments = restoredComments,
+                            threads = buildThreads(restoredComments, s.sortMode),
+                        )
                     }
-                    s.copy(
-                        likedCommentIds = restoredLiked,
-                        allComments = restoredComments,
-                        threads = buildThreads(restoredComments, s.sortMode),
+                    notify(
+                        error.localizedMessage ?: "No se pudo actualizar tu me gusta.",
+                        NotificationSeverity.ERROR,
                     )
                 }
-                notify(
-                    error.localizedMessage ?: "No se pudo actualizar tu me gusta.",
-                    NotificationSeverity.ERROR,
-                )
             }
         }
     }
@@ -501,8 +624,9 @@ class EpisodeCommentsViewModel(
     fun confirmDelete() {
         val target = _uiState.value.pendingDeleteTarget ?: return
         _uiState.update { it.copy(pendingDeleteTarget = null) }
+        val repo = commentsRepo ?: return
         viewModelScope.launch {
-            val result = commentsRepo.deleteComment(target)
+            val result = repo.deleteComment(target)
             result.onSuccess {
                 notify("Comentario eliminado", NotificationSeverity.INFO)
             }.onFailure { error ->
@@ -528,9 +652,10 @@ class EpisodeCommentsViewModel(
 
     fun submitReport(reason: CommentReportReason, details: String) {
         val target = _uiState.value.reportTarget ?: return
+        val repo = commentsRepo ?: return
         _uiState.update { it.copy(isSubmittingReport = true) }
         viewModelScope.launch {
-            val result = commentsRepo.submitReport(
+            val result = repo.submitReport(
                 commentId = target.commentId,
                 episodeKey = target.episodeKey,
                 reason = reason,
@@ -564,40 +689,67 @@ class EpisodeCommentsViewModel(
         }
     }
 
+    // H20: Hidratar únicamente perfiles faltantes que no estén en caché ni en curso.
     private fun hydrateMissingProfiles(comments: List<EpisodeComment>) {
-        val hasLiveSelf = !_uiState.value.isGuest && _uiState.value.currentUserProfile != null
-        val authorIds = comments.asSequence()
+        val state = _uiState.value
+        val hasLiveSelf = !state.isGuest && state.currentUserProfile != null
+        val missingIds = comments.asSequence()
             .filter { !it.deleted }
             .map { it.authorId }
-            .filter { it.isNotBlank() && (!hasLiveSelf || it != currentUserId) }
+            .filter { id ->
+                id.isNotBlank() &&
+                    (!hasLiveSelf || id != currentUserId) &&
+                    id !in state.profilesByUserId &&
+                    inFlightProfileIds.add(id)
+            }
             .toSet()
-        if (authorIds.isEmpty()) return
+        if (missingIds.isEmpty()) return
 
-        hydrationJob?.cancel()
-        hydrationJob = viewModelScope.launch {
-            val fetched = commentsRepo.hydrateProfiles(authorIds)
-            if (fetched.isNotEmpty()) {
-                _uiState.update { state ->
-                    val merged = state.profilesByUserId + fetched
-                    val liveSelf = state.currentUserProfile
-                    val finalMap = if (liveSelf != null && !state.isGuest) {
-                        merged + (currentUserId to liveSelf)
-                    } else {
-                        merged
+        val repo = commentsRepo ?: run {
+            inFlightProfileIds.removeAll(missingIds)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val fetched = repo.hydrateProfiles(missingIds)
+                if (fetched.isNotEmpty()) {
+                    _uiState.update { current ->
+                        val merged = current.profilesByUserId + fetched
+                        val liveSelf = current.currentUserProfile
+                        val finalMap = if (liveSelf != null && !current.isGuest) {
+                            merged + (currentUserId to liveSelf)
+                        } else {
+                            merged
+                        }
+                        current.copy(profilesByUserId = finalMap)
                     }
-                    state.copy(profilesByUserId = finalMap)
                 }
+            } finally {
+                inFlightProfileIds.removeAll(missingIds)
             }
         }
     }
 
-    private fun syncMyLikes(comments: List<EpisodeComment>) {
+    // H20/M17: Consultar likes solo para IDs nuevos y fusionar con toggles optimistas pendientes.
+    private fun syncMyLikes(comments: List<EpisodeComment>, episodeKey: String) {
         if (_uiState.value.isGuest || comments.isEmpty()) return
-        val ids = comments.filter { !it.deleted }.map { it.commentId }
-        likesJob?.cancel()
-        likesJob = viewModelScope.launch {
-            val liked = commentsRepo.getMyLikedCommentIds(ids, currentUserId)
-            _uiState.update { it.copy(likedCommentIds = liked) }
+        val newIds = comments.asSequence()
+            .filter { !it.deleted }
+            .map { it.commentId }
+            .filter { syncedLikeIds.add(it) }
+            .toList()
+        if (newIds.isEmpty()) return
+        val repo = commentsRepo ?: return
+        viewModelScope.launch {
+            val fetchedLiked = repo.getMyLikedCommentIds(newIds, currentUserId)
+            if (activeEpisodeKey != episodeKey) return@launch
+            _uiState.update { s ->
+                val merged = (s.likedCommentIds + fetchedLiked).toMutableSet()
+                pendingLikeStates.forEach { (id, liked) ->
+                    if (liked) merged.add(id) else merged.remove(id)
+                }
+                s.copy(likedCommentIds = merged)
+            }
         }
     }
 
@@ -640,16 +792,15 @@ class EpisodeCommentsViewModel(
     override fun onCleared() {
         super.onCleared()
         episodeListenerJob?.cancel()
-        hydrationJob?.cancel()
-        likesJob?.cancel()
+        threadsBuildJob?.cancel()
         cooldownJob?.cancel()
     }
 
     companion object {
         fun factory(
             currentUserId: String,
-            commentsRepo: EpisodeCommentsRepository,
-            communityRepo: CommunityProfileRepository,
+            commentsRepo: EpisodeCommentsRepository?,
+            communityRepo: CommunityProfileRepository?,
             notificationHub: AppNotificationHub,
             economyLedgerRepo: EconomyLedgerRepository? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {

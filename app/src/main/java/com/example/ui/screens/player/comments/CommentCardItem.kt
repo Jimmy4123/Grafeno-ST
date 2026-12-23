@@ -47,14 +47,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.text.style.TextOverflow
 import com.example.domain.model.AdminIdentityCatalog
 import com.example.domain.model.CommentThread
 import com.example.domain.model.CommentTimeFormatter
 import com.example.domain.model.EpisodeComment
 import com.example.domain.model.PublicUserProfile
+import com.example.domain.model.economy.EconomyLeaderboardEntry
 import com.example.ui.components.GlobalCommentIdentityHeader
 import com.example.ui.components.resolveAdminCardBorderStroke
 import com.example.ui.theme.KoriPalette
@@ -70,9 +71,10 @@ fun CommentThreadCard(
     currentUserId: String,
     canModerate: Boolean,
     isCurrentUserAdmin: Boolean = false,
-    economyStatsByUserId: Map<String, com.example.domain.model.economy.EconomyLeaderboardEntry> = emptyMap(),
+    economyStatsByUserId: Map<String, EconomyLeaderboardEntry> = emptyMap(),
     activeVideoCommentIds: Set<String> = emptySet(),
     animateCommentGifs: Boolean = false,
+    timeTick: Long = 0L,
     onAuthorClick: (String) -> Unit,
     onToggleLike: (EpisodeComment) -> Unit,
     onReply: (EpisodeComment) -> Unit,
@@ -83,9 +85,7 @@ fun CommentThreadCard(
     onReport: (EpisodeComment) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val presetTheme = LocalArcticTheme.current
     val root = thread.root
-
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -104,6 +104,7 @@ fun CommentThreadCard(
             isReply = false,
             playCommentVideo = root.commentId in activeVideoCommentIds,
             animateCommentGif = animateCommentGifs,
+            timeTick = timeTick,
             onAuthorClick = onAuthorClick,
             onToggleLike = { onToggleLike(root) },
             onReply = { onReply(root) },
@@ -114,80 +115,38 @@ fun CommentThreadCard(
         )
 
         if (thread.replies.isNotEmpty()) {
-            val count = thread.replies.size
-            Row(
-                modifier = Modifier
-                    .padding(start = 10.dp)
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onToggleExpandReplies(root.commentId) }
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                    .testTag("comment_toggle_replies_${root.commentId}"),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = if (isRepliesExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = if (isRepliesExpanded) "Ocultar respuestas" else "Ver respuestas",
-                    tint = presetTheme.primaryAccent,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = if (isRepliesExpanded) {
-                        "Ocultar respuestas ($count)"
-                    } else if (count == 1) {
-                        "Ver 1 respuesta"
-                    } else {
-                        "Ver $count respuestas"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = presetTheme.primaryAccent,
-                )
-            }
-
+            CommentRepliesToggleRow(
+                rootCommentId = root.commentId,
+                count = thread.replies.size,
+                isExpanded = isRepliesExpanded,
+                onToggle = { onToggleExpandReplies(root.commentId) },
+            )
             if (isRepliesExpanded) {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     thread.replies.forEach { reply ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(top = 4.dp)
-                                    .width(2.dp)
-                                    .heightIn(min = 44.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(presetTheme.primaryAccent.copy(alpha = 0.25f)),
-                            )
-                            SingleCommentBlock(
-                                comment = reply,
-                                profile = profilesByUserId[reply.authorId],
-                                isLiked = reply.commentId in likedCommentIds,
-                                isSpoilerRevealed = reply.commentId in revealedSpoilerIds,
-                                currentUserId = currentUserId,
-                                canModerate = canModerate,
-                                isCurrentUserAdmin = isCurrentUserAdmin,
-                                economyStats = economyStatsByUserId[reply.authorId],
-                                isReply = true,
-                                playCommentVideo = reply.commentId in activeVideoCommentIds,
-                                animateCommentGif = animateCommentGifs,
-                                onAuthorClick = onAuthorClick,
-                                onToggleLike = { onToggleLike(reply) },
-                                onReply = { onReply(root) },
-                                onToggleRevealSpoiler = { onToggleRevealSpoiler(reply.commentId) },
-                                onEdit = { onEdit(reply) },
-                                onDelete = { onDelete(reply) },
-                                onReport = { onReport(reply) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                        CommentReplyRowCard(
+                            reply = reply,
+                            profile = profilesByUserId[reply.authorId],
+                            isLiked = reply.commentId in likedCommentIds,
+                            isSpoilerRevealed = reply.commentId in revealedSpoilerIds,
+                            currentUserId = currentUserId,
+                            canModerate = canModerate,
+                            isCurrentUserAdmin = isCurrentUserAdmin,
+                            economyStats = economyStatsByUserId[reply.authorId],
+                            playCommentVideo = reply.commentId in activeVideoCommentIds,
+                            animateCommentGif = animateCommentGifs,
+                            timeTick = timeTick,
+                            onAuthorClick = onAuthorClick,
+                            onToggleLike = { onToggleLike(reply) },
+                            onReply = { onReply(reply) },
+                            onToggleRevealSpoiler = { onToggleRevealSpoiler(reply.commentId) },
+                            onEdit = { onEdit(reply) },
+                            onDelete = { onDelete(reply) },
+                            onReport = { onReport(reply) },
+                        )
                     }
                 }
             }
@@ -196,7 +155,110 @@ fun CommentThreadCard(
 }
 
 @Composable
-private fun SingleCommentBlock(
+fun CommentRepliesToggleRow(
+    rootCommentId: String,
+    count: Int,
+    isExpanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val presetTheme = LocalArcticTheme.current
+    Row(
+        modifier = modifier
+            .padding(start = 10.dp)
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .testTag("comment_toggle_replies_$rootCommentId"),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+            contentDescription = if (isExpanded) "Ocultar respuestas" else "Ver respuestas",
+            tint = presetTheme.primaryAccent,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = if (isExpanded) {
+                "Ocultar respuestas ($count)"
+            } else if (count == 1) {
+                "Ver 1 respuesta"
+            } else {
+                "Ver $count respuestas"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = presetTheme.primaryAccent,
+        )
+    }
+}
+
+@Composable
+fun CommentReplyRowCard(
+    reply: EpisodeComment,
+    profile: PublicUserProfile?,
+    isLiked: Boolean,
+    isSpoilerRevealed: Boolean,
+    currentUserId: String,
+    canModerate: Boolean,
+    isCurrentUserAdmin: Boolean = false,
+    economyStats: EconomyLeaderboardEntry? = null,
+    playCommentVideo: Boolean = false,
+    animateCommentGif: Boolean = false,
+    timeTick: Long = 0L,
+    onAuthorClick: (String) -> Unit,
+    onToggleLike: () -> Unit,
+    onReply: () -> Unit,
+    onToggleRevealSpoiler: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onReport: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val presetTheme = LocalArcticTheme.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 4.dp)
+                .width(2.dp)
+                .heightIn(min = 44.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(presetTheme.primaryAccent.copy(alpha = 0.25f)),
+        )
+        SingleCommentBlock(
+            comment = reply,
+            profile = profile,
+            isLiked = isLiked,
+            isSpoilerRevealed = isSpoilerRevealed,
+            currentUserId = currentUserId,
+            canModerate = canModerate,
+            isCurrentUserAdmin = isCurrentUserAdmin,
+            economyStats = economyStats,
+            isReply = true,
+            playCommentVideo = playCommentVideo,
+            animateCommentGif = animateCommentGif,
+            timeTick = timeTick,
+            onAuthorClick = onAuthorClick,
+            onToggleLike = onToggleLike,
+            onReply = onReply,
+            onToggleRevealSpoiler = onToggleRevealSpoiler,
+            onEdit = onEdit,
+            onDelete = onDelete,
+            onReport = onReport,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+internal fun SingleCommentBlock(
     comment: EpisodeComment,
     profile: PublicUserProfile?,
     isLiked: Boolean,
@@ -204,10 +266,11 @@ private fun SingleCommentBlock(
     currentUserId: String,
     canModerate: Boolean,
     isCurrentUserAdmin: Boolean = false,
-    economyStats: com.example.domain.model.economy.EconomyLeaderboardEntry? = null,
+    economyStats: EconomyLeaderboardEntry? = null,
     isReply: Boolean,
     playCommentVideo: Boolean = false,
     animateCommentGif: Boolean = false,
+    timeTick: Long = 0L,
     onAuthorClick: (String) -> Unit,
     onToggleLike: () -> Unit,
     onReply: () -> Unit,
@@ -239,7 +302,7 @@ private fun SingleCommentBlock(
             isKnownAdmin = isOwner && isCurrentUserAdmin,
         )
     }
-    val timeLabel = remember(comment.createdAtMs, comment.edited) {
+    val timeLabel = remember(comment.createdAtMs, comment.edited, timeTick) {
         val base = CommentTimeFormatter.formatRelative(comment.createdAtMs)
         if (comment.edited) "$base · Editado" else base
     }
@@ -270,7 +333,6 @@ private fun SingleCommentBlock(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
                 )
             } else {
-                // Reuses the global identity header in clean comment mode: @username + verified badge only
                 GlobalCommentIdentityHeader(
                     profile = effectiveProfile,
                     subtitle = "",
@@ -289,59 +351,52 @@ private fun SingleCommentBlock(
                     modifier = Modifier.testTag("comment_author_${comment.commentId}"),
                 )
 
-                // Plain-text rendering only (never HTML or WebView)
-                AnimatedContent(
-                    targetState = comment.spoiler && !isSpoilerRevealed,
-                    transitionSpec = { fadeIn() togetherWith fadeOut() },
-                    label = "spoiler_transition",
-                ) { masked ->
-                    if (masked) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = KoriPalette.BadgeAmber.copy(alpha = 0.12f),
-                            border = BorderStroke(0.75.dp, KoriPalette.BadgeAmber.copy(alpha = 0.40f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 10.dp, end = 10.dp, top = 6.dp)
-                                .heightIn(min = 48.dp)
-                                .clickable(onClick = onToggleRevealSpoiler)
-                                .testTag("comment_spoiler_mask_${comment.commentId}"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                // H20: Solo envolver en AnimatedContent los comentarios marcados como spoiler.
+                if (comment.spoiler) {
+                    AnimatedContent(
+                        targetState = !isSpoilerRevealed,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "spoiler_transition",
+                    ) { masked ->
+                        if (masked) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = KoriPalette.BadgeAmber.copy(alpha = 0.12f),
+                                border = BorderStroke(0.75.dp, KoriPalette.BadgeAmber.copy(alpha = 0.40f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, end = 10.dp, top = 6.dp)
+                                    .heightIn(min = 48.dp)
+                                    .clickable(onClick = onToggleRevealSpoiler)
+                                    .testTag("comment_spoiler_mask_${comment.commentId}"),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.VisibilityOff,
-                                    contentDescription = "Spoiler oculto",
-                                    tint = KoriPalette.BadgeAmber,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = "Spoiler · Tocar para revelar",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = KoriPalette.BadgeAmber,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VisibilityOff,
+                                        contentDescription = "Spoiler oculto",
+                                        tint = KoriPalette.BadgeAmber,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "Spoiler · Tocar para revelar",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = KoriPalette.BadgeAmber,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
                             }
+                        } else {
+                            CommentPlainBody(comment.body)
                         }
-                    } else {
-                        Text(
-                            text = comment.body,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = 13.5.sp,
-                                lineHeight = 18.sp,
-                            ),
-                            color = KoriPalette.TextPrimary,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 12.dp, end = 12.dp, top = 6.dp),
-                        )
                     }
+                } else {
+                    CommentPlainBody(comment.body)
                 }
 
-                // Compact action row preserving 48dp accessible touch targets
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -478,4 +533,19 @@ private fun SingleCommentBlock(
             }
         }
     }
+}
+
+@Composable
+private fun CommentPlainBody(body: String) {
+    Text(
+        text = body,
+        style = MaterialTheme.typography.bodyMedium.copy(
+            fontSize = 13.5.sp,
+            lineHeight = 18.sp,
+        ),
+        color = KoriPalette.TextPrimary,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 6.dp),
+    )
 }

@@ -13,7 +13,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -76,6 +75,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -117,23 +120,33 @@ fun PlayerHudOverlay(
     onNextEpisode: () -> Unit,
     autoPlayNext: Boolean,
     directTouchPassthrough: Boolean,
+    canSeek: Boolean = durationMs > 0L,
+    hasNextEpisode: Boolean = false,
+    autoNextCancelled: Boolean = false,
+    onCancelAutoNext: (() -> Unit)? = null,
+    isBridgeDegraded: Boolean = false,
     onToggleDirectTouch: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    if (isInPipMode) return
-
     var doubleTapFeedback by remember { mutableStateOf<String?>(null) }
+    var doubleTapAccumulatedSec by remember { mutableIntStateOf(0) }
+    var doubleTapNonce by remember { mutableIntStateOf(0) }
     var showLockedPrompt by remember(isLocked) { mutableStateOf(false) }
     var showAutoNextOverlay by remember(episodeNumber) { mutableStateOf(false) }
-    var autoNextCancelled by remember(episodeNumber) { mutableStateOf(false) }
+    var localAutoNextCancelled by remember(episodeNumber) { mutableStateOf(false) }
     var countdownSec by remember(episodeNumber) { mutableIntStateOf(5) }
     var pendingSeekTargetMs by remember(episodeNumber) { mutableStateOf<Long?>(null) }
     var dragPreviewFraction by remember { mutableStateOf<Float?>(null) }
 
-    LaunchedEffect(doubleTapFeedback) {
-        if (doubleTapFeedback != null) {
+    val effectiveAutoNextCancelled = autoNextCancelled || localAutoNextCancelled
+
+    if (isInPipMode) return
+
+    LaunchedEffect(doubleTapNonce) {
+        if (doubleTapNonce > 0) {
             delay(750L)
             doubleTapFeedback = null
+            doubleTapAccumulatedSec = 0
         }
     }
 
@@ -175,16 +188,22 @@ fun PlayerHudOverlay(
     val currentOnPlayPause by rememberUpdatedState(onPlayPause)
     val currentOnSeekBySeconds by rememberUpdatedState(onSeekBySeconds)
 
-    LaunchedEffect(effectivePositionMs, durationMs, autoPlayNext, autoNextCancelled) {
-        if (autoPlayNext && !autoNextCancelled && durationMs > 30_000L && (durationMs - effectivePositionMs) <= 10_000L) {
+    LaunchedEffect(effectivePositionMs, durationMs, autoPlayNext, effectiveAutoNextCancelled, hasNextEpisode) {
+        if (autoPlayNext && hasNextEpisode && !effectiveAutoNextCancelled &&
+            durationMs > AutoNextController.MIN_MAIN_CONTENT_DURATION_MS &&
+            (durationMs - effectivePositionMs) <= AutoNextController.COUNTDOWN_WINDOW_MS
+        ) {
             showAutoNextOverlay = true
-            countdownSec = (((durationMs - effectivePositionMs) / 1000L).toInt()).coerceIn(1, 10)
+            countdownSec = (((durationMs - effectivePositionMs) + 999L) / 1000L).toInt().coerceIn(1, 10)
         } else {
             showAutoNextOverlay = false
         }
     }
 
+    val currentCanSeek by rememberUpdatedState(canSeek)
+
     fun triggerSeekBySeconds(delta: Int) {
+        if (!currentCanSeek) return
         val dur = currentDurationMs
         val rawTarget = (currentEffectivePositionMs + delta * 1000L).coerceAtLeast(0L)
         val clampedTarget = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
@@ -193,6 +212,7 @@ fun PlayerHudOverlay(
     }
 
     fun triggerSeekToPosition(targetMs: Long) {
+        if (!currentCanSeek) return
         val clamped = if (durationMs > 0L) targetMs.coerceIn(0L, durationMs) else targetMs.coerceAtLeast(0L)
         pendingSeekTargetMs = clamped
         onSeekToPositionMs(clamped)
@@ -306,12 +326,27 @@ fun PlayerHudOverlay(
                                         offset.x > size.width * 0.65f -> sec
                                         else -> 0
                                     }
-                                    if (delta != 0) {
+                                    if (delta != 0 && currentCanSeek) {
                                         triggerSeekBySeconds(delta)
-                                        doubleTapFeedback = if (delta > 0) "+${delta}s" else "${delta}s"
+                                        val sameDirection = (delta > 0 && doubleTapAccumulatedSec >= 0) ||
+                                            (delta < 0 && doubleTapAccumulatedSec <= 0)
+                                        doubleTapAccumulatedSec = if (sameDirection) {
+                                            doubleTapAccumulatedSec + delta
+                                        } else {
+                                            delta
+                                        }
+                                        doubleTapFeedback = if (doubleTapAccumulatedSec > 0) {
+                                            "+${doubleTapAccumulatedSec}s"
+                                        } else {
+                                            "${doubleTapAccumulatedSec}s"
+                                        }
+                                        doubleTapNonce++
                                         if (currentShowControls) {
                                             currentOnKeepControlsAlive()
                                         }
+                                    } else if (delta != 0 && !currentCanSeek) {
+                                        doubleTapFeedback = "Controles no disponibles aún"
+                                        doubleTapNonce++
                                     } else if (!currentShowControls) {
                                         currentOnToggleControls()
                                     } else {
@@ -396,7 +431,11 @@ fun PlayerHudOverlay(
                             .clickable(onClick = onNextEpisode)
                             .padding(vertical = 6.dp),
                     )
-                    IconButton(onClick = { autoNextCancelled = true; showAutoNextOverlay = false }) {
+                    IconButton(onClick = {
+                        localAutoNextCancelled = true
+                        showAutoNextOverlay = false
+                        onCancelAutoNext?.invoke()
+                    }) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Cancelar siguiente episodio",
@@ -521,6 +560,7 @@ fun PlayerHudOverlay(
                         seekSeconds = seekSeconds,
                         isForward = false,
                         isFullscreen = isFullscreen,
+                        enabled = canSeek,
                         onClick = {
                             triggerSeekBySeconds(-seekSeconds)
                             onKeepControlsAlive()
@@ -557,11 +597,33 @@ fun PlayerHudOverlay(
                         seekSeconds = seekSeconds,
                         isForward = true,
                         isFullscreen = isFullscreen,
+                        enabled = canSeek,
                         onClick = {
                             triggerSeekBySeconds(seekSeconds)
                             onKeepControlsAlive()
                         },
                     )
+                }
+
+                if (isBridgeDegraded && onToggleDirectTouch != null) {
+                    Surface(
+                        shape = design.shapes.chip,
+                        color = Color(0xCC141416),
+                        border = BorderStroke(1.dp, Color(0x55FFFFFF)),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(top = 112.dp)
+                            .minimumInteractiveComponentSize()
+                            .clip(design.shapes.chip)
+                            .clickable(onClick = onToggleDirectTouch),
+                    ) {
+                        Text(
+                            text = "Control remoto limitado • Usar toque directo",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
                 }
 
                 // Zona inferior: Barra de progreso + Tiempos + acciones en horizontal
@@ -619,14 +681,14 @@ fun PlayerHudOverlay(
                             } else {
                                 0f
                             },
-                            enabled = durationMs > 0L,
+                            enabled = canSeek && durationMs > 0L,
                             onDragFractionChange = { frac ->
                                 dragPreviewFraction = frac
                                 if (frac != null) onKeepControlsAlive()
                             },
                             onSeekFraction = { frac ->
                                 dragPreviewFraction = null
-                                if (durationMs > 0L) {
+                                if (canSeek && durationMs > 0L) {
                                     triggerSeekToPosition((frac * durationMs).toLong())
                                     onKeepControlsAlive()
                                 }
@@ -729,6 +791,7 @@ private fun SeekDeltaIconButton(
     seekSeconds: Int,
     isForward: Boolean,
     isFullscreen: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val icon = when (seekSeconds) {
@@ -740,13 +803,14 @@ private fun SeekDeltaIconButton(
     val customSeconds = seekSeconds !in listOf(5, 10, 30)
     IconButton(
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier.size(56.dp),
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(
                 imageVector = icon,
                 contentDescription = if (isForward) "Adelantar ${seekSeconds}s" else "Retroceder ${seekSeconds}s",
-                tint = Color.White,
+                tint = if (enabled) Color.White else Color(0x66FFFFFF),
                 modifier = Modifier
                     .size(if (isFullscreen) 38.dp else 32.dp)
                     .then(if (customSeconds && isForward) Modifier.graphicsLayer(scaleX = -1f) else Modifier),
@@ -800,7 +864,7 @@ private fun VerticalBrightnessBar(
             }
         }
 
-        BoxWithConstraints(
+        Box(
             modifier = Modifier
                 .width(48.dp)
                 .height(132.dp)
@@ -883,37 +947,50 @@ private fun PlayerSeekBar(
     var dragFraction by remember { mutableFloatStateOf(progress) }
     val displayFraction = if (isDragging) dragFraction else progress
 
+    val currentOnDragFractionChange by rememberUpdatedState(onDragFractionChange)
+    val currentOnSeekFraction by rememberUpdatedState(onSeekFraction)
+
     Box(
         modifier = modifier
-            .height(36.dp)
+            .height(48.dp)
             .then(
                 if (enabled) {
                     Modifier
-                        .pointerInput(Unit) {
-                            detectTapGestures { offset ->
-                                val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                onSeekFraction(frac)
+                        .semantics {
+                            progressBarRangeInfo = ProgressBarRangeInfo(
+                                current = displayFraction.coerceIn(0f, 1f),
+                                range = 0f..1f,
+                            )
+                            setProgress { target ->
+                                currentOnSeekFraction(target.coerceIn(0f, 1f))
+                                true
                             }
                         }
-                        .pointerInput(Unit) {
+                        .pointerInput(enabled) {
+                            detectTapGestures { offset ->
+                                val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                currentOnSeekFraction(frac)
+                            }
+                        }
+                        .pointerInput(enabled) {
                             detectDragGestures(
                                 onDragStart = { offset ->
                                     isDragging = true
                                     dragFraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                    onDragFractionChange(dragFraction)
+                                    currentOnDragFractionChange(dragFraction)
                                 },
                                 onDrag = { change, _ ->
                                     change.consume()
                                     dragFraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                    onDragFractionChange(dragFraction)
+                                    currentOnDragFractionChange(dragFraction)
                                 },
                                 onDragEnd = {
                                     isDragging = false
-                                    onSeekFraction(dragFraction)
+                                    currentOnSeekFraction(dragFraction)
                                 },
                                 onDragCancel = {
                                     isDragging = false
-                                    onDragFractionChange(null)
+                                    currentOnDragFractionChange(null)
                                 },
                             )
                         }

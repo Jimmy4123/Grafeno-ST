@@ -39,11 +39,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class AppContainer(application: Application) {
-    init {
-        if (FirebaseApp.getApps(application).isEmpty()) {
-            FirebaseApp.initializeApp(application)
-        }
-    }
+    val isFirebaseAvailable: Boolean =
+        FirebaseApp.getApps(application).isNotEmpty() ||
+            runCatching { FirebaseApp.initializeApp(application) != null }.getOrDefault(false)
 
     private val appScope = CoroutineScope(SupervisorJob() + AppDispatchers.io)
     val notificationHub = AppNotificationHub(scope = appScope)
@@ -63,26 +61,46 @@ class AppContainer(application: Application) {
     private val prewarmEngine = ServerPrewarmEngine(remoteDataSource, database.koriDao())
     val videoPreloadManager = VideoPreloadManager(application, httpClient)
     val preferencesRepository = UserPreferencesRepository(application)
-    private val firestoreDb: FirebaseFirestore = FirebaseFirestore.getInstance(
-        application.getString(R.string.firestore_database_id),
-    )
-    private val firestoreSyncRepository by lazy { FirestoreSyncRepository(firestoreDb) }
-    val communityProfileRepository by lazy { CommunityProfileRepository(firestoreDb) }
-    val episodeCommentsRepository by lazy { EpisodeCommentsRepository(firestoreDb) }
-    val adminControlRepository by lazy { AdminControlRepository(firestoreDb) }
-    val adminExtendedRepository by lazy { AdminExtendedRepository(firestoreDb) }
-    val moderationReportsRepository by lazy { ModerationReportsRepository(firestoreDb) }
-    val economyLedgerRepository by lazy { com.example.data.remote.firebase.economy.EconomyLedgerRepository(firestoreDb) }
-    val economyEngagementRepository by lazy { com.example.data.remote.firebase.economy.EconomyEngagementRepository(firestoreDb) }
-    val economySocialRepository by lazy { com.example.data.remote.firebase.economy.EconomySocialRepository(firestoreDb) }
-    val adminEconomyOpsRepository by lazy { com.example.data.remote.firebase.economy.AdminEconomyOpsRepository(firestoreDb) }
+    private val firestoreDbOrNull: FirebaseFirestore? = if (isFirebaseAvailable) {
+        runCatching {
+            FirebaseFirestore.getInstance(
+                application.getString(R.string.firestore_database_id),
+            )
+        }.getOrNull()
+    } else {
+        null
+    }
+    private val firestoreSyncRepository by lazy { firestoreDbOrNull?.let { FirestoreSyncRepository(it) } }
+    val communityProfileRepository by lazy { firestoreDbOrNull?.let { CommunityProfileRepository(it) } }
+    val episodeCommentsRepository by lazy { firestoreDbOrNull?.let { EpisodeCommentsRepository(it) } }
+    val adminControlRepository by lazy { firestoreDbOrNull?.let { AdminControlRepository(it) } }
+    val adminExtendedRepository by lazy { firestoreDbOrNull?.let { AdminExtendedRepository(it) } }
+    val moderationReportsRepository by lazy { firestoreDbOrNull?.let { ModerationReportsRepository(it) } }
+    val economyLedgerRepository by lazy {
+        firestoreDbOrNull?.let { com.example.data.remote.firebase.economy.EconomyLedgerRepository(it) }
+    }
+    val economyEngagementRepository by lazy {
+        firestoreDbOrNull?.let { com.example.data.remote.firebase.economy.EconomyEngagementRepository(it) }
+    }
+    val economySocialRepository by lazy {
+        firestoreDbOrNull?.let { com.example.data.remote.firebase.economy.EconomySocialRepository(it) }
+    }
+    val adminEconomyOpsRepository by lazy {
+        firestoreDbOrNull?.let { com.example.data.remote.firebase.economy.AdminEconomyOpsRepository(it) }
+    }
     val firestoreSyncCoordinator by lazy {
-        FirestoreSyncCoordinator(
-            firestoreRepo = firestoreSyncRepository,
-            dao = database.koriDao(),
-            preferences = preferencesRepository,
-            communityRepo = communityProfileRepository,
-        )
+        val syncRepo = firestoreSyncRepository
+        val commRepo = communityProfileRepository
+        if (syncRepo != null && commRepo != null) {
+            FirestoreSyncCoordinator(
+                firestoreRepo = syncRepo,
+                dao = database.koriDao(),
+                preferences = preferencesRepository,
+                communityRepo = commRepo,
+            )
+        } else {
+            null
+        }
     }
     val animeRepository = AnimeRepository(
         context = application,
@@ -94,7 +112,13 @@ class AppContainer(application: Application) {
         videoPreloadManager = videoPreloadManager,
         cloudSync = firestoreSyncCoordinator,
         notificationHub = notificationHub,
-        activeScopeProvider = { Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: "guest" },
+        activeScopeProvider = {
+            if (isFirebaseAvailable) {
+                runCatching { Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() } }.getOrNull() ?: "guest"
+            } else {
+                "guest"
+            }
+        },
     )
 
     fun clearMemoryCaches(aggressive: Boolean) {
@@ -110,17 +134,25 @@ class AppContainer(application: Application) {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun startBackgroundObservers(application: Application) {
-        appScope.launch {
-            adminControlRepository.observeEconomyConfig().collect { state ->
-                if (state is CommunityLoadState.Success) {
-                    animeRepository.activeEconomyConfig = state.data
+        val adminRepo = adminControlRepository
+        if (adminRepo != null) {
+            appScope.launch {
+                adminRepo.observeEconomyConfig().collect { state ->
+                    if (state is CommunityLoadState.Success) {
+                        animeRepository.activeEconomyConfig = state.data
+                    }
                 }
             }
         }
         appScope.launch {
-            Firebase.auth.authStateFlow()
-                .map { user -> user?.uid?.takeIf { it.isNotBlank() } ?: "guest" }
-                .distinctUntilChanged()
+            val scopeFlow = if (isFirebaseAvailable) {
+                Firebase.auth.authStateFlow()
+                    .map { user -> user?.uid?.takeIf { it.isNotBlank() } ?: "guest" }
+                    .distinctUntilChanged()
+            } else {
+                kotlinx.coroutines.flow.flowOf("guest")
+            }
+            scopeFlow
                 .flatMapLatest { uid -> preferencesRepository.localProfileFlowFor(uid) }
                 .collect { profile ->
                     if (profile.bannerType == com.example.domain.model.MediaSourceType.HTTPS_URL &&

@@ -158,16 +158,20 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun AppAuthGate(app: KoriAnimeApp) {
-    val auth = Firebase.auth
+    val auth = remember(app.container.isFirebaseAvailable) {
+        if (app.container.isFirebaseAvailable) runCatching { Firebase.auth }.getOrNull() else null
+    }
     val preferences = app.container.preferencesRepository
     val scope = rememberCoroutineScope()
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val authStateFlow = remember(auth) { auth?.authStateFlow() ?: kotlinx.coroutines.flow.flowOf(null) }
+    val currentUser by authStateFlow.collectAsStateWithLifecycle(initialValue = auth?.currentUser)
     val authSkippedState by preferences.authSkippedFlow.collectAsStateWithLifecycle(initialValue = null)
     val user = currentUser
 
     when {
-        user != null -> {
+        user != null && app.container.firestoreSyncCoordinator != null -> {
             val uid = user.uid
+            val coordinator = app.container.firestoreSyncCoordinator!!
             key(uid) {
                 LaunchedEffect(uid) {
                     preferences.setAuthSkipped(false)
@@ -175,7 +179,7 @@ private fun AppAuthGate(app: KoriAnimeApp) {
                 val cloudSessionViewModel: CloudSessionViewModel = viewModel(
                     key = uid,
                     factory = CloudSessionViewModel.factory(
-                        syncCoordinator = app.container.firestoreSyncCoordinator,
+                        syncCoordinator = coordinator,
                         currentUserId = uid,
                     ),
                 )
@@ -249,7 +253,11 @@ private fun KoriAnimeRoot(
     val adminAccess by profileViewModel.adminAccess.collectAsStateWithLifecycle()
     val activeGlobalEvents by profileViewModel.activeGlobalEvents.collectAsStateWithLifecycle()
     val isStoreBusy by profileViewModel.isStoreBusy.collectAsStateWithLifecycle()
-    val pendingCollision by app.container.firestoreSyncCoordinator.pendingHandleCollision.collectAsStateWithLifecycle()
+    val pendingCollisionFlow = remember(app.container.firestoreSyncCoordinator) {
+        app.container.firestoreSyncCoordinator?.pendingHandleCollision
+            ?: kotlinx.coroutines.flow.MutableStateFlow(null)
+    }
+    val pendingCollision by pendingCollisionFlow.collectAsStateWithLifecycle()
     val rootScope = rememberCoroutineScope()
     val navGuard = remember { SafeNavGuard() }
     val scrollToTopSignals = remember { mutableStateMapOf<TopLevelTab, Int>() }
@@ -548,14 +556,32 @@ private fun KoriAnimeRoot(
                     val ownBan by profileViewModel.ownBanRecord.collectAsStateWithLifecycle()
                     val isSanctioned = ownBan?.takeIf { it.isActiveAt() }?.blocksPointEarning == true &&
                         !adminAccess.isSuperAdmin
+                    val ledgerRepo = app.container.economyLedgerRepository
+                    val engagementRepo = app.container.economyEngagementRepository
+                    val socialRepo = app.container.economySocialRepository
+                    val communityRepo = app.container.communityProfileRepository
+                    val adminRepo = app.container.adminControlRepository
+                    if (ledgerRepo == null || engagementRepo == null || socialRepo == null ||
+                        communityRepo == null || adminRepo == null
+                    ) {
+                        LaunchedEffect(Unit) {
+                            app.container.notificationHub.post(
+                                message = "Conecta Firebase (google-services.json) para usar el Hub de Economía.",
+                                severity = NotificationSeverity.WARNING,
+                                dedupKey = "economy_no_firebase",
+                            )
+                            navController.popBackStack()
+                        }
+                        return@composable
+                    }
                     val economyVm: EconomyHubViewModel = viewModel(
                         key = "economy_${currentUserId}_${route.initialTab.name}",
                         factory = EconomyHubViewModel.factory(
-                            ledgerRepo = app.container.economyLedgerRepository,
-                            engagementRepo = app.container.economyEngagementRepository,
-                            socialRepo = app.container.economySocialRepository,
-                            communityRepo = app.container.communityProfileRepository,
-                            adminRepo = app.container.adminControlRepository,
+                            ledgerRepo = ledgerRepo,
+                            engagementRepo = engagementRepo,
+                            socialRepo = socialRepo,
+                            communityRepo = communityRepo,
+                            adminRepo = adminRepo,
                             preferences = app.container.preferencesRepository,
                             notificationHub = app.container.notificationHub,
                             currentUserId = currentUserId,
@@ -585,20 +611,34 @@ private fun KoriAnimeRoot(
                         }
                         return@composable
                     }
+                    val commRepo = app.container.communityProfileRepository
+                    val admRepo = app.container.adminControlRepository
+                    val admExtRepo = app.container.adminExtendedRepository
+                    val repRepo = app.container.moderationReportsRepository
+                    val admEcoOpsRepo = app.container.adminEconomyOpsRepository
+                    val ecoEngRepo = app.container.economyEngagementRepository
+                    val ecoSocRepo = app.container.economySocialRepository
+                    val ecoLedgerRepo = app.container.economyLedgerRepository
+                    if (commRepo == null || admRepo == null || admExtRepo == null || repRepo == null ||
+                        admEcoOpsRepo == null || ecoEngRepo == null || ecoSocRepo == null || ecoLedgerRepo == null
+                    ) {
+                        LaunchedEffect(Unit) { navController.popBackStack() }
+                        return@composable
+                    }
                     val adminViewModel: AdminConsoleViewModel = viewModel(
                         key = "admin_$currentUserId",
                         factory = AdminConsoleViewModel.factory(
-                            communityRepo = app.container.communityProfileRepository,
-                            adminRepo = app.container.adminControlRepository,
-                            adminExtRepo = app.container.adminExtendedRepository,
-                            reportsRepo = app.container.moderationReportsRepository,
+                            communityRepo = commRepo,
+                            adminRepo = admRepo,
+                            adminExtRepo = admExtRepo,
+                            reportsRepo = repRepo,
                             notificationHub = app.container.notificationHub,
                             currentUserId = currentUserId,
                             preferences = app.container.preferencesRepository,
-                            adminEconomyOpsRepo = app.container.adminEconomyOpsRepository,
-                            economyEngagementRepo = app.container.economyEngagementRepository,
-                            economySocialRepo = app.container.economySocialRepository,
-                            economyLedgerRepo = app.container.economyLedgerRepository,
+                            adminEconomyOpsRepo = admEcoOpsRepo,
+                            economyEngagementRepo = ecoEngRepo,
+                            economySocialRepo = ecoSocRepo,
+                            economyLedgerRepo = ecoLedgerRepo,
                         ),
                     )
                     AdminConsoleScreen(
@@ -835,10 +875,11 @@ private fun KoriAnimeRoot(
                     .zIndex(50f),
             )
 
-        pendingCollision?.let { collision ->
+        val activeCoordinator = app.container.firestoreSyncCoordinator
+        if (pendingCollision != null && activeCoordinator != null) {
             HandleCollisionDialog(
-                pending = collision,
-                syncCoordinator = app.container.firestoreSyncCoordinator,
+                pending = pendingCollision!!,
+                syncCoordinator = activeCoordinator,
                 notificationHub = app.container.notificationHub,
             )
         }
@@ -854,7 +895,17 @@ private fun KoriAnimeRoot(
                     isSubmittingReport = true
                     rootScope.launch {
                         try {
-                            val res = app.container.moderationReportsRepository.submitReport(
+                            val reportsRepo = app.container.moderationReportsRepository
+                            if (reportsRepo == null) {
+                                pendingReportRequest = null
+                                app.container.notificationHub.post(
+                                    message = "Firebase no está configurado en este entorno.",
+                                    severity = NotificationSeverity.WARNING,
+                                    dedupKey = "report_no_firebase",
+                                )
+                                return@launch
+                            }
+                            val res = reportsRepo.submitReport(
                                 reportType = req.reportType,
                                 targetId = req.targetId,
                                 targetLabel = req.targetLabel,

@@ -92,10 +92,18 @@ class VideoPreloadManager(
      * Construye una [CacheDataSource.Factory] de solo lectura sobre [SimpleCache] para ExoPlayer.
      * Consume al instante los bytes precargados sin escribir ni expulsar (LRU/SQLite) cada segmento
      * durante la reproducción activa de un capítulo completo.
+     * La cabecera Cookie (si existe) se restringe estrictamente al host de [originUrl] para evitar
+     * fugas cross-host en redirecciones o segmentos de CDNs externos.
      */
-    fun createPlaybackDataSourceFactory(headers: Map<String, String>): CacheDataSource.Factory {
-        val upstream = OkHttpDataSource.Factory(httpClient.mediaStreamingOkHttpClient)
-            .setDefaultRequestProperties(sanitizeHeaders(headers))
+    fun createPlaybackDataSourceFactory(
+        headers: Map<String, String>,
+        originUrl: String? = null,
+    ): CacheDataSource.Factory {
+        val sanitized = sanitizeHeaders(headers)
+        val scopedClient = buildOriginScopedClient(sanitized, originUrl)
+        val safeDefaultProps = sanitized.filterKeys { !it.equals("Cookie", ignoreCase = true) }
+        val upstream = OkHttpDataSource.Factory(scopedClient)
+            .setDefaultRequestProperties(safeDefaultProps)
         return CacheDataSource.Factory()
             .setCache(getOrCreateCache())
             .setUpstreamDataSourceFactory(upstream)
@@ -106,13 +114,50 @@ class VideoPreloadManager(
     /**
      * Fábrica interna con escritura a disco usada únicamente por tareas de precarga acotada.
      */
-    private fun createPreloadDataSourceFactory(headers: Map<String, String>): CacheDataSource.Factory {
-        val upstream = OkHttpDataSource.Factory(httpClient.mediaStreamingOkHttpClient)
-            .setDefaultRequestProperties(sanitizeHeaders(headers))
+    private fun createPreloadDataSourceFactory(
+        headers: Map<String, String>,
+        originUrl: String? = null,
+    ): CacheDataSource.Factory {
+        val sanitized = sanitizeHeaders(headers)
+        val scopedClient = buildOriginScopedClient(sanitized, originUrl)
+        val safeDefaultProps = sanitized.filterKeys { !it.equals("Cookie", ignoreCase = true) }
+        val upstream = OkHttpDataSource.Factory(scopedClient)
+            .setDefaultRequestProperties(safeDefaultProps)
         return CacheDataSource.Factory()
             .setCache(getOrCreateCache())
             .setUpstreamDataSourceFactory(upstream)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    private fun buildOriginScopedClient(
+        sanitizedHeaders: Map<String, String>,
+        originUrl: String?,
+    ): okhttp3.OkHttpClient {
+        val cookieValue = sanitizedHeaders.entries
+            .firstOrNull { it.key.equals("Cookie", ignoreCase = true) }
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+        val originHttpUrl = originUrl?.toHttpUrlOrNull()
+        if (cookieValue == null || originHttpUrl == null) {
+            return httpClient.mediaStreamingOkHttpClient
+        }
+        val expectedHost = originHttpUrl.host.lowercase()
+        val expectedScheme = originHttpUrl.scheme.lowercase()
+        val expectedPort = originHttpUrl.port
+        return httpClient.mediaStreamingOkHttpClient.newBuilder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val reqUrl = req.url
+                val sameOrigin = reqUrl.scheme.equals(expectedScheme, ignoreCase = true) &&
+                    reqUrl.host.equals(expectedHost, ignoreCase = true) &&
+                    reqUrl.port == expectedPort
+                if (sameOrigin && req.header("Cookie") == null) {
+                    chain.proceed(req.newBuilder().header("Cookie", cookieValue).build())
+                } else {
+                    chain.proceed(req.newBuilder().removeHeader("Cookie").build())
+                }
+            }
+            .build()
     }
 
     fun isPlaybackActive(): Boolean =
@@ -301,7 +346,8 @@ class VideoPreloadManager(
 
     private suspend fun fetchPlaylistTextOnce(url: String, headers: Map<String, String>): String? {
         val safeUrl = UrlSecurity.validatePublicHttpsUrl(url) ?: return null
-        val sanitized = sanitizeHeaders(headers)
+        val sanitized = sanitizeHeaders(headers).filterKeys { !it.equals("Cookie", ignoreCase = true) }
+        val client = buildOriginScopedClient(sanitizeHeaders(headers), originUrl = safeUrl)
         val request = Request.Builder()
             .url(safeUrl)
             .apply {
@@ -311,7 +357,7 @@ class VideoPreloadManager(
             .build()
 
         return suspendCancellableCoroutine { cont ->
-            val call = httpClient.mediaStreamingOkHttpClient.newCall(request)
+            val call = client.newCall(request)
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
@@ -371,7 +417,7 @@ class VideoPreloadManager(
         }
 
         val length = if (allowPartialTruncation) maxBytes else androidx.media3.common.C.LENGTH_UNSET.toLong()
-        val dataSource = createPreloadDataSourceFactory(headers).createDataSource()
+        val dataSource = createPreloadDataSourceFactory(headers, originUrl = safeUrl).createDataSource()
         val dataSpec = DataSpec.Builder()
             .setUri(Uri.parse(safeUrl))
             .setPosition(0L)
@@ -408,14 +454,16 @@ class VideoPreloadManager(
 
     private suspend fun probeContentLengthIfKnown(url: String, headers: Map<String, String>): Long? {
         val safeUrl = UrlSecurity.validatePublicHttpsUrl(url) ?: return null
-        val sanitized = sanitizeHeaders(headers)
+        val sanitizedFull = sanitizeHeaders(headers)
+        val sanitized = sanitizedFull.filterKeys { !it.equals("Cookie", ignoreCase = true) }
+        val client = buildOriginScopedClient(sanitizedFull, originUrl = safeUrl)
         val request = Request.Builder()
             .url(safeUrl)
             .apply { sanitized.forEach { (k, v) -> header(k, v) } }
             .head()
             .build()
         return suspendCancellableCoroutine { cont ->
-            val call = httpClient.mediaStreamingOkHttpClient.newCall(request)
+            val call = client.newCall(request)
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {

@@ -140,7 +140,11 @@ class SettingsViewModel(
             _isDeletingAccount.value = true
             _deleteAccountError.value = null
             try {
-                val activeUser = Firebase.auth.currentUser
+                val activeUser = if (com.example.ui.auth.isFirebaseConfigured(context)) {
+                    runCatching { Firebase.auth.currentUser }.getOrNull()
+                } else {
+                    null
+                }
                 if (activeUser != null) {
                     val uid = activeUser.uid
                     val reauthResult = reauthenticateWithGoogle(context, credentialManager, activeUser)

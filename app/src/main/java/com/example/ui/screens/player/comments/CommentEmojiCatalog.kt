@@ -1,6 +1,5 @@
 package com.example.ui.screens.player.comments
 
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -90,7 +89,7 @@ fun CommentEmojiPanel(
     backdropLayer: GraphicsLayer? = null,
     backdropOriginInWindow: Offset = Offset.Unspecified,
 ) {
-    val supportsRealtimeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val supportsRealtimeBlur = com.example.ui.theme.rememberSupportsRealtimeBlur()
     var panelOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
     var selectedCategoryId by remember { mutableStateOf(COMMENT_EMOJI_CATEGORIES.first().id) }
     val activeCategory = remember(selectedCategoryId) {

@@ -1,5 +1,7 @@
 package com.example.ui.screens.player
 
+import android.os.SystemClock
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -45,7 +47,10 @@ data class PlayerUiState(
     val shouldAutoPlayOnLoad: Boolean = true,
     val seekSeconds: Int = 10,
     val autoPlayNext: Boolean = true,
+    val autoNextCancelled: Boolean = false,
+    val nextEpisodeNumber: Int? = null,
     val errorMessage: String? = null,
+    val waitingForNetwork: Boolean = false,
 )
 
 class PlayerViewModel(
@@ -55,7 +60,11 @@ class PlayerViewModel(
     previewPosterUrl: String?,
     initialCategoryId: Int,
     val repository: AnimeRepository,
+    private val savedStateHandle: SavedStateHandle? = null,
 ) : ViewModel() {
+
+    private val restoredEpisode: Int =
+        savedStateHandle?.get<Int>(STATE_KEY_EPISODE)?.takeIf { it > 0 } ?: initialEpisode
 
     @Volatile
     private var resolvedAnimeTitle: String = previewTitle?.trim().takeUnless { it.isNullOrEmpty() }
@@ -69,7 +78,7 @@ class PlayerViewModel(
 
     private val _uiState = MutableStateFlow(
         PlayerUiState(
-            episodeNumber = initialEpisode,
+            episodeNumber = restoredEpisode,
             displayTitle = resolvedAnimeTitle,
             displayPosterUrl = resolvedPosterUrl,
             displayCategoryId = resolvedCategoryId,
@@ -79,8 +88,9 @@ class PlayerViewModel(
 
     private val failedUrlsThisSession: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val probedCapturedUrlsThisSession: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private val inMemoryEpisodePositions: ConcurrentHashMap<Int, Long> = ConcurrentHashMap()
-    private val inMemoryEpisodeDurations: ConcurrentHashMap<Int, Long> = ConcurrentHashMap()
+    private val progressTracker = ProgressTracker()
+    private val autoNextController = AutoNextController()
+
     private var preferredServerName: String = "HLS"
     private var prewarmedNextEpisode: Int? = null
     private var prewarmedAlternateAudioForEpisode: Int? = null
@@ -88,20 +98,115 @@ class PlayerViewModel(
     private var activePlaybackAccumulatedMs: Long = 0L
     private var probeJob: Job? = null
     private var captureVerifyJob: Job? = null
+    private var currentPrimaryWaitStartedMonoMs: Long = 0L
 
-    private val telemetryLock = Any()
-    private var activeSessionId: Long? = null
-    private var activeSessionStartMs: Long = 0L
-    private var activeSessionWatchedMs: Long = 0L
-    private var activeSessionSpeed: Float = 1.0f
-    private var activeSessionEpisode: Int = initialEpisode
-    private var lastTelemetryFlushMs: Long = 0L
-    private var inFlightInsertToken: Long? = null
-    private var nextInsertToken: Long = 0L
+    private val sessionTracker = PlaybackSessionTracker(
+        monotonicMs = { safeMonotonicMs() },
+        wallClockMs = { System.currentTimeMillis() },
+        persistSegment = { write ->
+            var savedId: Long? = null
+            val latch = kotlinx.coroutines.CompletableDeferred<Long?>()
+            repository.flushPlaybackSessionAsync(
+                existingSessionId = write.existingSessionId,
+                slug = slug,
+                animeTitle = resolvedAnimeTitle,
+                posterUrl = resolvedPosterUrl,
+                categoryId = resolvedCategoryId,
+                episodeNumber = write.episode,
+                startedAtMs = write.startedAtMs,
+                endedAtMs = write.endedAtMs,
+                watchedDurationMs = write.watchedDurationMs,
+                playbackSpeed = write.playbackSpeed,
+                syncToCloud = write.syncToCloud,
+                onComplete = { insertedId ->
+                    latch.complete(insertedId)
+                },
+            )
+            savedId = latch.await()
+            PlayerLogger.d(
+                "session_flush",
+                mapOf(
+                    "episode" to write.episode,
+                    "sessionId" to savedId,
+                    "watchedMs" to write.watchedDurationMs,
+                    "sync" to write.syncToCloud,
+                ),
+            )
+            savedId
+        },
+    )
 
     init {
-        loadEpisode(initialEpisode)
+        loadEpisode(restoredEpisode)
         loadEpisodesList()
+    }
+
+    fun setPlaybackSessionActive(active: Boolean) {
+        repository.setPlaybackSessionActive(active)
+    }
+
+    fun setActivePlaybackUrl(streamUrl: String?) {
+        repository.setActivePlaybackUrl(streamUrl)
+    }
+
+    fun createPlaybackDataSourceFactory(headers: Map<String, String>, originUrl: String?) =
+        repository.videoPreloadManager.createPlaybackDataSourceFactory(headers, originUrl)
+
+    fun currentPositionMsFor(episodeNumber: Int = _uiState.value.episodeNumber): Long {
+        val tracked = progressTracker.getPositionMs(episodeNumber)
+        return if (tracked > 0L) tracked else _uiState.value.savedPositionMs
+    }
+
+    fun isResumePending(episodeNumber: Int = _uiState.value.episodeNumber): Boolean =
+        progressTracker.isResumePending(episodeNumber)
+
+    fun clearPendingResume(episodeNumber: Int = _uiState.value.episodeNumber) {
+        progressTracker.clearPendingResume(episodeNumber)
+    }
+
+    fun cancelAutoNext() {
+        autoNextController.cancelCurrent()
+        _uiState.update { it.copy(autoNextCancelled = true) }
+        PlayerLogger.d("auto_next_cancelled", mapOf("episode" to _uiState.value.episodeNumber))
+    }
+
+    fun evaluateAutoNext(
+        positionMs: Long,
+        durationMs: Long,
+        ended: Boolean,
+        isEmbedMode: Boolean = false,
+    ): AutoNextState {
+        val state = _uiState.value
+        val isMainContent = if (isEmbedMode) {
+            durationMs >= ProgressTracker.DEFAULT_MIN_MAIN_CONTENT_DURATION_MS
+        } else {
+            durationMs >= AutoNextController.MIN_MAIN_CONTENT_DURATION_MS
+        }
+        return autoNextController.evaluate(
+            currentEpisodeNumber = state.episodeNumber,
+            episodes = state.episodes,
+            autoPlayNext = state.autoPlayNext,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            ended = ended,
+            isMainContent = isMainContent,
+        )
+    }
+
+    fun advanceToNextEpisodeIfAvailable(): Boolean {
+        val state = _uiState.value
+        if (state.autoNextCancelled || !state.autoPlayNext) return false
+        val nextEp = AutoNextController.findNextEpisodeNumber(state.episodes, state.episodeNumber)
+            ?: return false
+        PlayerLogger.i("auto_next_execute", mapOf("from" to state.episodeNumber, "to" to nextEp))
+        loadEpisode(nextEp)
+        return true
+    }
+
+    fun setWaitingForNetwork(waiting: Boolean) {
+        _uiState.update { st ->
+            if (st.waitingForNetwork == waiting) st else st.copy(waitingForNetwork = waiting)
+        }
     }
 
     private fun loadEpisodesList() {
@@ -111,12 +216,14 @@ class PlayerViewModel(
                 if (detail.title.isNotBlank()) resolvedAnimeTitle = detail.title
                 if (detail.posterUrl.isNotBlank()) resolvedPosterUrl = detail.posterUrl
                 if (detail.categoryId > 0) resolvedCategoryId = detail.categoryId
-                _uiState.update {
-                    it.copy(
+                _uiState.update { st ->
+                    val mergedEpisodes = if (detail.episodes.isNotEmpty()) detail.episodes else st.episodes
+                    st.copy(
                         displayTitle = resolvedAnimeTitle,
                         displayPosterUrl = resolvedPosterUrl,
                         displayCategoryId = resolvedCategoryId,
-                        episodes = if (detail.episodes.isNotEmpty()) detail.episodes else it.episodes,
+                        episodes = mergedEpisodes,
+                        nextEpisodeNumber = AutoNextController.findNextEpisodeNumber(mergedEpisodes, st.episodeNumber),
                     )
                 }
             }
@@ -131,88 +238,104 @@ class PlayerViewModel(
         repository.setActivePlaybackUrl(null)
         failedUrlsThisSession.clear()
         probedCapturedUrlsThisSession.clear()
+        autoNextController.resetForEpisode(episodeNumber)
+        savedStateHandle?.set(STATE_KEY_EPISODE, episodeNumber)
         prewarmedNextEpisode = null
         prewarmedAlternateAudioForEpisode = null
         embedActiveAccumulatedMs = 0L
         activePlaybackAccumulatedMs = 0L
-        synchronized(telemetryLock) {
-            activeSessionEpisode = episodeNumber
+        currentPrimaryWaitStartedMonoMs = safeMonotonicMs()
+
+        // Actualiza episodeNumber inmediatamente para evitar UI desfasada (M24)
+        _uiState.update { st ->
+            st.copy(
+                episodeNumber = episodeNumber,
+                isLoadingSources = true,
+                isProbingServers = false,
+                preparedServers = emptyList(),
+                resolvedPlayback = null,
+                selectedSource = null,
+                presentationMode = PlayerPresentationMode.IFRAME_WITH_HUD,
+                capturedNativeCandidate = null,
+                useDirectIframeTouch = false,
+                failoverNotice = null,
+                autoNextCancelled = false,
+                nextEpisodeNumber = AutoNextController.findNextEpisodeNumber(st.episodes, episodeNumber),
+                waitingForNetwork = false,
+                errorMessage = null,
+            )
         }
 
-        probeJob = viewModelScope.launch {
-            val settings = repository.settingsFlow.first()
-            preferredServerName = settings.preferredServer
-            val dbSavedPos = repository.getSavedPositionMs(slug, episodeNumber)
-            val memSavedPos = inMemoryEpisodePositions[episodeNumber] ?: 0L
-            val savedPos = if (memSavedPos > 0L) memSavedPos else dbSavedPos
-            if (savedPos > 0L) {
-                inMemoryEpisodePositions[episodeNumber] = savedPos
-            }
+        PlayerLogger.i("player_load", mapOf("slug" to slug, "episode" to episodeNumber, "bypassCache" to bypassCache))
 
-            if (!bypassCache) {
-                val cachedSources = repository.getCachedEpisodeSources(slug, episodeNumber)
-                if (cachedSources != null) {
-                    val audio = resolvePreferredAudio(cachedSources, settings.preferredAudio)
-                    val cachedPrepared = repository.getCachedPreparedServers(
-                        slug = slug,
-                        episodeNumber = episodeNumber,
-                        audio = audio,
-                        preferredServer = settings.preferredServer,
-                    )
-                    val instantPlayable = cachedPrepared?.let {
-                        pickBestPlayable(it, settings.preferredServer, allowLastResortNow = true)
-                    }
-                    if (cachedPrepared != null && instantPlayable != null) {
-                        repository.setActivePlaybackUrl(
-                            (instantPlayable.playback as? ResolvedPlayback.DirectStream)?.streamUrl,
+        probeJob = viewModelScope.launch {
+            try {
+                val settings = repository.settingsFlow.first()
+                preferredServerName = settings.preferredServer
+                val dbSavedPos = repository.getSavedPositionMs(slug, episodeNumber)
+                val memSavedPos = progressTracker.getPositionMs(episodeNumber)
+                val savedPos = if (memSavedPos > 0L) memSavedPos else dbSavedPos
+                if (savedPos > 0L) {
+                    progressTracker.seedFromStorage(episodeNumber, savedPos)
+                }
+
+                if (!bypassCache) {
+                    val cachedSources = repository.getCachedEpisodeSources(slug, episodeNumber)
+                    if (cachedSources != null) {
+                        val audio = resolvePreferredAudio(cachedSources, settings.preferredAudio)
+                        val cachedPrepared = repository.getCachedPreparedServers(
+                            slug = slug,
+                            episodeNumber = episodeNumber,
+                            audio = audio,
+                            preferredServer = settings.preferredServer,
                         )
-                        _uiState.update {
-                            it.copy(
-                                episodeNumber = episodeNumber,
-                                isLoadingSources = false,
-                                isProbingServers = false,
-                                sources = cachedSources,
-                                selectedAudio = audio,
-                                preparedServers = cachedPrepared,
-                                selectedSource = instantPlayable.source,
-                                resolvedPlayback = instantPlayable.playback,
-                                presentationMode = defaultModeFor(instantPlayable.playback),
-                                capturedNativeCandidate = null,
-                                useDirectIframeTouch = false,
-                                failoverNotice = null,
-                                savedPositionMs = savedPos,
-                                shouldAutoPlayOnLoad = true,
-                                seekSeconds = settings.seekSeconds,
-                                autoPlayNext = settings.autoPlayNext,
-                                errorMessage = null,
-                            )
+                        val overlaidCached = cachedPrepared?.let(::overlaySessionFailures)
+                        val instantPlayable = overlaidCached?.let {
+                            pickBestPlayable(it, settings.preferredServer, allowLastResortNow = true)
                         }
-                        return@launch
+                        if (overlaidCached != null && instantPlayable != null) {
+                            repository.setActivePlaybackUrl(
+                                (instantPlayable.playback as? ResolvedPlayback.DirectStream)?.streamUrl,
+                            )
+                            _uiState.update {
+                                it.copy(
+                                    episodeNumber = episodeNumber,
+                                    isLoadingSources = false,
+                                    isProbingServers = false,
+                                    sources = cachedSources,
+                                    selectedAudio = audio,
+                                    preparedServers = overlaidCached,
+                                    selectedSource = instantPlayable.source,
+                                    resolvedPlayback = instantPlayable.playback,
+                                    presentationMode = defaultModeFor(instantPlayable.playback),
+                                    capturedNativeCandidate = null,
+                                    useDirectIframeTouch = false,
+                                    failoverNotice = null,
+                                    savedPositionMs = savedPos,
+                                    shouldAutoPlayOnLoad = true,
+                                    seekSeconds = settings.seekSeconds,
+                                    autoPlayNext = settings.autoPlayNext,
+                                    errorMessage = null,
+                                )
+                            }
+                            PlayerLogger.i(
+                                "server_selected",
+                                mapOf("episode" to episodeNumber, "server" to instantPlayable.source.server, "cached" to true),
+                            )
+                            return@launch
+                        }
                     }
                 }
-            }
 
-            _uiState.update {
-                it.copy(
-                    episodeNumber = episodeNumber,
-                    isLoadingSources = true,
-                    isProbingServers = false,
-                    preparedServers = emptyList(),
-                    resolvedPlayback = null,
-                    selectedSource = null,
-                    presentationMode = PlayerPresentationMode.IFRAME_WITH_HUD,
-                    capturedNativeCandidate = null,
-                    useDirectIframeTouch = false,
-                    failoverNotice = null,
-                    savedPositionMs = savedPos,
-                    shouldAutoPlayOnLoad = true,
-                    seekSeconds = settings.seekSeconds,
-                    autoPlayNext = settings.autoPlayNext,
-                    errorMessage = null,
-                )
-            }
+                _uiState.update {
+                    it.copy(
+                        savedPositionMs = savedPos,
+                        shouldAutoPlayOnLoad = true,
+                        seekSeconds = settings.seekSeconds,
+                        autoPlayNext = settings.autoPlayNext,
+                    )
+                }
 
-            try {
                 val epSources = repository.fetchEpisodeSources(slug, episodeNumber, bypassCache = bypassCache)
                 val audio = resolvePreferredAudio(epSources, settings.preferredAudio)
                 val embeds = epSources.embedsFor(audio)
@@ -246,6 +369,7 @@ class PlayerViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
+                PlayerLogger.e("player_load_error", mapOf("episode" to episodeNumber), err)
                 _uiState.update {
                     it.copy(
                         isLoadingSources = false,
@@ -280,6 +404,7 @@ class PlayerViewModel(
         probedCapturedUrlsThisSession.clear()
         embedActiveAccumulatedMs = 0L
         activePlaybackAccumulatedMs = 0L
+        currentPrimaryWaitStartedMonoMs = safeMonotonicMs()
         val preservedPos = resolvePreservedPosition(state.episodeNumber, currentPositionMs)
 
         val cachedPrepared = repository.getCachedPreparedServers(
@@ -287,7 +412,7 @@ class PlayerViewModel(
             episodeNumber = state.episodeNumber,
             audio = audio,
             preferredServer = preferredServerName,
-        )
+        )?.let(::overlaySessionFailures)
         val instantPlayable = cachedPrepared?.let {
             pickBestPlayable(it, preferredServerName, allowLastResortNow = true)
         }
@@ -337,6 +462,20 @@ class PlayerViewModel(
         }
     }
 
+    private fun overlaySessionFailures(entries: List<PreparedServerEntry>): List<PreparedServerEntry> {
+        if (failedUrlsThisSession.isEmpty()) return entries
+        return entries.map { entry ->
+            if (entry.source.url in failedUrlsThisSession) {
+                entry.copy(
+                    healthState = ServerHealthState.UNHEALTHY,
+                    healthScore = 0f,
+                )
+            } else {
+                entry
+            }
+        }
+    }
+
     private suspend fun prepareAudioServers(
         episodeNumber: Int,
         audio: AudioTrackType,
@@ -344,24 +483,27 @@ class PlayerViewModel(
         bypassCache: Boolean,
         attemptedTracks: Set<AudioTrackType> = setOf(audio),
     ) {
-        val finalList = repository.prepareServersParallel(
+        val rawFinalList = repository.prepareServersParallel(
             slug = slug,
             episodeNumber = episodeNumber,
             audio = audio,
             sources = embeds,
             bypassCache = bypassCache,
-        ) { progressive ->
+        ) { rawProgressive ->
+            val progressive = overlaySessionFailures(rawProgressive)
+            val waitedLongEnough = (safeMonotonicMs() - currentPrimaryWaitStartedMonoMs) >= PRIMARY_WAIT_TIMEOUT_MS
             val bestPlayable = pickBestPlayable(
                 entries = progressive,
                 preferredServer = preferredServerName,
-                allowLastResortNow = false,
+                allowLastResortNow = waitedLongEnough,
             )
 
+            var newlySelectedDirectUrl: String? = null
+            var didSelect = false
             _uiState.update { st ->
                 if (st.resolvedPlayback == null && bestPlayable != null) {
-                    repository.setActivePlaybackUrl(
-                        (bestPlayable.playback as? ResolvedPlayback.DirectStream)?.streamUrl,
-                    )
+                    newlySelectedDirectUrl = (bestPlayable.playback as? ResolvedPlayback.DirectStream)?.streamUrl
+                    didSelect = true
                     st.copy(
                         preparedServers = progressive,
                         selectedSource = bestPlayable.source,
@@ -372,8 +514,16 @@ class PlayerViewModel(
                     st.copy(preparedServers = progressive)
                 }
             }
+            if (didSelect) {
+                repository.setActivePlaybackUrl(newlySelectedDirectUrl)
+                PlayerLogger.i(
+                    "server_selected",
+                    mapOf("episode" to episodeNumber, "server" to bestPlayable?.source?.server, "progressive" to true),
+                )
+            }
         }
 
+        val finalList = overlaySessionFailures(rawFinalList)
         val current = _uiState.value
         if (current.resolvedPlayback == null) {
             val best = pickBestPlayable(
@@ -398,6 +548,10 @@ class PlayerViewModel(
                         errorMessage = null,
                     )
                 }
+                PlayerLogger.i(
+                    "server_selected",
+                    mapOf("episode" to episodeNumber, "server" to best.source.server, "progressive" to false),
+                )
             } else {
                 val altAudio = if (audio == AudioTrackType.SUB) AudioTrackType.DUB else AudioTrackType.SUB
                 val altEmbeds = current.sources?.embedsFor(altAudio).orEmpty()
@@ -461,7 +615,6 @@ class PlayerViewModel(
             return if (waitingHigherPrimary) null else bestPrimary
         }
 
-        // UPNShare es siempre última opción: nunca se auto-selecciona mientras queden servidores primarios sondeando
         val primaryStillProbing = entries.any {
             !ServerPriority.isLastResortServer(it.source) && it.healthState == ServerHealthState.PROBING
         }
@@ -481,12 +634,16 @@ class PlayerViewModel(
         captureVerifyJob?.cancel()
         repository.cancelPendingVideoPreloads()
         failedUrlsThisSession.remove(entry.source.url)
+        probedCapturedUrlsThisSession.clear()
         embedActiveAccumulatedMs = 0L
         activePlaybackAccumulatedMs = 0L
         repository.setActivePlaybackUrl(
             (playback as? ResolvedPlayback.DirectStream)?.streamUrl,
         )
         val preservedPos = resolvePreservedPosition(_uiState.value.episodeNumber, currentPositionMs)
+        if (preservedPos > ProgressTracker.RESUME_GUARD_THRESHOLD_MS) {
+            progressTracker.seedFromStorage(_uiState.value.episodeNumber, preservedPos)
+        }
         _uiState.update {
             it.copy(
                 selectedSource = entry.source,
@@ -496,17 +653,30 @@ class PlayerViewModel(
                 useDirectIframeTouch = false,
                 savedPositionMs = preservedPos,
                 failoverNotice = null,
+                waitingForNetwork = false,
                 errorMessage = null,
             )
         }
+        PlayerLogger.i(
+            "server_selected",
+            mapOf("episode" to _uiState.value.episodeNumber, "server" to entry.source.server, "manual" to true),
+        )
     }
 
     fun onPassiveStreamDetected(observed: WebEmbedStreamObserver.ObservedMediaRequest) {
         val state = _uiState.value
         val activeSource = state.selectedSource ?: return
         if (state.resolvedPlayback !is ResolvedPlayback.WebEmbed) return
+        if (!NativeModeAllowlist.isAllowed(activeSource.url)) return
         if (observed.streamUrl in failedUrlsThisSession) return
         if (!probedCapturedUrlsThisSession.add(observed.streamUrl)) return
+
+        val isMaster = observed.streamUrl.contains("master", ignoreCase = true)
+        val existing = state.capturedNativeCandidate
+        if (existing != null && existing.isMasterPlaylist && !isMaster) {
+            // No reemplazar un master playlist ya verificado con una playlist de variante
+            return
+        }
 
         captureVerifyJob?.cancel()
         captureVerifyJob = viewModelScope.launch {
@@ -517,18 +687,31 @@ class PlayerViewModel(
             )
             if (probe.isReachable) {
                 val resolvedUrl = probe.finalUrl.ifBlank { observed.streamUrl }
-                // No precargamos segmentos mientras el WebView reproduce activamente para evitar doble consumo
                 val latest = _uiState.value
+                val latestCandidate = latest.capturedNativeCandidate
+                val wouldDowngradeMaster = latestCandidate != null &&
+                    latestCandidate.isMasterPlaylist && !isMaster
                 if (latest.selectedSource?.url == activeSource.url &&
-                    latest.resolvedPlayback is ResolvedPlayback.WebEmbed
+                    latest.resolvedPlayback is ResolvedPlayback.WebEmbed &&
+                    !wouldDowngradeMaster
                 ) {
                     val candidate = CapturedStreamCandidate(
                         streamUrl = resolvedUrl,
                         isHls = observed.isHls,
                         headers = observed.headers,
                         source = activeSource,
+                        isMasterPlaylist = isMaster,
                     )
                     _uiState.update { it.copy(capturedNativeCandidate = candidate) }
+                    PlayerLogger.d(
+                        "stream_captured",
+                        mapOf(
+                            "url" to resolvedUrl,
+                            "hls" to observed.isHls,
+                            "master" to isMaster,
+                            "headers" to PlayerLogger.redactHeaders(observed.headers),
+                        ),
+                    )
                 }
             }
         }
@@ -545,6 +728,7 @@ class PlayerViewModel(
                 presentationMode = PlayerPresentationMode.NATIVE_WITH_HUD,
                 savedPositionMs = preservedPos,
                 useDirectIframeTouch = false,
+                failoverNotice = "Modo nativo: los subtítulos del iframe pueden no estar disponibles",
             )
         }
     }
@@ -571,12 +755,22 @@ class PlayerViewModel(
         statusCode: Int = 404,
         currentPositionMs: Long = 0L,
         expectedSourceUrl: String? = null,
+        penalizeServer: Boolean = true,
     ) {
         val state = _uiState.value
-        // Evita que un error o timeout tardío de un servidor anterior derribe al servidor recién elegido
         if (expectedSourceUrl != null && state.selectedSource?.url != expectedSourceUrl) {
             return
         }
+        PlayerLogger.w(
+            "playback_error",
+            mapOf(
+                "episode" to state.episodeNumber,
+                "server" to state.selectedSource?.server,
+                "status" to statusCode,
+                "penalize" to penalizeServer,
+                "reason" to reason,
+            ),
+        )
         val preservedPos = resolvePreservedPosition(state.episodeNumber, currentPositionMs)
         val activeCandidate = state.capturedNativeCandidate
         if (state.presentationMode == PlayerPresentationMode.NATIVE_WITH_HUD &&
@@ -590,14 +784,13 @@ class PlayerViewModel(
                     presentationMode = PlayerPresentationMode.IFRAME_WITH_HUD,
                     capturedNativeCandidate = null,
                     savedPositionMs = preservedPos,
-                    failoverNotice = "Flujo nativo expiró → continuando en Iframe",
+                    failoverNotice = "Flujo nativo falló → continuando en Iframe",
                     errorMessage = null,
                 )
             }
             return
         }
 
-        // Si el iframe falló/timeout pero ya se había capturado un stream nativo válido, conmutar a Nativo primero
         if (state.presentationMode == PlayerPresentationMode.IFRAME_WITH_HUD &&
             state.resolvedPlayback is ResolvedPlayback.WebEmbed &&
             activeCandidate != null &&
@@ -618,10 +811,12 @@ class PlayerViewModel(
         }
 
         val failed = state.selectedSource ?: return
-        failedUrlsThisSession.add(failed.url)
+        if (penalizeServer) {
+            failedUrlsThisSession.add(failed.url)
+        }
 
-        val invalidateInCache = statusCode == 404 || statusCode == 410
-        val isSoftTimeout = statusCode == 408 && !invalidateInCache
+        val invalidateInCache = penalizeServer && (statusCode == 404 || statusCode == 410)
+        val isSoftTimeout = !penalizeServer || (statusCode == 408 && !invalidateInCache)
         val updatedList = state.preparedServers.map { entry ->
             if (entry.source.url == failed.url) {
                 if (isSoftTimeout) {
@@ -632,15 +827,19 @@ class PlayerViewModel(
                     }
                     entry.copy(
                         healthState = if (entry.playback != null) keptState else ServerHealthState.UNHEALTHY,
-                        statusCode = statusCode,
-                        healthScore = (entry.healthScore * 0.6f).coerceAtLeast(0.15f),
-                        diagnosticNote = "Lento / tiempo agotado ($reason)",
+                        statusCode = statusCode.takeIf { it > 0 },
+                        healthScore = if (penalizeServer) {
+                            (entry.healthScore * 0.6f).coerceAtLeast(0.15f)
+                        } else {
+                            entry.healthScore
+                        },
+                        diagnosticNote = if (penalizeServer) "Lento / tiempo agotado ($reason)" else reason,
                     )
                 } else {
                     entry.copy(
                         playback = null,
                         healthState = ServerHealthState.UNHEALTHY,
-                        statusCode = statusCode,
+                        statusCode = statusCode.takeIf { it > 0 },
                         healthScore = 0f,
                         diagnosticNote = reason,
                     )
@@ -657,6 +856,7 @@ class PlayerViewModel(
         )
         if (nextHealthy != null) {
             repository.cancelPendingVideoPreloads()
+            probedCapturedUrlsThisSession.clear()
             repository.setActivePlaybackUrl(
                 (nextHealthy.playback as? ResolvedPlayback.DirectStream)?.streamUrl,
             )
@@ -675,6 +875,10 @@ class PlayerViewModel(
                     errorMessage = null,
                 )
             }
+            PlayerLogger.i(
+                "failover",
+                mapOf("from" to failed.server, "to" to nextHealthy.source.server, "status" to statusCode),
+            )
         } else {
             repository.setActivePlaybackUrl(null)
             _uiState.update {
@@ -689,16 +893,18 @@ class PlayerViewModel(
             }
         }
 
-        viewModelScope.launch {
-            repository.reportServerFailure(
-                slug = slug,
-                episodeNumber = state.episodeNumber,
-                audio = state.selectedAudio,
-                source = failed,
-                statusCode = statusCode,
-                reason = reason,
-                invalidatePlaybackInCache = invalidateInCache,
-            )
+        if (penalizeServer) {
+            viewModelScope.launch {
+                repository.reportServerFailure(
+                    slug = slug,
+                    episodeNumber = state.episodeNumber,
+                    audio = state.selectedAudio,
+                    source = failed,
+                    statusCode = statusCode,
+                    reason = reason,
+                    invalidatePlaybackInCache = invalidateInCache,
+                )
+            }
         }
     }
 
@@ -735,7 +941,8 @@ class PlayerViewModel(
 
     fun checkPrewarmNextEpisode(positionMs: Long, durationMs: Long) {
         if (durationMs <= 0L) return
-        val nextEp = _uiState.value.episodeNumber + 1
+        val state = _uiState.value
+        val nextEp = AutoNextController.findNextEpisodeNumber(state.episodes, state.episodeNumber) ?: return
         if (prewarmedNextEpisode == nextEp) return
         if (positionMs >= (durationMs * 0.75f)) {
             triggerPrewarmNextEpisode(nextEp)
@@ -747,7 +954,8 @@ class PlayerViewModel(
         if (deltaMs in 1L..10_000L) {
             embedActiveAccumulatedMs += deltaMs
             if (embedActiveAccumulatedMs >= 180_000L) {
-                val nextEp = _uiState.value.episodeNumber + 1
+                val state = _uiState.value
+                val nextEp = AutoNextController.findNextEpisodeNumber(state.episodes, state.episodeNumber) ?: return
                 if (prewarmedNextEpisode != nextEp) {
                     triggerPrewarmNextEpisode(nextEp)
                 }
@@ -770,163 +978,36 @@ class PlayerViewModel(
             maybePrewarmAlternateAudio()
         }
         val currentEp = _uiState.value.episodeNumber
-        val now = System.currentTimeMillis()
-        var pendingFlushSnapshot: TelemetryFlushSnapshot? = null
-        var periodicFlushSnapshot: TelemetryFlushSnapshot? = null
-
-        synchronized(telemetryLock) {
-            if (activeSessionEpisode != currentEp || (activeSessionWatchedMs > 0L && kotlin.math.abs(activeSessionSpeed - playbackSpeed) > 0.01f)) {
-                pendingFlushSnapshot = captureTelemetrySnapshotLocked(now, resetAfter = true)
-                activeSessionEpisode = currentEp
-            }
-
-            if (activeSessionStartMs == 0L) {
-                activeSessionStartMs = now
-                activeSessionSpeed = playbackSpeed
-                lastTelemetryFlushMs = now
-            }
-
-            activeSessionWatchedMs += deltaMs
-            activeSessionSpeed = playbackSpeed
-
-            if (activeSessionWatchedMs >= 1_000L && (now - lastTelemetryFlushMs) >= 10_000L && inFlightInsertToken == null) {
-                lastTelemetryFlushMs = now
-                periodicFlushSnapshot = captureTelemetrySnapshotLocked(now, resetAfter = false)
-            }
+        viewModelScope.launch {
+            sessionTracker.onTick(currentEp, deltaMs, playbackSpeed)
         }
-
-        pendingFlushSnapshot?.let { dispatchTelemetrySnapshot(it) }
-        periodicFlushSnapshot?.let { dispatchTelemetrySnapshot(it) }
     }
 
     fun flushTelemetry(resetSegment: Boolean = false) {
-        val now = System.currentTimeMillis()
-        val snapshot = synchronized(telemetryLock) {
-            captureTelemetrySnapshotLocked(now, resetAfter = resetSegment)
+        viewModelScope.launch {
+            sessionTracker.flush(resetSegment)
         }
-        snapshot?.let { dispatchTelemetrySnapshot(it) }
     }
 
-    private data class TelemetryFlushSnapshot(
-        val episode: Int,
-        val sessionId: Long?,
-        val startMs: Long,
-        val endedAtMs: Long,
-        val watchedMs: Long,
-        val speed: Float,
-        val resetAfter: Boolean,
-        val insertToken: Long?,
-    )
-
-    private fun captureTelemetrySnapshotLocked(
-        now: Long,
-        resetAfter: Boolean,
-    ): TelemetryFlushSnapshot? {
-        val watchedMs = activeSessionWatchedMs
-        val startMs = activeSessionStartMs
-        val sessionId = activeSessionId
-        val speed = activeSessionSpeed
-        val ep = activeSessionEpisode
-
-        if (watchedMs < 1_000L || startMs <= 0L) {
-            if (resetAfter) {
-                activeSessionId = null
-                activeSessionStartMs = 0L
-                activeSessionWatchedMs = 0L
-                lastTelemetryFlushMs = 0L
-                inFlightInsertToken = null
-            }
-            return null
-        }
-
-        lastTelemetryFlushMs = now
-        val token = if (sessionId == null) {
-            val generated = ++nextInsertToken
-            if (!resetAfter) {
-                inFlightInsertToken = generated
-            }
-            generated
-        } else {
-            null
-        }
-        if (resetAfter) {
-            activeSessionId = null
-            activeSessionStartMs = 0L
-            activeSessionWatchedMs = 0L
-            lastTelemetryFlushMs = 0L
-            inFlightInsertToken = null
-        }
-        return TelemetryFlushSnapshot(
-            episode = ep,
-            sessionId = sessionId,
-            startMs = startMs,
-            endedAtMs = now,
-            watchedMs = watchedMs,
-            speed = speed,
-            resetAfter = resetAfter,
-            insertToken = token,
+    private fun resolvePreservedPosition(episodeNumber: Int, reportedPositionMs: Long): Long =
+        progressTracker.resolvePreservedPosition(
+            episodeNumber = episodeNumber,
+            reportedPositionMs = reportedPositionMs,
+            fallbackStatePositionMs = _uiState.value.savedPositionMs,
         )
-    }
-
-    private fun dispatchTelemetrySnapshot(snapshot: TelemetryFlushSnapshot) {
-        repository.flushPlaybackSessionAsync(
-            existingSessionId = snapshot.sessionId,
-            slug = slug,
-            animeTitle = resolvedAnimeTitle,
-            posterUrl = resolvedPosterUrl,
-            categoryId = resolvedCategoryId,
-            episodeNumber = snapshot.episode,
-            startedAtMs = snapshot.startMs,
-            endedAtMs = snapshot.endedAtMs,
-            watchedDurationMs = snapshot.watchedMs,
-            playbackSpeed = snapshot.speed,
-            syncToCloud = snapshot.resetAfter,
-            onComplete = { insertedId ->
-                synchronized(telemetryLock) {
-                    if (snapshot.insertToken != null && inFlightInsertToken == snapshot.insertToken) {
-                        inFlightInsertToken = null
-                    }
-                    if (!snapshot.resetAfter &&
-                        insertedId != null &&
-                        insertedId > 0L &&
-                        activeSessionStartMs == snapshot.startMs
-                    ) {
-                        activeSessionId = insertedId
-                    }
-                }
-            },
-        )
-    }
-
-    private fun resolvePreservedPosition(episodeNumber: Int, reportedPositionMs: Long): Long {
-        val memPos = inMemoryEpisodePositions[episodeNumber] ?: 0L
-        val statePos = _uiState.value.savedPositionMs
-        return when {
-            reportedPositionMs > 3_000L -> reportedPositionMs
-            memPos > 3_000L -> memPos
-            statePos > 3_000L -> statePos
-            else -> maxOf(reportedPositionMs, memPos, statePos).coerceAtLeast(0L)
-        }
-    }
 
     fun onLivePositionChanged(
         positionMs: Long,
         durationMs: Long = 0L,
         episodeNumber: Int = _uiState.value.episodeNumber,
+        isEmbedMode: Boolean = false,
     ) {
-        if (durationMs > 0L) {
-            inMemoryEpisodeDurations[episodeNumber] = durationMs
-        }
-        val safePos = positionMs.coerceAtLeast(0L)
-        val prevMem = inMemoryEpisodePositions[episodeNumber]
-            ?: if (_uiState.value.episodeNumber == episodeNumber) _uiState.value.savedPositionMs else 0L
-        // Evita que un reporte inicial de 0ms antes de completar el seek borre la posición real
-        if (safePos <= 2_000L && prevMem > 5_000L) {
-            return
-        }
-        if (safePos > 0L) {
-            inMemoryEpisodePositions[episodeNumber] = safePos
-        }
+        progressTracker.recordLivePosition(
+            episodeNumber = episodeNumber,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            isEmbedMode = isEmbedMode,
+        )
     }
 
     fun onExplicitSeek(
@@ -934,22 +1015,20 @@ class PlayerViewModel(
         durationMs: Long = 0L,
         episodeNumber: Int = _uiState.value.episodeNumber,
     ) {
-        val safePos = positionMs.coerceAtLeast(0L)
-        val effectiveDur = if (durationMs > 0L) {
-            inMemoryEpisodeDurations[episodeNumber] = durationMs
-            durationMs
-        } else {
-            inMemoryEpisodeDurations[episodeNumber] ?: 0L
-        }
-        inMemoryEpisodePositions[episodeNumber] = safePos
+        val clamped = progressTracker.recordExplicitSeek(
+            episodeNumber = episodeNumber,
+            positionMs = positionMs,
+            durationMs = durationMs,
+        )
         _uiState.update { st ->
-            if (st.episodeNumber == episodeNumber) st.copy(savedPositionMs = safePos) else st
+            if (st.episodeNumber == episodeNumber) st.copy(savedPositionMs = clamped) else st
         }
         persistProgress(
-            positionMs = safePos,
-            durationMs = effectiveDur,
+            positionMs = clamped,
+            durationMs = durationMs,
             allowResetToStart = true,
             episodeNumber = episodeNumber,
+            isEmbedMode = false,
         )
     }
 
@@ -958,22 +1037,16 @@ class PlayerViewModel(
         durationMs: Long,
         allowResetToStart: Boolean = false,
         episodeNumber: Int = _uiState.value.episodeNumber,
+        isEmbedMode: Boolean = false,
     ) {
         val safePos = positionMs.coerceAtLeast(0L)
+        if (!progressTracker.canPersist(episodeNumber, safePos, durationMs, allowResetToStart, isEmbedMode)) {
+            return
+        }
+        val effectiveDur = if (durationMs > 0L) durationMs else progressTracker.getDurationMs(episodeNumber)
         if (!allowResetToStart) {
-            if (safePos <= 0L) return
-            val knownPos = inMemoryEpisodePositions[episodeNumber]
-                ?: if (_uiState.value.episodeNumber == episodeNumber) _uiState.value.savedPositionMs else 0L
-            // Protege contra sobrescribir una posición válida (>5s) con un arranque temprano (<=2s)
-            if (safePos <= 2_000L && knownPos > 5_000L) return
+            progressTracker.recordLivePosition(episodeNumber, safePos, effectiveDur, isEmbedMode)
         }
-        val effectiveDur = if (durationMs > 0L) {
-            inMemoryEpisodeDurations[episodeNumber] = durationMs
-            durationMs
-        } else {
-            inMemoryEpisodeDurations[episodeNumber] ?: 0L
-        }
-        inMemoryEpisodePositions[episodeNumber] = safePos
         repository.saveWatchProgressAsync(
             slug = slug,
             animeTitle = resolvedAnimeTitle,
@@ -990,16 +1063,44 @@ class PlayerViewModel(
         repository.setActivePlaybackUrl(null)
         repository.cancelPendingVideoPreloads()
         val ep = _uiState.value.episodeNumber
-        val lastPos = inMemoryEpisodePositions[ep] ?: _uiState.value.savedPositionMs
-        val lastDur = inMemoryEpisodeDurations[ep] ?: 0L
-        if (lastPos > 1_000L) {
-            persistProgress(lastPos, lastDur, episodeNumber = ep)
+        val lastPos = progressTracker.getPositionMs(ep).takeIf { it > 0L } ?: _uiState.value.savedPositionMs
+        val lastDur = progressTracker.getDurationMs(ep)
+        if (lastPos > 1_000L && !progressTracker.isResumePending(ep)) {
+            repository.saveWatchProgressAsync(
+                slug = slug,
+                animeTitle = resolvedAnimeTitle,
+                posterUrl = resolvedPosterUrl,
+                categoryId = resolvedCategoryId,
+                episodeNumber = ep,
+                positionMs = lastPos,
+                durationMs = lastDur,
+            )
         }
-        flushTelemetry(resetSegment = true)
+        sessionTracker.capturePendingOnClear()?.let { write ->
+            repository.flushPlaybackSessionAsync(
+                existingSessionId = write.existingSessionId,
+                slug = slug,
+                animeTitle = resolvedAnimeTitle,
+                posterUrl = resolvedPosterUrl,
+                categoryId = resolvedCategoryId,
+                episodeNumber = write.episode,
+                startedAtMs = write.startedAtMs,
+                endedAtMs = write.endedAtMs,
+                watchedDurationMs = write.watchedDurationMs,
+                playbackSpeed = write.playbackSpeed,
+                syncToCloud = true,
+            )
+        }
         super.onCleared()
     }
 
     companion object {
+        private const val STATE_KEY_EPISODE = "active_episode"
+        private const val PRIMARY_WAIT_TIMEOUT_MS = 3_500L
+
+        private fun safeMonotonicMs(): Long =
+            runCatching { SystemClock.elapsedRealtime() }.getOrDefault(System.currentTimeMillis())
+
         fun factory(
             slug: String,
             episodeNumber: Int,

@@ -18,6 +18,7 @@ import kotlin.random.Random
 object WebEmbedBridge {
 
     const val CHANNEL_OBJECT_NAME = "koriPlayerChannel"
+    const val MAX_BRIDGE_MESSAGE_CHARS = 8_192
 
     sealed interface Command {
         data object Play : Command
@@ -27,6 +28,7 @@ object WebEmbedBridge {
         data class SeekTo(val positionSeconds: Float) : Command
         data class SetPlaybackRate(val rate: Float) : Command
         data class SetObjectFit(val cover: Boolean) : Command
+        data class SetControlsHidden(val hidden: Boolean) : Command
         data object Sync : Command
 
         fun toJsonString(): String = JSONObject().apply {
@@ -49,6 +51,10 @@ object WebEmbedBridge {
                 is SetObjectFit -> {
                     put("cmd", "setFit")
                     put("cover", cover)
+                }
+                is SetControlsHidden -> {
+                    put("cmd", "setControlsHidden")
+                    put("hidden", hidden)
                 }
                 Sync -> put("cmd", "sync")
             }
@@ -73,6 +79,7 @@ object WebEmbedBridge {
           var styleId = 'kori-hud-control-mask';
           var boundVideo = null;
           var styleInjected = false;
+          var controlsHiddenDesired = true;
           var desiredCover = false;
           var desiredRate = null;
           var pendingSeekSec = null;
@@ -81,7 +88,19 @@ object WebEmbedBridge {
           var isTop = false;
           try { isTop = (window === window.top); } catch (_) { isTop = false; }
 
+          function removeControlMask() {
+            var existing = document.getElementById(styleId);
+            if (existing && existing.parentNode) {
+              existing.parentNode.removeChild(existing);
+            }
+            styleInjected = false;
+          }
+
           function ensureStyleInjected() {
+            if (!controlsHiddenDesired) {
+              removeControlMask();
+              return false;
+            }
             if (styleInjected && document.getElementById(styleId)) return true;
             var root = document.head || document.documentElement;
             if (!root) return false;
@@ -260,12 +279,18 @@ object WebEmbedBridge {
             var cur = (hasVideo && isFinite(v.currentTime) && v.currentTime >= 0) ? v.currentTime : 0;
             var rate = (hasVideo && isFinite(v.playbackRate) && v.playbackRate > 0) ? v.playbackRate : 1.0;
             try {
+              var isPaused = !hasVideo ? true : !!v.paused;
+              var isEnded = !!(hasVideo && v.ended);
+              var isWaiting = !!(hasVideo && !v.paused && !v.ended && (v.readyState || 0) < 3);
               channel.postMessage(JSON.stringify({
                 type: 'state',
                 isTopFrame: isTop,
                 frameHref: String(location.href || ''),
                 hasVideo: hasVideo,
                 isPlaying: !!(hasVideo && !v.paused && !v.ended && v.readyState >= 2),
+                paused: isPaused,
+                waiting: isWaiting,
+                ended: isEnded,
                 currentTime: cur,
                 duration: dur,
                 bufferedEnd: bufferedEnd,
@@ -367,6 +392,17 @@ object WebEmbedBridge {
               case 'setFit':
                 desiredCover = !!data.cover;
                 if (v) applyVideoPreferences(v);
+                emitState(true);
+                break;
+              case 'setControlsHidden':
+                controlsHiddenDesired = !!data.hidden;
+                if (controlsHiddenDesired) {
+                  ensureStyleInjected();
+                  if (v && v.controls) v.controls = false;
+                } else {
+                  removeControlMask();
+                  if (v) v.controls = true;
+                }
                 emitState(true);
                 break;
               case 'sync':
@@ -477,6 +513,11 @@ object WebEmbedBridge {
               else if (d.cmd === 'seekTo' && isFinite(d.time)) { v.currentTime = Math.max(0, d.time); }
               else if (d.cmd === 'setRate' && isFinite(d.rate)) { v.playbackRate = d.rate; }
               else if (d.cmd === 'setFit') { v.style.objectFit = d.cover ? 'cover' : 'contain'; }
+              else if (d.cmd === 'setControlsHidden') {
+                v.controls = !d.hidden;
+                var s = document.getElementById('kori-hud-control-mask');
+                if (!d.hidden && s && s.parentNode) { s.parentNode.removeChild(s); }
+              }
             })();
         """.trimIndent()
     }
@@ -502,7 +543,7 @@ object WebEmbedBridge {
         if (!UrlSecurity.isPublicHttpsUrl(origin)) {
             return null
         }
-        val text = rawMessage?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val text = rawMessage?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_BRIDGE_MESSAGE_CHARS } ?: return null
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return null
         val isTopFrame = json.optBoolean("isTopFrame", false)
         val frameHref = json.optString("frameHref", "")
@@ -514,6 +555,9 @@ object WebEmbedBridge {
             "state" -> {
                 val hasVideo = json.optBoolean("hasVideo", false)
                 val isPlaying = json.optBoolean("isPlaying", false)
+                val isEnded = json.optBoolean("ended", false)
+                val isPaused = if (json.has("paused")) json.optBoolean("paused", !isPlaying) else !isPlaying
+                val isWaiting = json.optBoolean("waiting", false)
                 val cur = json.optDouble("currentTime", 0.0).toFloat()
                     .takeIf { it.isFinite() && it >= 0f } ?: 0f
                 val dur = json.optDouble("duration", 0.0).toFloat()
@@ -527,12 +571,15 @@ object WebEmbedBridge {
                     state = WebVideoBridgeState(
                         hasVideo = hasVideo,
                         isPlaying = isPlaying,
+                        isPaused = isPaused,
+                        isWaiting = isWaiting,
+                        isEnded = isEnded,
                         currentTimeSec = cur,
                         durationSec = dur,
                         bufferedEndSec = buf,
                         playbackRate = rate,
                         controlsHidden = hidden,
-                        lastUpdatedMs = System.currentTimeMillis(),
+                        lastUpdatedMs = safeMonotonicMs(),
                     ),
                     isTopFrame = isTopFrame,
                     frameHref = frameHref,
@@ -541,6 +588,9 @@ object WebEmbedBridge {
             else -> null
         }
     }
+
+    private fun safeMonotonicMs(): Long =
+        runCatching { SystemClock.elapsedRealtime() }.getOrDefault(System.currentTimeMillis())
 
     /**
      * Simula un toque humano real sobre el WebView (ACTION_DOWN -> micro-desplazamiento -> ACTION_UP)

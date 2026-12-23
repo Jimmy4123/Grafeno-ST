@@ -283,11 +283,15 @@ data class CapturedStreamCandidate(
     val headers: Map<String, String>,
     val source: VideoSource,
     val capturedAtMs: Long = System.currentTimeMillis(),
+    val isMasterPlaylist: Boolean = false,
 )
 
 data class WebVideoBridgeState(
     val hasVideo: Boolean = false,
     val isPlaying: Boolean = false,
+    val isPaused: Boolean = true,
+    val isWaiting: Boolean = false,
+    val isEnded: Boolean = false,
     val currentTimeSec: Float = 0f,
     val durationSec: Float = 0f,
     val bufferedEndSec: Float = 0f,

@@ -5,12 +5,16 @@ import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.graphics.Rect
 import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -19,10 +23,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -52,23 +58,31 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toAndroidRectF
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -76,6 +90,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.PictureInPictureModeChangedInfo
+import androidx.core.graphics.toRect
 import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -84,21 +99,26 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.PlaybackStatsListener
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import androidx.media3.ui.compose.ContentFrame
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.compositionLocalOf
-import androidx.media3.common.AudioAttributes
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.ui.compose.ContentFrame
+import com.example.core.device.DevicePerformance
 import com.example.core.network.UrlSecurity
 import com.example.domain.model.PlayerPresentationMode
 import com.example.domain.model.ResolvedPlayback
@@ -106,6 +126,7 @@ import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.StyledDivider
 import kotlinx.coroutines.delay
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * True mientras el reproductor principal (nativo o iframe) está reproduciendo activamente.
@@ -133,28 +154,62 @@ fun PlayerScreen(
     var isLocked by rememberSaveable { mutableStateOf(false) }
     var playbackSpeed by rememberSaveable { mutableFloatStateOf(1.0f) }
     var useCropScale by rememberSaveable { mutableStateOf(false) }
-    var activeSheet by remember { mutableStateOf(PlayerModalSheet.NONE) }
+    var activeSheet by rememberSaveable { mutableStateOf(PlayerModalSheet.NONE) }
     var isMainPlaybackActivelyPlaying by remember { mutableStateOf(false) }
-    val playbackPositionMsRef = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    var videoBoundsRect by remember { mutableStateOf<Rect?>(null) }
+    var videoAspectRatio by remember { mutableFloatStateOf(16f / 9f) }
+    var localNotice by remember { mutableStateOf<String?>(null) }
+    var nativeTrackSelections by remember { mutableStateOf(NativeTrackSelections()) }
+    var nativePlayerControlRef by remember { mutableStateOf<Player?>(null) }
+
+    val playbackPositionMsRef = remember { AtomicLong(0L) }
     var lastTrackedEpisodeRef by remember { mutableIntStateOf(state.episodeNumber) }
+    val isOnline by PlayerNetworkMonitor.observeOnline(context).collectAsStateWithLifecycle(
+        initialValue = PlayerNetworkMonitor.isOnline(context),
+    )
 
     val hasActivePlaybackSession = state.resolvedPlayback != null
     LaunchedEffect(hasActivePlaybackSession) {
-        viewModel.repository.setPlaybackSessionActive(hasActivePlaybackSession)
+        viewModel.setPlaybackSessionActive(hasActivePlaybackSession)
         if (!hasActivePlaybackSession) {
             isMainPlaybackActivelyPlaying = false
         }
     }
+    LaunchedEffect(isOnline) {
+        viewModel.setWaitingForNetwork(!isOnline && state.resolvedPlayback != null)
+    }
     DisposableEffect(viewModel) {
         onDispose {
-            viewModel.repository.setPlaybackSessionActive(false)
+            viewModel.setPlaybackSessionActive(false)
             isMainPlaybackActivelyPlaying = false
         }
     }
 
+    // M20: Leer brillo inicial real del sistema si la ventana no tiene override.
     var brightness by remember {
-        val current = context.findActivity()?.window?.attributes?.screenBrightness ?: -1f
-        mutableFloatStateOf(if (current in 0.01f..1.0f) current else 0.55f)
+        val windowVal = context.findActivity()?.window?.attributes?.screenBrightness ?: -1f
+        val initial = if (windowVal in 0.01f..1.0f) {
+            windowVal
+        } else {
+            runCatching {
+                Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
+            }.getOrNull()?.coerceIn(0.05f, 1.0f) ?: 0.55f
+        }
+        mutableFloatStateOf(initial)
+    }
+
+    // H09: Mantener pantalla encendida solo mientras se reproduce activamente (no pausado/detenido).
+    DisposableEffect(context, isMainPlaybackActivelyPlaying, isInPipMode) {
+        val window = context.findActivity()?.window
+        val keepOn = isMainPlaybackActivelyPlaying && !isInPipMode
+        if (keepOn) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
     }
 
     LaunchedEffect(state.episodeNumber) {
@@ -178,8 +233,10 @@ fun PlayerScreen(
         }
     }
 
-    BackHandler(enabled = activeSheet != PlayerModalSheet.NONE || state.useDirectIframeTouch || isFullscreen) {
+    // M01: Bloquear salida accidental con Back mientras los controles están bloqueados.
+    BackHandler(enabled = isLocked || activeSheet != PlayerModalSheet.NONE || state.useDirectIframeTouch || isFullscreen) {
         when {
+            isLocked -> localNotice = "Controles bloqueados. Pulsa el candado para desbloquear."
             activeSheet != PlayerModalSheet.NONE -> activeSheet = PlayerModalSheet.NONE
             state.useDirectIframeTouch -> viewModel.toggleDirectIframeTouch()
             isFullscreen -> {
@@ -198,6 +255,21 @@ fun PlayerScreen(
         componentActivity?.addOnPictureInPictureModeChangedListener(listener)
         onDispose {
             componentActivity?.removeOnPictureInPictureModeChangedListener(listener)
+        }
+    }
+
+    // H22: Configurar auto-enter PiP en API 31+ solo cuando hay reproducción activa.
+    LaunchedEffect(isMainPlaybackActivelyPlaying, videoBoundsRect, videoAspectRatio) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val act = context.findActivity() ?: return@LaunchedEffect
+            runCatching {
+                val safeRatio = buildClampedAspectRatio(videoAspectRatio)
+                val builder = PictureInPictureParams.Builder()
+                    .setAspectRatio(safeRatio)
+                    .setAutoEnterEnabled(isMainPlaybackActivelyPlaying)
+                videoBoundsRect?.let { builder.setSourceRectHint(it) }
+                act.setPictureInPictureParams(builder.build())
+            }
         }
     }
 
@@ -231,24 +303,28 @@ fun PlayerScreen(
         }
     }
 
+    // M21: En API < 26 no alternar fullscreen silenciosamente desde el botón PiP.
     fun requestEnterPip() {
         val act = context.findActivity() ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching {
-                val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(16, 9))
-                    .build()
-                act.enterPictureInPictureMode(params)
+                val builder = PictureInPictureParams.Builder()
+                    .setAspectRatio(buildClampedAspectRatio(videoAspectRatio))
+                videoBoundsRect?.let { builder.setSourceRectHint(it) }
+                act.enterPictureInPictureMode(builder.build())
+            }.onFailure {
+                localNotice = "PiP no está disponible en este dispositivo."
             }
         } else {
-            isFullscreen = !isFullscreen
+            localNotice = "Picture-in-Picture requiere Android 8.0 o superior."
         }
     }
 
-    LaunchedEffect(isFullscreen, isInPipMode) {
+    val isTabletWidth = context.resources.configuration.smallestScreenWidthDp >= 600
+    LaunchedEffect(isFullscreen, isInPipMode, isTabletWidth) {
         val activity = context.findActivity()
         if (activity != null && !isInPipMode) {
-            activity.requestedOrientation = if (isFullscreen) {
+            activity.requestedOrientation = if (isFullscreen && !isTabletWidth) {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             } else {
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -281,37 +357,118 @@ fun PlayerScreen(
         }
     }
 
-    val rootContent: @Composable () -> Unit = {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (!isFullscreen && !isInPipMode) {
-                        Modifier.navigationBarsPadding()
-                    } else {
-                        Modifier
-                    },
-                ),
+    LaunchedEffect(localNotice) {
+        if (localNotice != null) {
+            delay(3_200L)
+            localNotice = null
+        }
+    }
+
+    // H21: Preservar subtree de comentarios al alternar entre vertical y doble panel.
+    val movableComments = remember(commentsContent) {
+        movableContentOf { epNum: Int, active: Boolean ->
+            CompositionLocalProvider(LocalMainPlaybackActive provides active) {
+                commentsContent?.invoke(epNum)
+            }
+        }
+    }
+
+    val hasNextEpisode = state.nextEpisodeNumber != null
+
+    val videoViewportContent: @Composable (Modifier) -> Unit = { viewportModifier ->
+        Box(
+            modifier = viewportModifier
+                .background(PlayerVideoBg)
+                .clipToBounds()
+                .onGloballyPositioned { coords ->
+                    videoBoundsRect = coords.boundsInWindow().toAndroidRectF().toRect()
+                },
         ) {
-            // Viewport de Video (Horizontal pantalla completa, PiP o Vertical 16:9)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(PlayerVideoBg)
-                    .then(
-                        if (!isFullscreen && !isInPipMode) Modifier.statusBarsPadding()
-                        else Modifier,
+            when (val playback = state.resolvedPlayback) {
+                is ResolvedPlayback.DirectStream -> {
+                    NativeExoPlayerSurface(
+                        animeTitle = animeTitle,
+                        playback = playback,
+                        viewModel = viewModel,
+                        episodeNumber = state.episodeNumber,
+                        initialPositionMs = state.savedPositionMs,
+                        shouldAutoPlayOnLoad = state.shouldAutoPlayOnLoad,
+                        seekSeconds = state.seekSeconds,
+                        playbackSpeed = playbackSpeed,
+                        useCropScale = useCropScale,
+                        brightness = brightness,
+                        autoPlayNext = state.autoPlayNext,
+                        hasNextEpisode = hasNextEpisode,
+                        autoNextCancelled = state.autoNextCancelled,
+                        onCancelAutoNext = viewModel::cancelAutoNext,
+                        isOnline = isOnline,
+                        isFullscreen = isFullscreen,
+                        isLocked = isLocked,
+                        isInPipMode = isInPipMode,
+                        onBrightnessChange = ::updateWindowBrightness,
+                        onOpenSpeedSheet = { activeSheet = PlayerModalSheet.SPEED },
+                        onToggleLock = { isLocked = !isLocked },
+                        onOpenEpisodesSheet = { activeSheet = PlayerModalSheet.EPISODES },
+                        onOpenAudioServersSheet = { activeSheet = PlayerModalSheet.AUDIO_AND_SERVERS },
+                        onToggleAspectRatio = { useCropScale = !useCropScale },
+                        onToggleFullscreen = {
+                            isLocked = false
+                            isFullscreen = !isFullscreen
+                        },
+                        onEnterPip = ::requestEnterPip,
+                        onNextEpisode = { viewModel.advanceToNextEpisodeIfAvailable() },
+                        onPlaybackIntentChanged = { viewModel.setPlaybackIntent(it) },
+                        onIsPlayingChanged = { isMainPlaybackActivelyPlaying = it },
+                        onVideoAspectRatioChanged = { videoAspectRatio = it },
+                        onTracksUpdated = { selections, player ->
+                            nativeTrackSelections = selections
+                            nativePlayerControlRef = player
+                        },
+                        onNotice = { localNotice = it },
+                        onPositionChanged = { pos, dur ->
+                            playbackPositionMsRef.set(pos)
+                            viewModel.onLivePositionChanged(pos, dur, episodeNumber = state.episodeNumber)
+                        },
+                        onExplicitSeek = { pos, dur ->
+                            playbackPositionMsRef.set(pos)
+                            viewModel.onExplicitSeek(pos, dur, episodeNumber = state.episodeNumber)
+                        },
+                        onBack = {
+                            when {
+                                isLocked -> localNotice = "Controles bloqueados. Pulsa el candado para desbloquear."
+                                isFullscreen -> {
+                                    isLocked = false
+                                    isFullscreen = false
+                                }
+                                else -> onBack()
+                            }
+                        },
+                        onStreamFailed = { reason, statusCode, penalizeServer ->
+                            viewModel.onActivePlaybackFailed(
+                                reason = reason,
+                                statusCode = statusCode ?: 500,
+                                currentPositionMs = playbackPositionMsRef.get(),
+                                expectedSourceUrl = playback.source.url,
+                                penalizeServer = penalizeServer,
+                            )
+                        },
                     )
-                    .then(
-                        if (isFullscreen || isInPipMode) Modifier.fillMaxSize()
-                        else Modifier.aspectRatio(16f / 9f),
-                    ),
-            ) {
-                when (val playback = state.resolvedPlayback) {
-                    is ResolvedPlayback.DirectStream -> {
+                }
+
+                is ResolvedPlayback.WebEmbed -> {
+                    val captured = state.capturedNativeCandidate
+                    if (state.presentationMode == PlayerPresentationMode.NATIVE_WITH_HUD && captured != null) {
+                        val nativeFromCapture = remember(captured.streamUrl, captured.source.url) {
+                            ResolvedPlayback.DirectStream(
+                                streamUrl = captured.streamUrl,
+                                isHls = captured.isHls,
+                                headers = captured.headers,
+                                source = captured.source,
+                            )
+                        }
                         NativeExoPlayerSurface(
                             animeTitle = animeTitle,
-                            playback = playback,
+                            playback = nativeFromCapture,
                             viewModel = viewModel,
                             episodeNumber = state.episodeNumber,
                             initialPositionMs = state.savedPositionMs,
@@ -321,6 +478,10 @@ fun PlayerScreen(
                             useCropScale = useCropScale,
                             brightness = brightness,
                             autoPlayNext = state.autoPlayNext,
+                            hasNextEpisode = hasNextEpisode,
+                            autoNextCancelled = state.autoNextCancelled,
+                            onCancelAutoNext = viewModel::cancelAutoNext,
+                            isOnline = isOnline,
                             isFullscreen = isFullscreen,
                             isLocked = isLocked,
                             isInPipMode = isInPipMode,
@@ -335,9 +496,15 @@ fun PlayerScreen(
                                 isFullscreen = !isFullscreen
                             },
                             onEnterPip = ::requestEnterPip,
-                            onNextEpisode = { viewModel.loadEpisode(state.episodeNumber + 1) },
+                            onNextEpisode = { viewModel.advanceToNextEpisodeIfAvailable() },
                             onPlaybackIntentChanged = { viewModel.setPlaybackIntent(it) },
                             onIsPlayingChanged = { isMainPlaybackActivelyPlaying = it },
+                            onVideoAspectRatioChanged = { videoAspectRatio = it },
+                            onTracksUpdated = { selections, player ->
+                                nativeTrackSelections = selections
+                                nativePlayerControlRef = player
+                            },
+                            onNotice = { localNotice = it },
                             onPositionChanged = { pos, dur ->
                                 playbackPositionMsRef.set(pos)
                                 viewModel.onLivePositionChanged(pos, dur, episodeNumber = state.episodeNumber)
@@ -347,283 +514,229 @@ fun PlayerScreen(
                                 viewModel.onExplicitSeek(pos, dur, episodeNumber = state.episodeNumber)
                             },
                             onBack = {
-                                if (isFullscreen) {
-                                    isLocked = false
-                                    isFullscreen = false
-                                } else {
-                                    onBack()
+                                when {
+                                    isLocked -> localNotice = "Controles bloqueados. Pulsa el candado para desbloquear."
+                                    isFullscreen -> {
+                                        isLocked = false
+                                        isFullscreen = false
+                                    }
+                                    else -> onBack()
                                 }
                             },
-                            onStreamFailed = { reason ->
+                            onStreamFailed = { reason, statusCode, penalizeServer ->
                                 viewModel.onActivePlaybackFailed(
                                     reason = reason,
-                                    statusCode = 404,
+                                    statusCode = statusCode ?: 500,
                                     currentPositionMs = playbackPositionMsRef.get(),
-                                    expectedSourceUrl = playback.source.url,
+                                    expectedSourceUrl = nativeFromCapture.source.url,
+                                    penalizeServer = penalizeServer,
                                 )
                             },
                         )
-                    }
-
-                    is ResolvedPlayback.WebEmbed -> {
-                        val captured = state.capturedNativeCandidate
-                        if (state.presentationMode == PlayerPresentationMode.NATIVE_WITH_HUD && captured != null) {
-                            val nativeFromCapture = remember(captured.streamUrl, captured.source.url) {
-                                ResolvedPlayback.DirectStream(
-                                    streamUrl = captured.streamUrl,
-                                    isHls = captured.isHls,
-                                    headers = captured.headers,
-                                    source = captured.source,
+                    } else {
+                        val activeEpForEmbed = state.episodeNumber
+                        LaunchedEffect(Unit) {
+                            nativeTrackSelections = NativeTrackSelections()
+                            nativePlayerControlRef = null
+                        }
+                        EmbedIframeWebView(
+                            animeTitle = animeTitle,
+                            episodeNumber = activeEpForEmbed,
+                            embedUrl = playback.embedUrl,
+                            headers = playback.headers,
+                            initialPositionMs = state.savedPositionMs,
+                            shouldAutoPlayOnLoad = state.shouldAutoPlayOnLoad,
+                            seekSeconds = state.seekSeconds,
+                            playbackSpeed = playbackSpeed,
+                            useCropScale = useCropScale,
+                            brightness = brightness,
+                            autoPlayNext = state.autoPlayNext,
+                            hasNextEpisode = hasNextEpisode,
+                            autoNextCancelled = state.autoNextCancelled,
+                            onCancelAutoNext = viewModel::cancelAutoNext,
+                            isFullscreen = isFullscreen,
+                            isLocked = isLocked,
+                            isInPipMode = isInPipMode,
+                            directTouchPassthrough = state.useDirectIframeTouch,
+                            isResumePending = { viewModel.isResumePending(activeEpForEmbed) },
+                            onClearPendingResume = { viewModel.clearPendingResume(activeEpForEmbed) },
+                            onBrightnessChange = ::updateWindowBrightness,
+                            onOpenSpeedSheet = { activeSheet = PlayerModalSheet.SPEED },
+                            onToggleLock = { isLocked = !isLocked },
+                            onOpenEpisodesSheet = { activeSheet = PlayerModalSheet.EPISODES },
+                            onOpenAudioServersSheet = { activeSheet = PlayerModalSheet.AUDIO_AND_SERVERS },
+                            onToggleAspectRatio = { useCropScale = !useCropScale },
+                            onToggleDirectTouch = { viewModel.toggleDirectIframeTouch() },
+                            onToggleFullscreen = {
+                                isLocked = false
+                                isFullscreen = !isFullscreen
+                            },
+                            onEnterPip = ::requestEnterPip,
+                            onNextEpisode = { viewModel.advanceToNextEpisodeIfAvailable() },
+                            onEnded = { posMs, durMs ->
+                                val eval = viewModel.evaluateAutoNext(
+                                    positionMs = posMs,
+                                    durationMs = durMs,
+                                    ended = true,
+                                    isEmbedMode = true,
                                 )
-                            }
-                            NativeExoPlayerSurface(
-                                animeTitle = animeTitle,
-                                playback = nativeFromCapture,
-                                viewModel = viewModel,
-                                episodeNumber = state.episodeNumber,
-                                initialPositionMs = state.savedPositionMs,
-                                shouldAutoPlayOnLoad = state.shouldAutoPlayOnLoad,
-                                seekSeconds = state.seekSeconds,
-                                playbackSpeed = playbackSpeed,
-                                useCropScale = useCropScale,
-                                brightness = brightness,
-                                autoPlayNext = state.autoPlayNext,
-                                isFullscreen = isFullscreen,
-                                isLocked = isLocked,
-                                isInPipMode = isInPipMode,
-                                onBrightnessChange = ::updateWindowBrightness,
-                                onOpenSpeedSheet = { activeSheet = PlayerModalSheet.SPEED },
-                                onToggleLock = { isLocked = !isLocked },
-                                onOpenEpisodesSheet = { activeSheet = PlayerModalSheet.EPISODES },
-                                onOpenAudioServersSheet = { activeSheet = PlayerModalSheet.AUDIO_AND_SERVERS },
-                                onToggleAspectRatio = { useCropScale = !useCropScale },
-                                onToggleFullscreen = {
-                                    isLocked = false
-                                    isFullscreen = !isFullscreen
-                                },
-                                onEnterPip = ::requestEnterPip,
-                                onNextEpisode = { viewModel.loadEpisode(state.episodeNumber + 1) },
-                                onPlaybackIntentChanged = { viewModel.setPlaybackIntent(it) },
-                                onIsPlayingChanged = { isMainPlaybackActivelyPlaying = it },
-                                onPositionChanged = { pos, dur ->
-                                    playbackPositionMsRef.set(pos)
-                                    viewModel.onLivePositionChanged(pos, dur, episodeNumber = state.episodeNumber)
-                                },
-                                onExplicitSeek = { pos, dur ->
-                                    playbackPositionMsRef.set(pos)
-                                    viewModel.onExplicitSeek(pos, dur, episodeNumber = state.episodeNumber)
-                                },
-                                onBack = {
-                                    if (isFullscreen) {
+                                if (eval is AutoNextState.Execute) {
+                                    viewModel.advanceToNextEpisodeIfAvailable()
+                                }
+                            },
+                            onBack = {
+                                when {
+                                    isLocked -> localNotice = "Controles bloqueados. Pulsa el candado para desbloquear."
+                                    isFullscreen -> {
                                         isLocked = false
                                         isFullscreen = false
-                                    } else {
-                                        onBack()
                                     }
-                                },
-                                onStreamFailed = { reason ->
-                                    viewModel.onActivePlaybackFailed(
-                                        reason = reason,
-                                        statusCode = 403,
-                                        currentPositionMs = playbackPositionMsRef.get(),
-                                        expectedSourceUrl = nativeFromCapture.source.url,
-                                    )
-                                },
-                            )
-                        } else {
-                            val activeEpForEmbed = state.episodeNumber
-                            EmbedIframeWebView(
-                                animeTitle = animeTitle,
-                                episodeNumber = activeEpForEmbed,
-                                embedUrl = playback.embedUrl,
-                                headers = playback.headers,
-                                initialPositionMs = state.savedPositionMs,
-                                shouldAutoPlayOnLoad = state.shouldAutoPlayOnLoad,
-                                seekSeconds = state.seekSeconds,
-                                playbackSpeed = playbackSpeed,
-                                useCropScale = useCropScale,
-                                brightness = brightness,
-                                autoPlayNext = state.autoPlayNext,
-                                isFullscreen = isFullscreen,
-                                isLocked = isLocked,
-                                isInPipMode = isInPipMode,
-                                directTouchPassthrough = state.useDirectIframeTouch,
-                                onBrightnessChange = ::updateWindowBrightness,
-                                onOpenSpeedSheet = { activeSheet = PlayerModalSheet.SPEED },
-                                onToggleLock = { isLocked = !isLocked },
-                                onOpenEpisodesSheet = { activeSheet = PlayerModalSheet.EPISODES },
-                                onOpenAudioServersSheet = { activeSheet = PlayerModalSheet.AUDIO_AND_SERVERS },
-                                onToggleAspectRatio = { useCropScale = !useCropScale },
-                                onToggleDirectTouch = { viewModel.toggleDirectIframeTouch() },
-                                onToggleFullscreen = {
-                                    isLocked = false
-                                    isFullscreen = !isFullscreen
-                                },
-                                onEnterPip = ::requestEnterPip,
-                                onNextEpisode = { viewModel.loadEpisode(activeEpForEmbed + 1) },
-                                onBack = {
-                                    if (isFullscreen) {
-                                        isLocked = false
-                                        isFullscreen = false
-                                    } else {
-                                        onBack()
-                                    }
-                                },
-                                onLoaded = { viewModel.onPlaybackStarted(playback.source) },
-                                onPlaybackIntentChanged = { viewModel.setPlaybackIntent(it) },
-                                onIsPlayingChanged = { isMainPlaybackActivelyPlaying = it },
-                                onActiveTick = { deltaMs, speed -> viewModel.onEmbedActiveTick(deltaMs, speed) },
-                                onPersistProgress = { posMs, durMs ->
-                                    viewModel.persistProgress(posMs, durMs, episodeNumber = activeEpForEmbed)
-                                },
-                                onPositionChanged = { pos, dur ->
-                                    playbackPositionMsRef.set(pos)
-                                    viewModel.onLivePositionChanged(pos, dur, episodeNumber = activeEpForEmbed)
-                                },
-                                onExplicitSeek = { pos, dur ->
-                                    playbackPositionMsRef.set(pos)
-                                    viewModel.onExplicitSeek(pos, dur, episodeNumber = activeEpForEmbed)
-                                },
-                                onFlushTelemetry = { viewModel.flushTelemetry(resetSegment = true) },
-                                onPassiveStreamDetected = { observed -> viewModel.onPassiveStreamDetected(observed) },
-                                onEmbedFailed = { reason, code ->
+                                    else -> onBack()
+                                }
+                            },
+                            onLoaded = { viewModel.onPlaybackStarted(playback.source) },
+                            onPlaybackIntentChanged = { viewModel.setPlaybackIntent(it) },
+                            onIsPlayingChanged = { isMainPlaybackActivelyPlaying = it },
+                            onActiveTick = { deltaMs, speed -> viewModel.onEmbedActiveTick(deltaMs, speed) },
+                            onPersistProgress = { posMs, durMs ->
+                                viewModel.persistProgress(
+                                    positionMs = posMs,
+                                    durationMs = durMs,
+                                    episodeNumber = activeEpForEmbed,
+                                    isEmbedMode = true,
+                                )
+                            },
+                            onPositionChanged = { pos, dur ->
+                                playbackPositionMsRef.set(pos)
+                                viewModel.onLivePositionChanged(
+                                    positionMs = pos,
+                                    durationMs = dur,
+                                    episodeNumber = activeEpForEmbed,
+                                    isEmbedMode = true,
+                                )
+                            },
+                            onExplicitSeek = { pos, dur ->
+                                playbackPositionMsRef.set(pos)
+                                viewModel.onExplicitSeek(pos, dur, episodeNumber = activeEpForEmbed)
+                            },
+                            onFlushTelemetry = { viewModel.flushTelemetry(resetSegment = true) },
+                            onPassiveStreamDetected = { observed -> viewModel.onPassiveStreamDetected(observed) },
+                            onEmbedFailed = { reason, code ->
+                                val classified = PlaybackFailureClassifier.classifyHttpStatus(code, sourceLabel = "Embed")
+                                if (!isOnline) {
+                                    viewModel.setWaitingForNetwork(true)
+                                } else {
                                     viewModel.onActivePlaybackFailed(
                                         reason = reason,
                                         statusCode = code,
                                         currentPositionMs = playbackPositionMsRef.get(),
                                         expectedSourceUrl = playback.source.url,
-                                    )
-                                },
-                            )
-                        }
-                    }
-
-                    null -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (state.isLoadingSources || state.isProbingServers) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    CircularProgressIndicator(color = design.colors.primaryAccent)
-                                    Text(
-                                        text = if (state.isLoadingSources) {
-                                            "Cargando servidores…"
-                                        } else {
-                                            "Preparando reproducción…"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = Color(0xFFB3B3B3),
+                                        penalizeServer = classified.penalizeServer,
                                     )
                                 }
-                            } else {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.padding(16.dp),
-                                ) {
-                                    Text(
-                                        text = state.errorMessage ?: "Selecciona un servidor en Audio y subt.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = Color(0xFFB3B3B3),
-                                    )
-                                    Button(
-                                        onClick = { viewModel.loadEpisode(state.episodeNumber, bypassCache = true) },
-                                        shape = design.shapes.button,
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = design.colors.primaryAccent,
-                                            contentColor = design.colors.onPrimaryAccent,
-                                        ),
-                                    ) {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = null)
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Reintentar")
-                                    }
-                                }
-                            }
-
-                            IconButton(
-                                onClick = { if (isFullscreen) isFullscreen = false else onBack() },
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = "Volver",
-                                    tint = Color.White,
-                                )
-                            }
-                        }
+                            },
+                        )
                     }
                 }
 
-                // Aviso discreto de conmutación / failover
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = state.failoverNotice != null && !isInPipMode,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 12.dp, start = 56.dp, end = 56.dp),
-                ) {
-                    Surface(
-                        shape = design.shapes.badge,
-                        color = KoriPalette.MediaOverlaySurface,
-                        border = BorderStroke(design.elevation.borderWidth, KoriPalette.MediaOverlayBorder),
+                null -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        if (state.isLoadingSources || state.isProbingServers) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(color = design.colors.primaryAccent)
+                                Text(
+                                    text = if (state.isLoadingSources) {
+                                        "Cargando servidores…"
+                                    } else {
+                                        "Preparando reproducción…"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color(0xFFB3B3B3),
+                                )
+                            }
+                        } else {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(16.dp),
+                            ) {
+                                Text(
+                                    text = state.errorMessage ?: "Selecciona un servidor en Audio y subt.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color(0xFFB3B3B3),
+                                )
+                                Button(
+                                    onClick = { viewModel.loadEpisode(state.episodeNumber, bypassCache = true) },
+                                    shape = design.shapes.button,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = design.colors.primaryAccent,
+                                        contentColor = design.colors.onPrimaryAccent,
+                                    ),
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Reintentar")
+                                }
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { if (isFullscreen) isFullscreen = false else onBack() },
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(8.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.SwapHoriz,
-                                contentDescription = null,
-                                tint = design.colors.primaryAccent,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = state.failoverNotice.orEmpty(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = KoriPalette.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Volver",
+                                tint = Color.White,
                             )
                         }
                     }
                 }
             }
 
-            // Contenido inferior en Vertical (barra de acciones tematizada + comentarios)
-            if (!isFullscreen && !isInPipMode) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    PortraitPlayerActionStrip(
-                        playbackSpeed = playbackSpeed,
-                        isLocked = isLocked,
-                        useCropScale = useCropScale,
-                        onOpenSpeedSheet = { activeSheet = PlayerModalSheet.SPEED },
-                        onToggleLock = { isLocked = !isLocked },
-                        onOpenEpisodesSheet = { activeSheet = PlayerModalSheet.EPISODES },
-                        onOpenAudioServersSheet = { activeSheet = PlayerModalSheet.AUDIO_AND_SERVERS },
-                        onToggleAspectRatio = { useCropScale = !useCropScale },
-                        onReportEpisode = onReportEpisode?.let { cb ->
-                            { cb(state.episodeNumber, state.selectedSource?.server.orEmpty()) }
-                        },
-                    )
-                    StyledDivider()
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("player_comments_slot"),
+            // Aviso discreto de conmutación / failover / red / bloqueo
+            val bannerText = state.failoverNotice
+                ?: localNotice
+                ?: if (state.waitingForNetwork) "Sin conexión. Esperando red para reanudar…" else null
+            AnimatedVisibility(
+                visible = bannerText != null && !isInPipMode,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp, start = 56.dp, end = 56.dp),
+            ) {
+                Surface(
+                    shape = design.shapes.badge,
+                    color = KoriPalette.MediaOverlaySurface,
+                    border = BorderStroke(design.elevation.borderWidth, KoriPalette.MediaOverlayBorder),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CompositionLocalProvider(LocalMainPlaybackActive provides isMainPlaybackActivelyPlaying) {
-                            commentsContent?.invoke(state.episodeNumber)
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.SwapHoriz,
+                            contentDescription = null,
+                            tint = design.colors.primaryAccent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = bannerText.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = KoriPalette.TextPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -631,7 +744,6 @@ fun PlayerScreen(
     }
 
     val sheetOverlayHost: @Composable () -> Unit = {
-        // Hojas modales (Velocidad, Capítulos, Audio/Subtítulos/Servidores) sobre horizontal y vertical
         PlayerSheetModalHost(
             activeSheet = activeSheet,
             playbackSpeed = playbackSpeed,
@@ -656,16 +768,113 @@ fun PlayerScreen(
             onOpenExternalBrowser = state.selectedSource?.let { currentSource ->
                 { UrlSecurity.openExternalHttpsUrl(context, currentSource.url) }
             },
+            nativeTrackSelections = nativeTrackSelections,
+            onSelectNativeAudioTrack = nativePlayerControlRef?.let { player ->
+                { option -> applyNativeTrackOption(player, C.TRACK_TYPE_AUDIO, option) }
+            },
+            onSelectNativeTextTrack = nativePlayerControlRef?.let { player ->
+                { option -> applyNativeTrackOption(player, C.TRACK_TYPE_TEXT, option) }
+            },
+            onSelectNativeVideoQuality = nativePlayerControlRef?.let { player ->
+                { option -> applyNativeTrackOption(player, C.TRACK_TYPE_VIDEO, option) }
+            },
         )
     }
 
-    // Un único Box raíz evita que Compose destruya ExoPlayer/WebView al alternar vertical ↔ horizontal ↔ PiP
-    Box(
+    // Un único BoxWithConstraints raíz adapta móvil ↔ tablet/foldable sin destruir ExoPlayer/WebView.
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(if (isFullscreen || isInPipMode) PlayerVideoBg else design.colors.bgBottom),
     ) {
-        rootContent()
+        val useTwoPaneLayout = !isFullscreen && !isInPipMode && maxWidth >= 840.dp && commentsContent != null
+
+        if (useTwoPaneLayout) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
+                Column(modifier = Modifier.weight(0.62f).fillMaxHeight()) {
+                    videoViewportContent(
+                        Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f),
+                    )
+                    PortraitPlayerActionStrip(
+                        playbackSpeed = playbackSpeed,
+                        isLocked = isLocked,
+                        useCropScale = useCropScale,
+                        onOpenSpeedSheet = { activeSheet = PlayerModalSheet.SPEED },
+                        onToggleLock = { isLocked = !isLocked },
+                        onOpenEpisodesSheet = { activeSheet = PlayerModalSheet.EPISODES },
+                        onOpenAudioServersSheet = { activeSheet = PlayerModalSheet.AUDIO_AND_SERVERS },
+                        onToggleAspectRatio = { useCropScale = !useCropScale },
+                        onReportEpisode = onReportEpisode?.let { cb ->
+                            { cb(state.episodeNumber, state.selectedSource?.server.orEmpty()) }
+                        },
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(0.38f)
+                        .fillMaxHeight(),
+                ) {
+                    movableComments(state.episodeNumber, isMainPlaybackActivelyPlaying)
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (!isFullscreen && !isInPipMode) {
+                            Modifier.navigationBarsPadding()
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
+                videoViewportContent(
+                    Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (!isFullscreen && !isInPipMode) Modifier.statusBarsPadding()
+                            else Modifier,
+                        )
+                        .then(
+                            if (isFullscreen || isInPipMode) Modifier.fillMaxSize()
+                            else Modifier.aspectRatio(16f / 9f),
+                        ),
+                )
+
+                if (!isFullscreen && !isInPipMode) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        PortraitPlayerActionStrip(
+                            playbackSpeed = playbackSpeed,
+                            isLocked = isLocked,
+                            useCropScale = useCropScale,
+                            onOpenSpeedSheet = { activeSheet = PlayerModalSheet.SPEED },
+                            onToggleLock = { isLocked = !isLocked },
+                            onOpenEpisodesSheet = { activeSheet = PlayerModalSheet.EPISODES },
+                            onOpenAudioServersSheet = { activeSheet = PlayerModalSheet.AUDIO_AND_SERVERS },
+                            onToggleAspectRatio = { useCropScale = !useCropScale },
+                            onReportEpisode = onReportEpisode?.let { cb ->
+                                { cb(state.episodeNumber, state.selectedSource?.server.orEmpty()) }
+                            },
+                        )
+                        StyledDivider()
+
+                        // M13: testTag("player_comments_slot") reside únicamente en EpisodeCommentsSection.
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            movableComments(state.episodeNumber, isMainPlaybackActivelyPlaying)
+                        }
+                    }
+                }
+            }
+        }
+
         sheetOverlayHost()
     }
 }
@@ -703,7 +912,7 @@ private fun PortraitPlayerActionStrip(
         PortraitActionChip(
             icon = if (isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
             label = if (isLocked) "Bloqueado" else "Bloquear",
-            enabled = !isLocked,
+            enabled = true,
             onClick = onToggleLock,
             modifier = Modifier.testTag("portrait_lock_button"),
         )
@@ -791,6 +1000,10 @@ private fun NativeExoPlayerSurface(
     useCropScale: Boolean,
     brightness: Float,
     autoPlayNext: Boolean,
+    hasNextEpisode: Boolean,
+    autoNextCancelled: Boolean,
+    onCancelAutoNext: () -> Unit,
+    isOnline: Boolean,
     isFullscreen: Boolean,
     isLocked: Boolean,
     isInPipMode: Boolean,
@@ -805,52 +1018,46 @@ private fun NativeExoPlayerSurface(
     onNextEpisode: () -> Unit,
     onPlaybackIntentChanged: (Boolean) -> Unit,
     onIsPlayingChanged: (Boolean) -> Unit = {},
+    onVideoAspectRatioChanged: (Float) -> Unit = {},
+    onTracksUpdated: (NativeTrackSelections, Player) -> Unit = { _, _ -> },
+    onNotice: (String) -> Unit = {},
     onPositionChanged: (Long, Long) -> Unit,
     onExplicitSeek: (Long, Long) -> Unit = { _, _ -> },
     onBack: () -> Unit,
-    onStreamFailed: (String) -> Unit,
+    onStreamFailed: (reason: String, statusCode: Int?, penalizeServer: Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
     val lifecycleOwner = LocalLifecycleOwner.current
-    val currentIsInPipMode by androidx.compose.runtime.rememberUpdatedState(isInPipMode)
-    val currentPlaybackSource by androidx.compose.runtime.rememberUpdatedState(playback.source)
-    val currentAutoPlayNext by androidx.compose.runtime.rememberUpdatedState(autoPlayNext)
-    val currentOnNextEpisode by androidx.compose.runtime.rememberUpdatedState(onNextEpisode)
-    val currentOnStreamFailed by androidx.compose.runtime.rememberUpdatedState(onStreamFailed)
-    val currentOnIsPlayingChanged by androidx.compose.runtime.rememberUpdatedState(onIsPlayingChanged)
+
+    val currentIsInPipMode by rememberUpdatedState(isInPipMode)
+    val currentPlaybackSource by rememberUpdatedState(playback.source)
+    val currentAutoPlayNext by rememberUpdatedState(autoPlayNext)
+    val currentOnNextEpisode by rememberUpdatedState(onNextEpisode)
+    val currentOnStreamFailed by rememberUpdatedState(onStreamFailed)
+    val currentOnIsPlayingChanged by rememberUpdatedState(onIsPlayingChanged)
+    val currentIsOnline by rememberUpdatedState(isOnline)
+    val currentPlaybackSpeed by rememberUpdatedState(playbackSpeed)
+    val currentEpisodeNumber by rememberUpdatedState(episodeNumber)
+    val currentInitialPositionMs by rememberUpdatedState(initialPositionMs)
+    val currentShouldAutoPlay by rememberUpdatedState(shouldAutoPlayOnLoad)
+    val currentOnVideoAspectRatioChanged by rememberUpdatedState(onVideoAspectRatioChanged)
+    val currentOnTracksUpdated by rememberUpdatedState(onTracksUpdated)
+    val currentOnNotice by rememberUpdatedState(onNotice)
 
     var showControls by remember { mutableStateOf(true) }
     var interactionNonce by remember { mutableIntStateOf(0) }
-    var isPlaying by remember(playback.streamUrl, episodeNumber) { mutableStateOf(shouldAutoPlayOnLoad) }
-    var isBuffering by remember(playback.streamUrl, episodeNumber) { mutableStateOf(true) }
+    var isPlaying by remember { mutableStateOf(shouldAutoPlayOnLoad) }
+    var isBuffering by remember { mutableStateOf(true) }
     var currentPosition by remember(playback.streamUrl, episodeNumber) { mutableLongStateOf(initialPositionMs) }
     var duration by remember(playback.streamUrl, episodeNumber) { mutableLongStateOf(0L) }
+    var cueLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var hasRetriedCurrentStream by remember(playback.streamUrl, episodeNumber) { mutableStateOf(false) }
+    var waitingForOnlineRetry by remember(playback.streamUrl, episodeNumber) { mutableStateOf(false) }
 
-    val exoPlayer = remember(playback.streamUrl, episodeNumber) {
-        val dataSourceFactory = viewModel.repository.videoPreloadManager
-            .createPlaybackDataSourceFactory(playback.headers)
-
-        val mediaItem = MediaItem.Builder()
-            .setUri(playback.streamUrl)
-            .apply {
-                if (playback.isHls) setMimeType(MimeTypes.APPLICATION_M3U8)
-            }
-            .build()
-
-        val loadErrorPolicy = DefaultLoadErrorHandlingPolicy(4)
-        val mediaSource = if (playback.isHls) {
-            HlsMediaSource.Factory(dataSourceFactory)
-                .setAllowChunklessPreparation(true)
-                .setLoadErrorHandlingPolicy(loadErrorPolicy)
-                .createMediaSource(mediaItem)
-        } else {
-            ProgressiveMediaSource.Factory(dataSourceFactory)
-                .setLoadErrorHandlingPolicy(loadErrorPolicy)
-                .createMediaSource(mediaItem)
-        }
-
-        val profile = com.example.core.device.DevicePerformance.profile(appContext)
+    // H18: Una única instancia de ExoPlayer reutilizada entre cambios de servidor/episodio.
+    val exoPlayer = remember(appContext) {
+        val profile = DevicePerformance.profile(appContext)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 profile.exoMinBufferMs,
@@ -868,19 +1075,78 @@ private fun NativeExoPlayerSurface(
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
-        ExoPlayer.Builder(appContext)
+        // H02: Habilitar fallback de decodificador en dispositivos con codecs incompletos.
+        val renderersFactory = DefaultRenderersFactory(appContext)
+            .setEnableDecoderFallback(true)
+
+        ExoPlayer.Builder(appContext, renderersFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .build()
+    }
+
+    // H23: Métricas de reproducción sin URLs ni cabeceras sensibles.
+    DisposableEffect(exoPlayer) {
+        val statsListener = PlaybackStatsListener(/* keepHistory = */ false) { _, stats ->
+            PlayerLogger.d(
+                "exo_stats",
+                mapOf(
+                    "rebufferCount" to stats.totalRebufferCount,
+                    "rebufferMs" to stats.totalRebufferTimeMs,
+                    "droppedFrames" to stats.totalDroppedFrames,
+                    "joinMs" to stats.meanJoinTimeMs,
+                ),
+            )
+        }
+        exoPlayer.addAnalyticsListener(statsListener)
+        onDispose {
+            exoPlayer.removeAnalyticsListener(statsListener)
+        }
+    }
+
+    // Cargar/cambiar stream reutilizando el mismo ExoPlayer.
+    LaunchedEffect(exoPlayer, playback.streamUrl, episodeNumber) {
+        waitingForOnlineRetry = false
+        hasRetriedCurrentStream = false
+        cueLines = emptyList()
+        viewModel.setActivePlaybackUrl(playback.streamUrl)
+        val dataSourceFactory = viewModel.createPlaybackDataSourceFactory(
+            headers = playback.headers,
+            originUrl = playback.streamUrl,
+        )
+        val mediaItem = MediaItem.Builder()
+            .setUri(playback.streamUrl)
             .apply {
-                setMediaSource(mediaSource)
-                if (initialPositionMs > 3_000L) {
-                    seekTo(initialPositionMs)
-                }
-                playWhenReady = shouldAutoPlayOnLoad
-                prepare()
+                if (playback.isHls) setMimeType(MimeTypes.APPLICATION_M3U8)
             }
+            .build()
+        val loadErrorPolicy = DefaultLoadErrorHandlingPolicy(4)
+        val mediaSource = if (playback.isHls) {
+            HlsMediaSource.Factory(dataSourceFactory)
+                .setAllowChunklessPreparation(true)
+                .setLoadErrorHandlingPolicy(loadErrorPolicy)
+                .createMediaSource(mediaItem)
+        } else {
+            ProgressiveMediaSource.Factory(dataSourceFactory)
+                .setLoadErrorHandlingPolicy(loadErrorPolicy)
+                .createMediaSource(mediaItem)
+        }
+        exoPlayer.setMediaSource(mediaSource)
+        if (currentInitialPositionMs > 3_000L) {
+            exoPlayer.seekTo(currentInitialPositionMs)
+        }
+        exoPlayer.setPlaybackSpeed(currentPlaybackSpeed)
+        exoPlayer.playWhenReady = currentShouldAutoPlay
+        exoPlayer.prepare()
+    }
+
+    // Reintentar automáticamente al recuperar conectividad tras estado offline.
+    LaunchedEffect(isOnline, waitingForOnlineRetry) {
+        if (isOnline && waitingForOnlineRetry) {
+            waitingForOnlineRetry = false
+            exoPlayer.prepare()
+        }
     }
 
     LaunchedEffect(exoPlayer, playbackSpeed) {
@@ -894,19 +1160,30 @@ private fun NativeExoPlayerSurface(
         }
     }
 
-    // Pausar reproducción nativa al minimizar la app salvo cuando está en PiP
-    DisposableEffect(lifecycleOwner, exoPlayer, episodeNumber) {
+    // H08/H18: Persistir y liberar decodificador en ON_STOP (no ON_PAUSE), preparar al volver en ON_START.
+    DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                if (!currentIsInPipMode) {
-                    exoPlayer.pause()
-                    viewModel.persistProgress(
-                        positionMs = exoPlayer.currentPosition,
-                        durationMs = exoPlayer.duration.coerceAtLeast(0L),
-                        episodeNumber = episodeNumber,
-                    )
-                    viewModel.flushTelemetry()
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    if (!currentIsInPipMode) {
+                        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+                        viewModel.persistProgress(
+                            positionMs = pos,
+                            durationMs = dur,
+                            episodeNumber = currentEpisodeNumber,
+                        )
+                        viewModel.flushTelemetry()
+                        exoPlayer.pause()
+                        exoPlayer.stop()
+                    }
                 }
+                Lifecycle.Event.ON_START -> {
+                    if (exoPlayer.playbackState == Player.STATE_IDLE && exoPlayer.currentMediaItem != null) {
+                        exoPlayer.prepare()
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -915,10 +1192,9 @@ private fun NativeExoPlayerSurface(
         }
     }
 
-    DisposableEffect(exoPlayer, episodeNumber, playback.streamUrl) {
+    DisposableEffect(exoPlayer) {
         var reportedSuccess = false
         var isDisposed = false
-        viewModel.repository.setActivePlaybackUrl(playback.streamUrl)
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 if (isDisposed) return
@@ -936,30 +1212,90 @@ private fun NativeExoPlayerSurface(
                 if (isDisposed) return
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_ENDED && currentAutoPlayNext) {
+                    val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
                     viewModel.persistProgress(
-                        positionMs = exoPlayer.duration,
-                        durationMs = exoPlayer.duration,
-                        episodeNumber = episodeNumber,
+                        positionMs = dur,
+                        durationMs = dur,
+                        episodeNumber = currentEpisodeNumber,
                     )
                     viewModel.flushTelemetry(resetSegment = true)
                     currentOnNextEpisode()
                 }
             }
 
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (isDisposed || videoSize.width <= 0 || videoSize.height <= 0) return
+                val ratio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
+                if (ratio.isFinite() && ratio > 0f) {
+                    currentOnVideoAspectRatioChanged(ratio)
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                if (isDisposed) return
+                currentOnTracksUpdated(extractNativeTrackSelections(tracks), exoPlayer)
+            }
+
+            override fun onCues(cueGroup: CueGroup) {
+                if (isDisposed) return
+                cueLines = cueGroup.cues.mapNotNull { it.text?.toString() }.filter { it.isNotBlank() }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 if (isDisposed) return
-                viewModel.flushTelemetry(resetSegment = true)
-                currentOnStreamFailed("ExoPlayer: ${error.errorCodeName}")
+                val classified = PlaybackFailureClassifier.classifyPlaybackException(
+                    error = error,
+                    isOnline = currentIsOnline,
+                    hasRetriedOnce = hasRetriedCurrentStream,
+                )
+                PlayerLogger.w(
+                    "exo_error",
+                    mapOf(
+                        "kind" to classified.kind.name,
+                        "action" to classified.action.name,
+                        "status" to classified.statusCode,
+                        "code" to error.errorCodeName,
+                    ),
+                )
+                when (classified.action) {
+                    PlaybackFailureAction.WAIT_FOR_NETWORK -> {
+                        waitingForOnlineRetry = true
+                        viewModel.setWaitingForNetwork(true)
+                        currentOnNotice(classified.userMessage)
+                    }
+                    PlaybackFailureAction.RETRY_ONCE -> {
+                        hasRetriedCurrentStream = true
+                        currentOnNotice("Reintentando conexión con el servidor…")
+                        exoPlayer.prepare()
+                    }
+                    PlaybackFailureAction.DECODER_FALLBACK_NOTICE -> {
+                        viewModel.flushTelemetry(resetSegment = true)
+                        currentOnNotice(classified.userMessage)
+                        currentOnStreamFailed(classified.userMessage, classified.statusCode, false)
+                    }
+                    PlaybackFailureAction.SOFT_FAILOVER,
+                    PlaybackFailureAction.HARD_FAILOVER,
+                    -> {
+                        viewModel.flushTelemetry(resetSegment = true)
+                        currentOnStreamFailed(
+                            classified.userMessage,
+                            classified.statusCode,
+                            classified.penalizeServer,
+                        )
+                    }
+                }
             }
         }
         exoPlayer.addListener(listener)
         onDispose {
             isDisposed = true
             currentOnIsPlayingChanged(false)
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
             viewModel.persistProgress(
-                positionMs = exoPlayer.currentPosition,
-                durationMs = exoPlayer.duration.coerceAtLeast(0L),
-                episodeNumber = episodeNumber,
+                positionMs = pos,
+                durationMs = dur,
+                episodeNumber = currentEpisodeNumber,
             )
             viewModel.flushTelemetry(resetSegment = true)
             exoPlayer.removeListener(listener)
@@ -967,7 +1303,7 @@ private fun NativeExoPlayerSurface(
         }
     }
 
-    val currentShowControls by androidx.compose.runtime.rememberUpdatedState(showControls)
+    val currentShowControls by rememberUpdatedState(showControls)
 
     LaunchedEffect(exoPlayer, showControls) {
         if (showControls) {
@@ -976,31 +1312,34 @@ private fun NativeExoPlayerSurface(
         }
     }
 
-    LaunchedEffect(exoPlayer, episodeNumber) {
-        var elapsedSincePersistMs = 0L
-        var lastWallMs = System.currentTimeMillis()
-        while (true) {
-            val nowWallMs = System.currentTimeMillis()
-            val wallDelta = (nowWallMs - lastWallMs).coerceIn(0L, 2_500L)
-            lastWallMs = nowWallMs
+    // H10/H19/M26: Ticker con tiempo monotónico, velocidad actualizada y suspendido cuando no está STARTED.
+    LaunchedEffect(lifecycleOwner, exoPlayer) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var elapsedSincePersistMs = 0L
+            var lastMonoMs = SystemClock.elapsedRealtime()
+            while (true) {
+                val nowMonoMs = SystemClock.elapsedRealtime()
+                val monoDelta = (nowMonoMs - lastMonoMs).coerceIn(0L, 2_500L)
+                lastMonoMs = nowMonoMs
 
-            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-            val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
-            onPositionChanged(pos, dur)
-            if (currentShowControls) {
-                if (currentPosition != pos) currentPosition = pos
-                if (duration != dur) duration = dur
-            }
-            if (exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY) {
-                viewModel.onActivePlaybackTick(wallDelta, playbackSpeed)
-                elapsedSincePersistMs += wallDelta
-                if (elapsedSincePersistMs >= 5_000L) {
-                    elapsedSincePersistMs = 0L
-                    viewModel.persistProgress(pos, dur, episodeNumber = episodeNumber)
-                    viewModel.checkPrewarmNextEpisode(pos, dur)
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+                onPositionChanged(pos, dur)
+                if (currentShowControls) {
+                    if (currentPosition != pos) currentPosition = pos
+                    if (duration != dur) duration = dur
                 }
+                if (exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY) {
+                    viewModel.onActivePlaybackTick(monoDelta, currentPlaybackSpeed)
+                    elapsedSincePersistMs += monoDelta
+                    if (elapsedSincePersistMs >= 5_000L) {
+                        elapsedSincePersistMs = 0L
+                        viewModel.persistProgress(pos, dur, episodeNumber = currentEpisodeNumber)
+                        viewModel.checkPrewarmNextEpisode(pos, dur)
+                    }
+                }
+                delay(if (currentShowControls) 500L else 1_000L)
             }
-            delay(if (currentShowControls) 500L else 1_000L)
         }
     }
 
@@ -1010,6 +1349,8 @@ private fun NativeExoPlayerSurface(
             modifier = Modifier.fillMaxSize(),
             contentScale = if (useCropScale) ContentScale.Crop else ContentScale.Fit,
         )
+
+        NativeCueSubtitleOverlay(cues = cueLines)
 
         PlayerHudOverlay(
             animeTitle = animeTitle,
@@ -1026,21 +1367,32 @@ private fun NativeExoPlayerSurface(
             isLocked = isLocked,
             isInPipMode = isInPipMode,
             showControls = showControls,
+            canSeek = exoPlayer.isCurrentMediaItemSeekable && duration > 0L,
+            hasNextEpisode = hasNextEpisode,
+            autoNextCancelled = autoNextCancelled,
+            onCancelAutoNext = onCancelAutoNext,
             onToggleControls = {
                 showControls = !showControls
                 if (showControls) interactionNonce++
             },
             onKeepControlsAlive = { interactionNonce++ },
+            // H07: Separar intención playWhenReady de isPlaying real.
             onPlayPause = {
-                val wantsPlay = !exoPlayer.isPlaying
+                val wantsPlay = !exoPlayer.playWhenReady || exoPlayer.playbackState == Player.STATE_ENDED
                 onPlaybackIntentChanged(wantsPlay)
                 if (wantsPlay) {
+                    if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                        exoPlayer.seekTo(0L)
+                    }
+                    if (exoPlayer.playbackState == Player.STATE_IDLE) {
+                        exoPlayer.prepare()
+                    }
                     exoPlayer.play()
                 } else {
                     exoPlayer.pause()
                     val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                     val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
-                    viewModel.persistProgress(pos, dur, episodeNumber = episodeNumber)
+                    viewModel.persistProgress(pos, dur, episodeNumber = currentEpisodeNumber)
                 }
             },
             onSeekBySeconds = { delta ->
@@ -1072,6 +1424,11 @@ private fun NativeExoPlayerSurface(
             directTouchPassthrough = false,
         )
     }
+}
+
+private fun buildClampedAspectRatio(rawRatio: Float): Rational {
+    val clamped = if (rawRatio.isFinite()) rawRatio.coerceIn(1f / 2.3f, 2.3f) else (16f / 9f)
+    return Rational((clamped * 1000).toInt().coerceAtLeast(1), 1000)
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

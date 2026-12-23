@@ -87,28 +87,43 @@ object EmbedNavigationPolicy {
         ignorableNetworkErrorTokens.any { description.contains(it, ignoreCase = true) }
 
     /**
+     * Clasificador único de tráfico multimedia (manifests HLS/DASH, MP4 y segmentos).
+     */
+    fun classifyMediaTrafficKind(rawUrl: String?): MediaTrafficKind {
+        if (rawUrl.isNullOrBlank()) return MediaTrafficKind.NONE
+        val fullLower = rawUrl.lowercase()
+        val pathLower = fullLower.substringBefore('?').substringBefore('#')
+        if (fullLower.contains("thumb") || fullLower.contains("preview") || fullLower.contains("sprite")) {
+            return MediaTrafficKind.NONE
+        }
+        return when {
+            pathLower.endsWith(".m3u8") ||
+                fullLower.contains(".m3u8?") ||
+                fullLower.contains("/master.m3u8") ||
+                fullLower.contains("/playlist.m3u8") -> MediaTrafficKind.HLS_MANIFEST
+            pathLower.endsWith(".mpd") || fullLower.contains(".mpd?") -> MediaTrafficKind.DASH_MANIFEST
+            pathLower.endsWith(".mp4") || fullLower.contains(".mp4?") -> MediaTrafficKind.PROGRESSIVE_MP4
+            pathLower.endsWith(".ts") || fullLower.contains(".ts?") ||
+                pathLower.endsWith(".m4s") || fullLower.contains(".m4s?") -> MediaTrafficKind.MEDIA_SEGMENT
+            else -> MediaTrafficKind.NONE
+        }
+    }
+
+    enum class MediaTrafficKind {
+        NONE,
+        HLS_MANIFEST,
+        DASH_MANIFEST,
+        PROGRESSIVE_MP4,
+        MEDIA_SEGMENT,
+    }
+
+    /**
      * Detects active video media traffic (playlists or chunks) so the watchdog
      * does not falsely fail a working embed whose player redirected to another origin.
      */
     fun isObservedMediaTrafficUrl(rawUrl: String?): Boolean {
         val safeUrl = UrlSecurity.validatePublicHttpsUrl(rawUrl) ?: return false
-        val pathLower = safeUrl.substringBefore('?').substringBefore('#').lowercase()
-        val fullLower = safeUrl.lowercase()
-        if (fullLower.contains("thumb") || fullLower.contains("preview") || fullLower.contains("sprite")) {
-            return false
-        }
-        return pathLower.endsWith(".m3u8") ||
-            fullLower.contains(".m3u8?") ||
-            fullLower.contains("/master.m3u8") ||
-            fullLower.contains("/playlist.m3u8") ||
-            pathLower.endsWith(".mp4") ||
-            fullLower.contains(".mp4?") ||
-            pathLower.endsWith(".ts") ||
-            fullLower.contains(".ts?") ||
-            pathLower.endsWith(".m4s") ||
-            fullLower.contains(".m4s?") ||
-            pathLower.endsWith(".mpd") ||
-            fullLower.contains(".mpd?")
+        return classifyMediaTrafficKind(safeUrl) != MediaTrafficKind.NONE
     }
 
     /**

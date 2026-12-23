@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -33,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +64,21 @@ enum class PlayerModalSheet {
     AUDIO_AND_SERVERS,
 }
 
+data class NativeTrackOption(
+    val id: String,
+    val label: String,
+    val selected: Boolean,
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val isDisableOption: Boolean = false,
+)
+
+data class NativeTrackSelections(
+    val audioTracks: List<NativeTrackOption> = emptyList(),
+    val textTracks: List<NativeTrackOption> = emptyList(),
+    val videoQualities: List<NativeTrackOption> = emptyList(),
+)
+
 @Composable
 fun PlayerSheetModalHost(
     activeSheet: PlayerModalSheet,
@@ -84,6 +102,10 @@ fun PlayerSheetModalHost(
     onReturnToIframe: () -> Unit,
     onToggleDirectTouch: () -> Unit,
     onOpenExternalBrowser: (() -> Unit)? = null,
+    nativeTrackSelections: NativeTrackSelections = NativeTrackSelections(),
+    onSelectNativeAudioTrack: ((NativeTrackOption) -> Unit)? = null,
+    onSelectNativeTextTrack: ((NativeTrackOption) -> Unit)? = null,
+    onSelectNativeVideoQuality: ((NativeTrackOption) -> Unit)? = null,
 ) {
     if (activeSheet == PlayerModalSheet.NONE) return
     val design = LocalAppDesign.current
@@ -198,67 +220,83 @@ fun PlayerSheetModalHost(
                     }
 
                     PlayerModalSheet.EPISODES -> {
-                        val displayEpisodes = remember(episodes, currentEpisodeNumber) {
-                            if (episodes.isNotEmpty()) {
-                                episodes
-                            } else {
-                                (1..maxOf(currentEpisodeNumber + 4, 12)).map { EpisodeItem(id = it, number = it) }
+                        if (episodes.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 32.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Cargando lista de capítulos…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = c.textSecondary,
+                                )
                             }
-                        }
-                        LazyColumn(
-                            contentPadding = PaddingValues(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(displayEpisodes, key = { it.number }) { ep ->
-                                val isCurrent = ep.number == currentEpisodeNumber
-                                Surface(
-                                    shape = itemShape,
-                                    color = if (isCurrent) c.activePillBg else c.surface,
-                                    border = if (isCurrent) {
-                                        BorderStroke(design.elevation.borderWidthSelected, c.activePillBorder)
-                                    } else {
-                                        BorderStroke(design.elevation.borderWidth, c.border)
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .clip(itemShape)
-                                        .clickable {
-                                            onSelectEpisode(ep.number)
-                                            onDismiss()
+                        } else {
+                            val listState = rememberLazyListState()
+                            LaunchedEffect(episodes, currentEpisodeNumber) {
+                                val targetIdx = episodes.indexOfFirst { it.number == currentEpisodeNumber }
+                                if (targetIdx >= 0) {
+                                    listState.scrollToItem(targetIdx)
+                                }
+                            }
+                            LazyColumn(
+                                state = listState,
+                                contentPadding = PaddingValues(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                itemsIndexed(episodes, key = { idx, ep -> "${ep.number}_$idx" }) { _, ep ->
+                                    val isCurrent = ep.number == currentEpisodeNumber
+                                    Surface(
+                                        shape = itemShape,
+                                        color = if (isCurrent) c.activePillBg else c.surface,
+                                        border = if (isCurrent) {
+                                            BorderStroke(design.elevation.borderWidthSelected, c.activePillBorder)
+                                        } else {
+                                            BorderStroke(design.elevation.borderWidth, c.border)
                                         },
-                                ) {
-                                    Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
+                                            .heightIn(min = 48.dp)
+                                            .clip(itemShape)
+                                            .clickable {
+                                                onSelectEpisode(ep.number)
+                                                onDismiss()
+                                            },
                                     ) {
                                         Row(
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.PlayArrow,
-                                                contentDescription = null,
-                                                tint = if (isCurrent) c.primaryAccent else c.textPrimary,
-                                                modifier = Modifier.size(20.dp),
-                                            )
-                                            Text(
-                                                text = "Episodio ${ep.number}",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = c.textPrimary,
-                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                            )
-                                        }
-                                        if (isCurrent) {
-                                            Text(
-                                                text = "Reproduciendo",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = c.primaryAccent,
-                                                fontWeight = FontWeight.Bold,
-                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PlayArrow,
+                                                    contentDescription = null,
+                                                    tint = if (isCurrent) c.primaryAccent else c.textPrimary,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                                Text(
+                                                    text = "Episodio ${ep.number}",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = c.textPrimary,
+                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                )
+                                            }
+                                            if (isCurrent) {
+                                                Text(
+                                                    text = "Reproduciendo",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = c.primaryAccent,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -443,7 +481,7 @@ fun PlayerSheetModalHost(
                                         }
                                     }
                                 }
-                                items(preparedServers, key = { it.source.url }) { entry ->
+                                itemsIndexed(preparedServers, key = { idx, entry -> "${entry.source.url}_$idx" }) { _, entry ->
                                     val isSelected = entry.source == selectedSource
                                     val dotColor = when (entry.healthState) {
                                         ServerHealthState.READY -> KoriPalette.BadgeEmerald
@@ -504,11 +542,115 @@ fun PlayerSheetModalHost(
                                     }
                                 }
                             }
+
+                            if (nativeTrackSelections.audioTracks.isNotEmpty() && onSelectNativeAudioTrack != null) {
+                                item(key = "native_audio_header") {
+                                    Text(
+                                        text = "Pistas de audio del stream",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = c.textSecondary,
+                                    )
+                                }
+                                itemsIndexed(
+                                    nativeTrackSelections.audioTracks,
+                                    key = { idx, t -> "na_${t.id}_$idx" },
+                                ) { _, option ->
+                                    NativeTrackRow(
+                                        option = option,
+                                        onClick = { onSelectNativeAudioTrack(option) },
+                                    )
+                                }
+                            }
+
+                            if (nativeTrackSelections.textTracks.isNotEmpty() && onSelectNativeTextTrack != null) {
+                                item(key = "native_text_header") {
+                                    Text(
+                                        text = "Subtítulos",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = c.textSecondary,
+                                    )
+                                }
+                                itemsIndexed(
+                                    nativeTrackSelections.textTracks,
+                                    key = { idx, t -> "nt_${t.id}_$idx" },
+                                ) { _, option ->
+                                    NativeTrackRow(
+                                        option = option,
+                                        onClick = { onSelectNativeTextTrack(option) },
+                                    )
+                                }
+                            }
+
+                            if (nativeTrackSelections.videoQualities.isNotEmpty() && onSelectNativeVideoQuality != null) {
+                                item(key = "native_quality_header") {
+                                    Text(
+                                        text = "Calidad de vídeo",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = c.textSecondary,
+                                    )
+                                }
+                                itemsIndexed(
+                                    nativeTrackSelections.videoQualities,
+                                    key = { idx, t -> "nq_${t.id}_$idx" },
+                                ) { _, option ->
+                                    NativeTrackRow(
+                                        option = option,
+                                        onClick = { onSelectNativeVideoQuality(option) },
+                                    )
+                                }
+                            }
                         }
                     }
 
                     PlayerModalSheet.NONE -> Unit
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NativeTrackRow(
+    option: NativeTrackOption,
+    onClick: () -> Unit,
+) {
+    val design = LocalAppDesign.current
+    val c = design.colors
+    val itemShape = design.shapes.cardCompact
+    Surface(
+        shape = itemShape,
+        color = if (option.selected) c.activePillBg else c.surface,
+        border = BorderStroke(
+            width = if (option.selected) design.elevation.borderWidthSelected else design.elevation.borderWidth,
+            color = if (option.selected) c.activePillBorder else c.border,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(itemShape)
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = option.label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (option.selected) c.primaryAccent else c.textPrimary,
+                fontWeight = if (option.selected) FontWeight.Bold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (option.selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Seleccionado",
+                    tint = c.primaryAccent,
+                )
             }
         }
     }

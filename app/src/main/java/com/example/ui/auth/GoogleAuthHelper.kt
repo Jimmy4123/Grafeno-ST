@@ -19,6 +19,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
@@ -52,8 +53,14 @@ private tailrec fun Context?.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+internal fun isFirebaseConfigured(context: Context): Boolean =
+    FirebaseApp.getApps(context.applicationContext).isNotEmpty()
+
 private fun resolveDefaultWebClientId(context: Context): String? =
-    runCatching { context.getString(R.string.default_web_client_id) }
+    runCatching {
+        val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        if (resId == 0) null else context.getString(resId)
+    }
         .getOrNull()
         ?.takeIf { it.isNotBlank() }
 
@@ -81,6 +88,11 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope,
 ) {
+    if (!isFirebaseConfigured(context)) {
+        Log.w(AUTH_TAG, "Auto sign-in skipped: Firebase is not configured (google-services.json missing).")
+        onUnauthenticated()
+        return
+    }
     if (Firebase.auth.currentUser != null) {
         onAuthSuccess()
         return
@@ -148,6 +160,10 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {},
 ) {
+    if (!isFirebaseConfigured(context)) {
+        onAuthError(context.getString(R.string.auth_error_missing_client_id))
+        return
+    }
     val activity = context.findActivity() ?: run {
         onAuthError("No se pudo iniciar Google Sign-In sin un Activity válido.")
         return
@@ -202,7 +218,7 @@ fun signOutWithCleanup(
             } catch (e: Exception) {
                 Log.w(AUTH_TAG, "Failed to clear credential state: ${e.message}", e)
             } finally {
-                Firebase.auth.signOut()
+                runCatching { Firebase.auth.signOut() }
                 onSignOutComplete()
             }
         }

@@ -1,6 +1,5 @@
 package com.example.ui.screens.player.comments
 
-import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -90,9 +89,10 @@ fun CommentComposerBar(
     modifier: Modifier = Modifier,
     backdropLayer: GraphicsLayer? = null,
     backdropOriginInWindow: Offset = Offset.Unspecified,
+    replyToAuthorLabel: String = "",
 ) {
     val presetTheme = LocalArcticTheme.current
-    val supportsRealtimeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val supportsRealtimeBlur = com.example.ui.theme.rememberSupportsRealtimeBlur()
     var isFocused by remember { mutableStateOf(false) }
     var pillOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
     var contextOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
@@ -202,7 +202,8 @@ fun CommentComposerBar(
             val label = when {
                 editingComment != null -> "Editando comentario"
                 replyTarget != null -> {
-                    val handle = replyTarget.authorHandleSnapshot.takeIf { it.isNotBlank() }?.let { "@$it" }
+                    val handle = replyToAuthorLabel.takeIf { it.isNotBlank() }
+                        ?: replyTarget.authorHandleSnapshot.takeIf { it.isNotBlank() }?.let { "@$it" }
                         ?: replyTarget.authorNameSnapshot
                     "Respondiendo a $handle"
                 }
@@ -426,9 +427,19 @@ fun CommentComposerBar(
                             onValueChange = { next ->
                                 val cleaned = CommentSanitizer.normalizeForInput(next.text)
                                 val cursor = next.selection.end.coerceIn(0, cleaned.length)
+                                val preservedComposition = next.composition?.let { range ->
+                                    if (cleaned == next.text) {
+                                        range
+                                    } else {
+                                        val s = range.start.coerceIn(0, cleaned.length)
+                                        val e = range.end.coerceIn(s, cleaned.length)
+                                        if (s == e) null else TextRange(s, e)
+                                    }
+                                }
                                 textFieldValue = TextFieldValue(
                                     text = cleaned,
                                     selection = TextRange(cursor),
+                                    composition = preservedComposition,
                                 )
                                 onDraftChanged(cleaned)
                             },
