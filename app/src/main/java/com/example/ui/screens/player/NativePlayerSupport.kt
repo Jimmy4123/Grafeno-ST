@@ -16,11 +16,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import java.util.Locale
@@ -28,13 +30,14 @@ import java.util.Locale
 @Composable
 fun NativeCueSubtitleOverlay(
     cues: List<String>,
+    bottomPadding: Dp = 28.dp,
     modifier: Modifier = Modifier,
 ) {
     if (cues.isEmpty()) return
     Box(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 28.dp),
+            .padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = bottomPadding),
         contentAlignment = Alignment.BottomCenter,
     ) {
         Column(
@@ -47,15 +50,15 @@ fun NativeCueSubtitleOverlay(
                         text = line,
                         style = MaterialTheme.typography.bodyMedium.copy(
                             fontSize = 14.sp,
-                            lineHeight = 18.sp,
+                            lineHeight = 19.sp,
                             fontWeight = FontWeight.Medium,
                         ),
                         color = Color.White,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .padding(vertical = 2.dp)
-                            .background(Color(0xAA000000), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                            .background(Color(0xB3000000), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
             }
@@ -64,11 +67,20 @@ fun NativeCueSubtitleOverlay(
 }
 
 @OptIn(UnstableApi::class)
-fun extractNativeTrackSelections(tracks: Tracks): NativeTrackSelections {
+fun extractNativeTrackSelections(
+    tracks: Tracks,
+    parameters: TrackSelectionParameters? = null,
+): NativeTrackSelections {
     val audioOptions = mutableListOf<NativeTrackOption>()
     val textOptions = mutableListOf<NativeTrackOption>()
     val videoOptions = mutableListOf<NativeTrackOption>()
     var anyTextSelected = false
+    var activeVideoHeight = 0
+
+    // Determine whether a real manual video override is active (ABR selects 1 track automatically).
+    val hasManualVideoOverride = parameters?.overrides?.values?.any {
+        it.mediaTrackGroup.type == C.TRACK_TYPE_VIDEO
+    } == true
 
     tracks.groups.forEachIndexed { groupIndex, group ->
         when (group.type) {
@@ -126,6 +138,10 @@ fun extractNativeTrackSelections(tracks: Tracks): NativeTrackSelections {
                     if (!group.isTrackSupported(trackIndex)) continue
                     val fmt = group.getTrackFormat(trackIndex)
                     if (fmt.height <= 0) continue
+                    val isSelected = group.isTrackSelected(trackIndex)
+                    if (isSelected) {
+                        activeVideoHeight = fmt.height
+                    }
                     val label = if (fmt.bitrate > 0) {
                         "${fmt.height}p · ${fmt.bitrate / 1000} kbps"
                     } else {
@@ -135,7 +151,11 @@ fun extractNativeTrackSelections(tracks: Tracks): NativeTrackSelections {
                         NativeTrackOption(
                             id = "v_${groupIndex}_$trackIndex",
                             label = label,
-                            selected = group.isTrackSelected(trackIndex),
+                            selected = if (parameters != null) {
+                                hasManualVideoOverride && isSelected
+                            } else {
+                                isSelected
+                            },
                             groupIndex = groupIndex,
                             trackIndex = trackIndex,
                         ),
@@ -159,14 +179,29 @@ fun extractNativeTrackSelections(tracks: Tracks): NativeTrackSelections {
         )
     }
 
+    val activeQualityLabel = when {
+        hasManualVideoOverride && activeVideoHeight > 0 -> "${activeVideoHeight}p"
+        activeVideoHeight > 0 -> "Auto · ${activeVideoHeight}p"
+        else -> null
+    }
+
     if (videoOptions.isNotEmpty()) {
-        val hasManualOverride = videoOptions.count { it.selected } == 1
+        val isAutoSelected = if (parameters != null) {
+            !hasManualVideoOverride
+        } else {
+            videoOptions.count { it.selected } != 1
+        }
+        val autoLabel = if (isAutoSelected && activeVideoHeight > 0) {
+            "Automática (${activeVideoHeight}p)"
+        } else {
+            "Automática"
+        }
         videoOptions.add(
             0,
             NativeTrackOption(
                 id = "v_auto",
-                label = "Automática",
-                selected = !hasManualOverride,
+                label = autoLabel,
+                selected = isAutoSelected,
                 groupIndex = -1,
                 trackIndex = -1,
                 isDisableOption = true,
@@ -178,6 +213,7 @@ fun extractNativeTrackSelections(tracks: Tracks): NativeTrackSelections {
         audioTracks = audioOptions,
         textTracks = textOptions,
         videoQualities = videoOptions,
+        activeVideoQualityLabel = activeQualityLabel,
     )
 }
 

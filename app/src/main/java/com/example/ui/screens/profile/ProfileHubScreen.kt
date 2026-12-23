@@ -198,7 +198,7 @@ fun ProfileHubScreen(
         when (event.ctaType) {
             EventCtaType.STORE -> selectedTab = ProfileHubTab.STORE.ordinal
             EventCtaType.PROFILE -> selectedTab = ProfileHubTab.MY_PROFILE.ordinal
-            EventCtaType.ANIME -> onEventCtaClick?.invoke(event)
+            EventCtaType.ANIME, EventCtaType.EXTERNAL_URL -> onEventCtaClick?.invoke(event)
             EventCtaType.NONE -> Unit
         }
     }
@@ -508,6 +508,7 @@ fun ProfileHubScreen(
                                     GlobalEventsBannerStrip(
                                         events = activeGlobalEvents,
                                         isSignedIn = !viewModel.isGuest,
+                                        location = com.example.domain.model.EventDisplayLocation.PROFILE,
                                         onEventCtaClick = handleEventCtaLocally,
                                         modifier = Modifier.padding(horizontal = 16.dp),
                                     )
@@ -814,6 +815,7 @@ fun ProfileHubScreen(
                             GlobalEventsBannerStrip(
                                 events = activeGlobalEvents,
                                 isSignedIn = !viewModel.isGuest,
+                                location = com.example.domain.model.EventDisplayLocation.STORE,
                                 onEventCtaClick = handleEventCtaLocally,
                             )
                         }

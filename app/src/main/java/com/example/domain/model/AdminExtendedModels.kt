@@ -85,12 +85,48 @@ data class ModerationReport(
 
 enum class EventTargetAudience(val label: String) {
     ALL("Todos"),
-    SIGNED_IN("Con cuenta"),
-    NEW_USERS("Nuevos");
+    SIGNED_IN("Registrados"),
+    GUESTS_ONLY("Invitados");
 
     companion object {
-        fun fromRaw(raw: String): EventTargetAudience =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ALL
+        fun fromRaw(raw: String): EventTargetAudience = when (raw.trim().uppercase()) {
+            "SIGNED_IN" -> SIGNED_IN
+            "GUESTS_ONLY" -> GUESTS_ONLY
+            // Legacy NEW_USERS mixed guests and new accounts; fall back safely to ALL.
+            else -> ALL
+        }
+    }
+}
+
+enum class EventType(val label: String) {
+    ANNOUNCEMENT("Anuncio"),
+    UPDATE("Actualización");
+
+    companion object {
+        fun fromRaw(raw: String): EventType =
+            entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) } ?: ANNOUNCEMENT
+    }
+}
+
+enum class EventDisplayLocation(val label: String) {
+    HOME("Inicio"),
+    PROFILE("Perfil"),
+    STORE("Tienda"),
+    SEARCH("Buscar"),
+    COLLECTION("Colección"),
+    STATS("Estadísticas");
+
+    companion object {
+        val defaultLocations: Set<EventDisplayLocation> = setOf(HOME, PROFILE)
+
+        fun fromRawOrNull(raw: String): EventDisplayLocation? =
+            entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
+
+        fun parseList(raw: List<String>?): Set<EventDisplayLocation> {
+            if (raw.isNullOrEmpty()) return defaultLocations
+            val parsed = raw.mapNotNull(::fromRawOrNull).toSet()
+            return parsed.ifEmpty { defaultLocations }
+        }
     }
 }
 
@@ -98,11 +134,12 @@ enum class EventCtaType(val label: String) {
     NONE("Sin botón"),
     STORE("Ir a tienda"),
     PROFILE("Ir a perfil"),
-    ANIME("Abrir anime");
+    ANIME("Abrir anime"),
+    EXTERNAL_URL("Enlace externo");
 
     companion object {
         fun fromRaw(raw: String): EventCtaType =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: NONE
+            entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) } ?: NONE
     }
 }
 
@@ -111,6 +148,191 @@ enum class EventOperationalStatus(val label: String) {
     SCHEDULED("Programado"),
     PAUSED("Pausado"),
     EXPIRED("Expirado"),
+}
+
+enum class NotificationAudience(val label: String) {
+    ALL("Todos"),
+    SIGNED_IN("Registrados"),
+    GUESTS_ONLY("Invitados"),
+    SPECIFIC_USER("Usuario"),
+    ;
+
+    val isBroadcast: Boolean get() = this != SPECIFIC_USER
+
+    companion object {
+        fun fromRaw(raw: String): NotificationAudience =
+            entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) } ?: ALL
+    }
+}
+
+enum class RemoteNotificationSeverity(val label: String) {
+    INFO("Info"),
+    SUCCESS("Éxito"),
+    WARNING("Aviso"),
+    ERROR("Crítica"),
+    UPDATE("Actualización");
+
+    companion object {
+        fun fromRaw(raw: String): RemoteNotificationSeverity =
+            entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) } ?: INFO
+    }
+}
+
+enum class NotificationStylePreset(val label: String) {
+    THEME_DEFAULT("Según tema"),
+    TOP_ISLAND("Isla superior"),
+    TOP_BANNER("Banner superior"),
+    BOTTOM_SNACKBAR("Barra inferior"),
+    SIDE_PANEL("Panel lateral"),
+    TILTED_STICKER("Sticker");
+
+    companion object {
+        fun fromRaw(raw: String): NotificationStylePreset =
+            entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) } ?: THEME_DEFAULT
+    }
+}
+
+enum class NotificationCtaType(val label: String) {
+    NONE("Sin acción"),
+    EXTERNAL_URL("Enlace HTTPS"),
+    HOME("Ir a Inicio"),
+    PROFILE("Ir a Perfil"),
+    STORE("Ir a Tienda"),
+    ANIME("Abrir anime");
+
+    companion object {
+        fun fromRaw(raw: String): NotificationCtaType =
+            entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) } ?: NONE
+    }
+}
+
+enum class NotificationCampaignStatus(val label: String) {
+    ACTIVE("Activa"),
+    SCHEDULED("Programada"),
+    STOPPED("Detenida"),
+    EXPIRED("Expirada"),
+}
+
+data class RemoteNotificationCampaign(
+    val notificationId: String = "",
+    val title: String = "",
+    val message: String = "",
+    val updateDetails: String = "",
+    val severity: RemoteNotificationSeverity = RemoteNotificationSeverity.INFO,
+    val stylePreset: NotificationStylePreset = NotificationStylePreset.THEME_DEFAULT,
+    val audience: NotificationAudience = NotificationAudience.ALL,
+    val targetUserId: String = "",
+    val targetUserHandle: String = "",
+    val durationMs: Long = 4_500L,
+    val persistent: Boolean = false,
+    val allowInFullscreenPlayer: Boolean = false,
+    val repeatCount: Int = 1,
+    val repeatIntervalMs: Long = 5_000L,
+    val ctaType: NotificationCtaType = NotificationCtaType.NONE,
+    val ctaLabel: String = "",
+    val ctaTarget: String = "",
+    val targetVersionName: String = "",
+    val targetVersionCode: Int = 0,
+    val hideIfUpToDate: Boolean = true,
+    val active: Boolean = true,
+    val stopped: Boolean = false,
+    val startsAtMs: Long = 0L,
+    val endsAtMs: Long = 0L,
+    val createdBy: String = "",
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+) {
+    val isDirect: Boolean get() = audience == NotificationAudience.SPECIFIC_USER
+
+    fun operationalStatusAt(nowMs: Long = System.currentTimeMillis()): NotificationCampaignStatus = when {
+        stopped || !active -> NotificationCampaignStatus.STOPPED
+        endsAtMs > 0L && nowMs >= endsAtMs -> NotificationCampaignStatus.EXPIRED
+        startsAtMs > 0L && nowMs < startsAtMs -> NotificationCampaignStatus.SCHEDULED
+        else -> NotificationCampaignStatus.ACTIVE
+    }
+
+    fun isDeliverableTo(
+        nowMs: Long = System.currentTimeMillis(),
+        currentUserId: String,
+        installedVersionName: String = "",
+        installedVersionCode: Int = 0,
+    ): Boolean {
+        if (operationalStatusAt(nowMs) != NotificationCampaignStatus.ACTIVE) return false
+        val isSignedIn = currentUserId.isNotBlank() && currentUserId != "guest"
+        val audienceMatch = when (audience) {
+            NotificationAudience.ALL -> true
+            NotificationAudience.SIGNED_IN -> isSignedIn
+            NotificationAudience.GUESTS_ONLY -> !isSignedIn
+            NotificationAudience.SPECIFIC_USER -> isSignedIn && targetUserId == currentUserId
+        }
+        if (!audienceMatch) return false
+        if (severity == RemoteNotificationSeverity.UPDATE && hideIfUpToDate &&
+            (targetVersionCode > 0 || targetVersionName.isNotBlank()) &&
+            AppVersionMatcher.isDeviceUpToDate(
+                installedVersionName = installedVersionName,
+                installedVersionCode = installedVersionCode,
+                targetVersionName = targetVersionName,
+                targetVersionCode = targetVersionCode,
+            )
+        ) {
+            return false
+        }
+        return true
+    }
+
+    companion object {
+        const val MIN_DURATION_MS = 2_000L
+        const val MAX_DURATION_MS = 30_000L
+        const val MAX_REPEAT_COUNT = 5
+        const val MIN_REPEAT_INTERVAL_MS = 3_000L
+        const val MAX_REPEAT_INTERVAL_MS = 30_000L
+        const val ADMIN_COOLDOWN_MS = 4_000L
+    }
+}
+
+/**
+ * Pure Kotlin version comparison helper supporting numeric versionCode priority
+ * and tolerant multi-segment versionName comparison (e.g., "19.2" vs "19.10", "v2.4.0").
+ */
+object AppVersionMatcher {
+    private val segmentRegex = Regex("\\d+")
+
+    fun parseNumericSegments(raw: String): List<Int> {
+        val cleaned = raw.trim().removePrefix("v").removePrefix("V")
+            .substringBefore('-')
+            .substringBefore('+')
+        return segmentRegex.findAll(cleaned)
+            .mapNotNull { it.value.toIntOrNull() }
+            .take(6)
+            .toList()
+    }
+
+    fun compareVersionNames(installed: String, target: String): Int {
+        val a = parseNumericSegments(installed)
+        val b = parseNumericSegments(target)
+        if (a.isEmpty() && b.isEmpty()) return 0
+        val maxLen = maxOf(a.size, b.size)
+        for (i in 0 until maxLen) {
+            val av = a.getOrElse(i) { 0 }
+            val bv = b.getOrElse(i) { 0 }
+            if (av != bv) return av.compareTo(bv)
+        }
+        return 0
+    }
+
+    fun isDeviceUpToDate(
+        installedVersionName: String,
+        installedVersionCode: Int,
+        targetVersionName: String,
+        targetVersionCode: Int = 0,
+    ): Boolean {
+        if (targetVersionCode > 0 && installedVersionCode > 0) {
+            return installedVersionCode >= targetVersionCode
+        }
+        if (targetVersionName.isBlank()) return false
+        if (installedVersionName.isBlank()) return false
+        return compareVersionNames(installedVersionName, targetVersionName) >= 0
+    }
 }
 
 data class AdminRoleTemplate(

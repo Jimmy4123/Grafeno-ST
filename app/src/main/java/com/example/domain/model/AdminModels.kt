@@ -26,9 +26,23 @@ data class GlobalEventAnnouncement(
     val targetAudience: EventTargetAudience = EventTargetAudience.ALL,
     val ctaType: EventCtaType = EventCtaType.NONE,
     val ctaTarget: String = "",
+    val eventType: EventType = EventType.ANNOUNCEMENT,
+    val displayLocations: Set<EventDisplayLocation> = EventDisplayLocation.defaultLocations,
+    val targetVersionName: String = "",
+    val targetVersionCode: Int = 0,
+    val hideIfUpToDate: Boolean = true,
+    val githubUrl: String = "",
+    val secondaryCtaLabel: String = "MediaFire",
+    val secondaryCtaUrl: String = "",
     val createdBy: String = AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL,
     val updatedAtMs: Long = 0L,
 ) {
+    val hasUpdateButtons: Boolean
+        get() = eventType == EventType.UPDATE && (githubUrl.isNotBlank() || secondaryCtaUrl.isNotBlank())
+
+    fun effectiveLocations(): Set<EventDisplayLocation> =
+        displayLocations.ifEmpty { EventDisplayLocation.defaultLocations }
+
     fun operationalStatusAt(nowMs: Long = System.currentTimeMillis()): EventOperationalStatus = when {
         !active -> EventOperationalStatus.PAUSED
         endsAtMs > 0L && nowMs >= endsAtMs -> EventOperationalStatus.EXPIRED
@@ -39,14 +53,32 @@ data class GlobalEventAnnouncement(
     fun isVisibleToUser(
         nowMs: Long = System.currentTimeMillis(),
         isSignedIn: Boolean,
-        isNewUser: Boolean = false,
+        location: EventDisplayLocation? = null,
+        installedVersionName: String = "",
+        installedVersionCode: Int = 0,
     ): Boolean {
         if (operationalStatusAt(nowMs) != EventOperationalStatus.ACTIVE_NOW) return false
-        return when (targetAudience) {
+        val audienceAllowed = when (targetAudience) {
             EventTargetAudience.ALL -> true
             EventTargetAudience.SIGNED_IN -> isSignedIn
-            EventTargetAudience.NEW_USERS -> isNewUser || !isSignedIn
+            EventTargetAudience.GUESTS_ONLY -> !isSignedIn
         }
+        if (!audienceAllowed) return false
+        if (location != null && location !in effectiveLocations()) return false
+        if (eventType == EventType.UPDATE &&
+            hideIfUpToDate &&
+            (targetVersionCode > 0 || targetVersionName.isNotBlank()) &&
+            (installedVersionCode > 0 || installedVersionName.isNotBlank()) &&
+            AppVersionMatcher.isDeviceUpToDate(
+                installedVersionName = installedVersionName,
+                installedVersionCode = installedVersionCode,
+                targetVersionName = targetVersionName,
+                targetVersionCode = targetVersionCode,
+            )
+        ) {
+            return false
+        }
+        return true
     }
 }
 

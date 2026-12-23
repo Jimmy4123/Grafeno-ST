@@ -93,6 +93,9 @@ fun CollectionScreen(
     modifier: Modifier = Modifier,
     contentStartPadding: Dp = 0.dp,
     scrollToTopSignal: Int = 0,
+    activeGlobalEvents: List<com.example.domain.model.GlobalEventAnnouncement> = emptyList(),
+    isSignedIn: Boolean = true,
+    onEventCtaClick: ((com.example.domain.model.GlobalEventAnnouncement) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val preset = LocalArcticTheme.current
@@ -218,6 +221,17 @@ fun CollectionScreen(
             )
         } else {
             Spacer(Modifier.height(10.dp))
+        }
+
+        if (activeGlobalEvents.isNotEmpty()) {
+            com.example.ui.components.GlobalEventsBannerStrip(
+                events = activeGlobalEvents,
+                maxItems = 1,
+                isSignedIn = isSignedIn,
+                location = com.example.domain.model.EventDisplayLocation.COLLECTION,
+                onEventCtaClick = onEventCtaClick,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
         }
 
         AnimatedContent(

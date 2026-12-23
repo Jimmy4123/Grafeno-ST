@@ -301,15 +301,15 @@ class AnimeAv1HttpClient(context: Context) {
             } catch (e: ScraperException) {
                 throw e
             } catch (e: IOException) {
-
-                lastError = ScraperException.Network(
+                val networkError = ScraperException.Network(
                     "Error de red: ${e.message ?: "sin conexión"}",
                     e,
                 )
+                lastError = networkError
                 if (attempt == 0) {
                     delay(350L)
                 } else {
-                    throw lastError!!
+                    throw networkError
                 }
             }
         }

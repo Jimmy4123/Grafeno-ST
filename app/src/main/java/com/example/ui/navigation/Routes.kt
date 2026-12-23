@@ -37,6 +37,9 @@ data object ProfileRoute : AppRoute
 data object AdminConsoleRoute : AppRoute
 
 @Serializable
+data object AdminNotificationsRoute : AppRoute
+
+@Serializable
 data class EconomyHubRoute(
     val initialTab: EconomyTab = EconomyTab.OVERVIEW,
 ) : AppRoute

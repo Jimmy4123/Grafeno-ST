@@ -7,6 +7,7 @@ import com.example.core.concurrency.AppDispatchers
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.remote.firebase.AdminControlRepository
 import com.example.data.remote.firebase.AdminExtendedRepository
+import com.example.data.remote.firebase.AdminNotificationsRepository
 import com.example.data.remote.firebase.CommunityLoadState
 import com.example.data.remote.firebase.CommunityProfileRepository
 import com.example.data.remote.firebase.ModerationReportsRepository
@@ -56,6 +57,9 @@ import com.example.domain.model.UserAdminGrant
 import com.example.domain.model.UserBanRecord
 import com.example.domain.model.UserWarningRecord
 import com.example.domain.model.WarningSeverity
+import com.example.domain.model.NotificationCtaType
+import com.example.domain.model.RemoteNotificationCampaign
+import com.example.domain.model.RemoteNotificationSeverity
 import com.example.ui.components.AppNotificationHub
 import com.example.ui.components.NotificationSeverity
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -92,6 +96,7 @@ class AdminConsoleViewModel(
     private val economyEngagementRepo: EconomyEngagementRepository? = null,
     private val economySocialRepo: EconomySocialRepository? = null,
     private val economyLedgerRepo: EconomyLedgerRepository? = null,
+    private val notificationsRepo: AdminNotificationsRepository? = null,
 ) : ViewModel() {
 
     val adminAccess: StateFlow<AdminAccessState> = adminRepo.observeOwnAdminAccessState(currentUserId)
@@ -334,6 +339,20 @@ class AdminConsoleViewModel(
         .map { list -> list.count { !it.acknowledged } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
+    val notificationLogs: StateFlow<List<RemoteNotificationCampaign>> = adminAccess
+        .flatMapLatest { access ->
+            if (access.canManageEvents && notificationsRepo != null) {
+                notificationsRepo.observeAdminNotificationLog(limitCount = 50L)
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .flowOn(AppDispatchers.compute)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _lastNotificationSentAtMs = MutableStateFlow(0L)
+    val lastNotificationSentAtMs: StateFlow<Long> = _lastNotificationSentAtMs.asStateFlow()
+
     private fun postNotice(
         message: String,
         severity: NotificationSeverity = NotificationSeverity.INFO,
@@ -540,6 +559,116 @@ class AdminConsoleViewModel(
                 postNotice("Evento eliminado.", NotificationSeverity.SUCCESS)
             } else {
                 postNotice(res.exceptionOrNull()?.localizedMessage ?: "No se pudo eliminar evento.", NotificationSeverity.ERROR)
+            }
+            _busy.value = false
+        }
+    }
+
+    // --- Real-Time Admin Notifications Center ---
+
+    fun previewNotificationLocally(
+        campaign: RemoteNotificationCampaign,
+        onActionTrigger: (NotificationCtaType, String) -> Unit = { _, _ -> },
+    ) {
+        val mappedSeverity = when (campaign.severity) {
+            RemoteNotificationSeverity.INFO, RemoteNotificationSeverity.UPDATE -> NotificationSeverity.INFO
+            RemoteNotificationSeverity.SUCCESS -> NotificationSeverity.SUCCESS
+            RemoteNotificationSeverity.WARNING -> NotificationSeverity.WARNING
+            RemoteNotificationSeverity.ERROR -> NotificationSeverity.ERROR
+        }
+        val cleanActionLabel = if (campaign.ctaType != NotificationCtaType.NONE) {
+            campaign.ctaLabel.trim().ifBlank { campaign.ctaType.label }
+        } else {
+            null
+        }
+        viewModelScope.launch {
+            notificationHub.post(
+                title = campaign.title.ifBlank {
+                    if (campaign.severity == RemoteNotificationSeverity.UPDATE) "Actualización disponible" else "Vista previa"
+                },
+                message = campaign.message.ifBlank { "Así verán los usuarios esta notificación." },
+                severity = mappedSeverity,
+                durationMs = campaign.durationMs,
+                dedupKey = "admin_preview_${System.currentTimeMillis()}",
+                actionLabel = cleanActionLabel,
+                onAction = if (cleanActionLabel != null) {
+                    { onActionTrigger(campaign.ctaType, campaign.ctaTarget) }
+                } else {
+                    null
+                },
+                styleOverride = campaign.stylePreset,
+                allowInFullscreenPlayer = campaign.allowInFullscreenPlayer,
+                persistentOverride = campaign.persistent,
+                isUpdateNotice = campaign.severity == RemoteNotificationSeverity.UPDATE,
+                updateDetails = campaign.updateDetails,
+            )
+        }
+    }
+
+    fun sendNotificationCampaign(
+        campaign: RemoteNotificationCampaign,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (!requireCap({ it.canManageEvents }, "Sin permisos para enviar notificaciones.")) return
+        val repo = notificationsRepo ?: run {
+            postNotice("Repositorio de notificaciones no disponible.", NotificationSeverity.ERROR)
+            return
+        }
+        val elapsed = System.currentTimeMillis() - _lastNotificationSentAtMs.value
+        val remainingMs = RemoteNotificationCampaign.ADMIN_COOLDOWN_MS - elapsed
+        if (_lastNotificationSentAtMs.value > 0L && remainingMs > 0L) {
+            val secs = ((remainingMs + 999L) / 1000L).coerceAtLeast(1L)
+            postNotice("Espera ${secs}s antes de enviar otra campaña.", NotificationSeverity.WARNING, "notif_cooldown")
+            return
+        }
+        viewModelScope.launch {
+            _busy.value = true
+            val res = repo.sendNotificationCampaign(campaign)
+            if (res.isSuccess) {
+                _lastNotificationSentAtMs.value = System.currentTimeMillis()
+                val sent = res.getOrThrow()
+                val destLabel = if (sent.isDirect) "@${sent.targetUserHandle.ifBlank { sent.targetUserId.take(8) }}" else sent.audience.label
+                postNotice(
+                    message = "Notificación enviada a $destLabel (x${sent.repeatCount}).",
+                    severity = NotificationSeverity.SUCCESS,
+                    dedupKey = "admin_notif_sent",
+                )
+                onSuccess()
+            } else {
+                postNotice(
+                    message = res.exceptionOrNull()?.localizedMessage ?: "No se pudo enviar la notificación.",
+                    severity = NotificationSeverity.ERROR,
+                )
+            }
+            _busy.value = false
+        }
+    }
+
+    fun stopNotificationCampaign(campaign: RemoteNotificationCampaign) {
+        if (!requireCap({ it.canManageEvents })) return
+        val repo = notificationsRepo ?: return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = repo.stopNotificationCampaign(campaign)
+            if (res.isSuccess) {
+                postNotice("Campaña detenida para todos los usuarios.", NotificationSeverity.INFO)
+            } else {
+                postNotice(res.exceptionOrNull()?.localizedMessage ?: "No se pudo detener.", NotificationSeverity.ERROR)
+            }
+            _busy.value = false
+        }
+    }
+
+    fun deleteNotificationCampaign(campaign: RemoteNotificationCampaign) {
+        if (!requireCap({ it.canManageEvents })) return
+        val repo = notificationsRepo ?: return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = repo.deleteNotificationCampaign(campaign)
+            if (res.isSuccess) {
+                postNotice("Campaña eliminada del historial.", NotificationSeverity.SUCCESS)
+            } else {
+                postNotice(res.exceptionOrNull()?.localizedMessage ?: "No se pudo eliminar.", NotificationSeverity.ERROR)
             }
             _busy.value = false
         }
@@ -1281,6 +1410,7 @@ class AdminConsoleViewModel(
             economyEngagementRepo: EconomyEngagementRepository? = null,
             economySocialRepo: EconomySocialRepository? = null,
             economyLedgerRepo: EconomyLedgerRepository? = null,
+            notificationsRepo: AdminNotificationsRepository? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1296,6 +1426,7 @@ class AdminConsoleViewModel(
                     economyEngagementRepo = economyEngagementRepo,
                     economySocialRepo = economySocialRepo,
                     economyLedgerRepo = economyLedgerRepo,
+                    notificationsRepo = notificationsRepo,
                 ) as T
             }
         }

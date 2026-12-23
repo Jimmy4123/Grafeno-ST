@@ -74,6 +74,9 @@ class AppContainer(application: Application) {
     val communityProfileRepository by lazy { firestoreDbOrNull?.let { CommunityProfileRepository(it) } }
     val episodeCommentsRepository by lazy { firestoreDbOrNull?.let { EpisodeCommentsRepository(it) } }
     val adminControlRepository by lazy { firestoreDbOrNull?.let { AdminControlRepository(it) } }
+    val adminNotificationsRepository by lazy {
+        firestoreDbOrNull?.let { com.example.data.remote.firebase.AdminNotificationsRepository(it) }
+    }
     val adminExtendedRepository by lazy { firestoreDbOrNull?.let { AdminExtendedRepository(it) } }
     val moderationReportsRepository by lazy { firestoreDbOrNull?.let { ModerationReportsRepository(it) } }
     val economyLedgerRepository by lazy {

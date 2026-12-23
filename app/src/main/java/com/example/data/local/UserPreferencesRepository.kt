@@ -56,6 +56,7 @@ class UserPreferencesRepository(private val context: Context) {
         fun walletKey(scopeKey: String) = stringPreferencesKey("local_wallet_json_$scopeKey")
         fun pointClaimsKey(scopeKey: String) = stringPreferencesKey("point_claims_json_$scopeKey")
         fun giftBannerAckKey(scopeKey: String) = stringPreferencesKey("gift_banner_ack_json_$scopeKey")
+        fun seenNotificationIdsKey(scopeKey: String) = stringPreferencesKey("seen_notif_ids_$scopeKey")
         val ECONOMY_SHOW_BALANCE_PUBLICLY = booleanPreferencesKey("economy_show_balance_publicly")
         val ECONOMY_NOTIFY_GIFT_RECEIVED = booleanPreferencesKey("economy_notify_gift_received")
         val ECONOMY_NOTIFY_AUCTION_OUTBID = booleanPreferencesKey("economy_notify_auction_outbid")
@@ -168,6 +169,31 @@ class UserPreferencesRepository(private val context: Context) {
         val encoded = encodeGiftBannerAckJson(ack)
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.giftBannerAckKey(scope)] = encoded
+        }
+    }
+
+    suspend fun getSeenNotificationIdsFor(userIdOrGuest: String?): Set<String> {
+        val scope = scopeKeyFor(userIdOrGuest)
+        val raw = context.settingsDataStore.data.first()[Keys.seenNotificationIdsKey(scope)].orEmpty()
+        if (raw.isBlank()) return emptySet()
+        return raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    suspend fun markNotificationIdSeenFor(userIdOrGuest: String?, notificationId: String) {
+        val cleanId = notificationId.trim()
+        if (cleanId.isEmpty()) return
+        val scope = scopeKeyFor(userIdOrGuest)
+        val key = Keys.seenNotificationIdsKey(scope)
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[key].orEmpty()
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toMutableList()
+            current.remove(cleanId)
+            current.add(cleanId)
+            val bounded = current.takeLast(120)
+            prefs[key] = bounded.joinToString(",")
         }
     }
 

@@ -259,12 +259,21 @@ class ProfileViewModel(
         (adminRepo?.observeGlobalEvents(limitCount = 30L) ?: flowOf(CommunityLoadState.Success(emptyList())))
             .map { state ->
                 val list = (state as? CommunityLoadState.Success)?.data.orEmpty()
-                list.filter { it.isVisibleToUser(isSignedIn = !isGuest) }
-                    .sortedWith(
-                        compareByDescending<GlobalEventAnnouncement> { it.priority }
-                            .thenByDescending { it.pinned }
-                            .thenByDescending { it.updatedAtMs },
+                list.filter {
+                    it.isVisibleToUser(
+                        isSignedIn = !isGuest,
+                        location = null,
+                        installedVersionName = com.example.BuildConfig.VERSION_NAME,
+                        installedVersionCode = com.example.BuildConfig.VERSION_CODE,
                     )
+                }.sortedWith(
+                    compareByDescending<GlobalEventAnnouncement> {
+                        it.eventType == com.example.domain.model.EventType.UPDATE
+                    }
+                        .thenByDescending { it.priority }
+                        .thenByDescending { it.pinned }
+                        .thenByDescending { it.updatedAtMs },
+                )
             }
             .flowOn(AppDispatchers.compute)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())

@@ -1,15 +1,17 @@
 package com.example.ui.screens.player
 
 import android.app.Activity
-import android.app.PictureInPictureParams
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.graphics.Rect
+import android.media.AudioManager
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
-import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -91,6 +93,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.PictureInPictureModeChangedInfo
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.toRect
 import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
@@ -148,7 +151,18 @@ fun PlayerScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val design = LocalAppDesign.current
+    val isReducedMotion = rememberReducedMotion()
+    val audioManager = remember(appContext) {
+        appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+
+    fun readDeviceMediaVolume(): Float {
+        val am = audioManager ?: return 0.5f
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        return (am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max.toFloat()).coerceIn(0f, 1f)
+    }
 
     var isFullscreen by rememberSaveable { mutableStateOf(false) }
     var isInPipMode by remember { mutableStateOf(false) }
@@ -162,6 +176,10 @@ fun PlayerScreen(
     var localNotice by remember { mutableStateOf<String?>(null) }
     var nativeTrackSelections by remember { mutableStateOf(NativeTrackSelections()) }
     var nativePlayerControlRef by remember { mutableStateOf<Player?>(null) }
+    var mediaVolume by remember { mutableFloatStateOf(readDeviceMediaVolume()) }
+
+    var pipPlaybackActions by remember { mutableStateOf<PipPlaybackActions?>(null) }
+    var pipCanSeek by remember { mutableStateOf(false) }
 
     val playbackPositionMsRef = remember { AtomicLong(0L) }
     var lastTrackedEpisodeRef by remember { mutableIntStateOf(state.episodeNumber) }
@@ -237,7 +255,7 @@ fun PlayerScreen(
     // M01: Bloquear salida accidental con Back mientras los controles están bloqueados.
     BackHandler(enabled = isLocked || activeSheet != PlayerModalSheet.NONE || state.useDirectIframeTouch || isFullscreen) {
         when {
-            isLocked -> localNotice = "Controles bloqueados. Pulsa el candado para desbloquear."
+            isLocked -> localNotice = "Controles bloqueados. Mantén pulsado el candado para desbloquear."
             activeSheet != PlayerModalSheet.NONE -> activeSheet = PlayerModalSheet.NONE
             state.useDirectIframeTouch -> viewModel.toggleDirectIframeTouch()
             isFullscreen -> {
@@ -259,17 +277,58 @@ fun PlayerScreen(
         }
     }
 
-    // H22: Configurar auto-enter PiP en API 31+ solo cuando hay reproducción activa.
-    LaunchedEffect(isMainPlaybackActivelyPlaying, videoBoundsRect, videoAspectRatio) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    val currentPipActions by rememberUpdatedState(pipPlaybackActions)
+    val currentPipSeekSeconds by rememberUpdatedState(state.seekSeconds)
+    val currentPipCanSeek by rememberUpdatedState(pipCanSeek)
+
+    // Register non-exported BroadcastReceiver for system PiP playback controls
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != PipControlsController.ACTION_PIP_CONTROL) return
+                val actions = currentPipActions ?: return
+                val deltaSec = currentPipSeekSeconds.coerceIn(5, 60)
+                when (intent.getIntExtra(PipControlsController.EXTRA_CONTROL_TYPE, 0)) {
+                    PipControlsController.CONTROL_REWIND -> if (currentPipCanSeek) actions.onSeekBySeconds(-deltaSec)
+                    PipControlsController.CONTROL_PLAY_PAUSE -> actions.onTogglePlayPause()
+                    PipControlsController.CONTROL_FORWARD -> if (currentPipCanSeek) actions.onSeekBySeconds(deltaSec)
+                }
+            }
+        }
+        val filter = IntentFilter(PipControlsController.ACTION_PIP_CONTROL)
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+
+    val pipSubtitle = "Episodio ${state.episodeNumber}"
+    LaunchedEffect(
+        isMainPlaybackActivelyPlaying,
+        pipCanSeek,
+        state.seekSeconds,
+        videoBoundsRect,
+        videoAspectRatio,
+        animeTitle,
+        pipSubtitle,
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val act = context.findActivity() ?: return@LaunchedEffect
             runCatching {
-                val safeRatio = buildClampedAspectRatio(videoAspectRatio)
-                val builder = PictureInPictureParams.Builder()
-                    .setAspectRatio(safeRatio)
-                    .setAutoEnterEnabled(isMainPlaybackActivelyPlaying)
-                videoBoundsRect?.let { builder.setSourceRectHint(it) }
-                act.setPictureInPictureParams(builder.build())
+                val params = PipControlsController.buildParams(
+                    context = act,
+                    aspectRatio = videoAspectRatio,
+                    sourceRect = videoBoundsRect,
+                    state = PipControlState(
+                        isPlaying = isMainPlaybackActivelyPlaying,
+                        canSeek = pipCanSeek,
+                        seekSeconds = state.seekSeconds,
+                        title = animeTitle,
+                        subtitle = pipSubtitle,
+                    ),
+                    autoEnterEnabled = isMainPlaybackActivelyPlaying,
+                )
+                act.setPictureInPictureParams(params)
             }
         }
     }
@@ -304,15 +363,36 @@ fun PlayerScreen(
         }
     }
 
+    fun updateDeviceMediaVolume(newFraction: Float) {
+        val clamped = newFraction.coerceIn(0f, 1f)
+        mediaVolume = clamped
+        val am = audioManager ?: return
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val targetIndex = kotlin.math.round(clamped * max).toInt().coerceIn(0, max)
+        runCatching {
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, targetIndex, 0)
+        }
+    }
+
     // M21: En API < 26 no alternar fullscreen silenciosamente desde el botón PiP.
     fun requestEnterPip() {
         val act = context.findActivity() ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching {
-                val builder = PictureInPictureParams.Builder()
-                    .setAspectRatio(buildClampedAspectRatio(videoAspectRatio))
-                videoBoundsRect?.let { builder.setSourceRectHint(it) }
-                act.enterPictureInPictureMode(builder.build())
+                val params = PipControlsController.buildParams(
+                    context = act,
+                    aspectRatio = videoAspectRatio,
+                    sourceRect = videoBoundsRect,
+                    state = PipControlState(
+                        isPlaying = isMainPlaybackActivelyPlaying,
+                        canSeek = pipCanSeek,
+                        seekSeconds = state.seekSeconds,
+                        title = animeTitle,
+                        subtitle = pipSubtitle,
+                    ),
+                    autoEnterEnabled = isMainPlaybackActivelyPlaying,
+                )
+                act.enterPictureInPictureMode(params)
             }.onFailure {
                 localNotice = "PiP no está disponible en este dispositivo."
             }
@@ -377,6 +457,88 @@ fun PlayerScreen(
 
     val hasNextEpisode = state.nextEpisodeNumber != null
 
+    val renderNativeSurface: @Composable (ResolvedPlayback.DirectStream) -> Unit = { directPlayback ->
+        NativeExoPlayerSurface(
+            animeTitle = animeTitle,
+            playback = directPlayback,
+            viewModel = viewModel,
+            episodeNumber = state.episodeNumber,
+            initialPositionMs = state.savedPositionMs,
+            shouldAutoPlayOnLoad = state.shouldAutoPlayOnLoad,
+            seekSeconds = state.seekSeconds,
+            playbackSpeed = playbackSpeed,
+            useCropScale = useCropScale,
+            brightness = brightness,
+            volume = mediaVolume,
+            onVolumeChange = ::updateDeviceMediaVolume,
+            onReadCurrentVolume = ::readDeviceMediaVolume,
+            activeVideoQualityLabel = nativeTrackSelections.activeVideoQualityLabel,
+            autoPlayNext = state.autoPlayNext,
+            hasNextEpisode = hasNextEpisode,
+            autoNextCancelled = state.autoNextCancelled,
+            onCancelAutoNext = viewModel::cancelAutoNext,
+            isOnline = isOnline,
+            isFullscreen = isFullscreen,
+            isLocked = isLocked,
+            isInPipMode = isInPipMode,
+            onBrightnessChange = ::updateWindowBrightness,
+            onOpenSpeedSheet = { activeSheet = PlayerModalSheet.SPEED },
+            onToggleLock = { isLocked = !isLocked },
+            onOpenEpisodesSheet = { activeSheet = PlayerModalSheet.EPISODES },
+            onOpenAudioServersSheet = { activeSheet = PlayerModalSheet.AUDIO_AND_SERVERS },
+            onToggleAspectRatio = { useCropScale = !useCropScale },
+            onToggleFullscreen = {
+                isLocked = false
+                isFullscreen = !isFullscreen
+            },
+            onEnterPip = ::requestEnterPip,
+            onNextEpisode = { viewModel.advanceToNextEpisodeIfAvailable() },
+            onPlaybackIntentChanged = { viewModel.setPlaybackIntent(it) },
+            onIsPlayingChanged = { isMainPlaybackActivelyPlaying = it },
+            onVideoAspectRatioChanged = { videoAspectRatio = it },
+            onTracksUpdated = { selections, player ->
+                nativeTrackSelections = selections
+                nativePlayerControlRef = player
+            },
+            onNotice = { localNotice = it },
+            onPositionChanged = { pos, dur ->
+                playbackPositionMsRef.set(pos)
+                viewModel.onLivePositionChanged(pos, dur, episodeNumber = state.episodeNumber)
+            },
+            onExplicitSeek = { pos, dur ->
+                playbackPositionMsRef.set(pos)
+                viewModel.onExplicitSeek(pos, dur, episodeNumber = state.episodeNumber)
+            },
+            onBack = {
+                when {
+                    isLocked -> localNotice = "Controles bloqueados. Mantén pulsado el candado para desbloquear."
+                    isFullscreen -> {
+                        isLocked = false
+                        isFullscreen = false
+                    }
+                    else -> onBack()
+                }
+            },
+            onStreamFailed = { reason, statusCode, penalizeServer ->
+                viewModel.onActivePlaybackFailed(
+                    reason = reason,
+                    statusCode = statusCode ?: 500,
+                    currentPositionMs = playbackPositionMsRef.get(),
+                    expectedSourceUrl = directPlayback.source.url,
+                    penalizeServer = penalizeServer,
+                )
+            },
+            onRegisterPipActions = { pipPlaybackActions = it },
+            onUnregisterPipActions = { owned ->
+                if (pipPlaybackActions === owned) {
+                    pipPlaybackActions = null
+                    pipCanSeek = false
+                }
+            },
+            onCanSeekChanged = { pipCanSeek = it },
+        )
+    }
+
     val videoViewportContent: @Composable (Modifier) -> Unit = { viewportModifier ->
         Box(
             modifier = viewportModifier
@@ -387,75 +549,7 @@ fun PlayerScreen(
                 },
         ) {
             when (val playback = state.resolvedPlayback) {
-                is ResolvedPlayback.DirectStream -> {
-                    NativeExoPlayerSurface(
-                        animeTitle = animeTitle,
-                        playback = playback,
-                        viewModel = viewModel,
-                        episodeNumber = state.episodeNumber,
-                        initialPositionMs = state.savedPositionMs,
-                        shouldAutoPlayOnLoad = state.shouldAutoPlayOnLoad,
-                        seekSeconds = state.seekSeconds,
-                        playbackSpeed = playbackSpeed,
-                        useCropScale = useCropScale,
-                        brightness = brightness,
-                        autoPlayNext = state.autoPlayNext,
-                        hasNextEpisode = hasNextEpisode,
-                        autoNextCancelled = state.autoNextCancelled,
-                        onCancelAutoNext = viewModel::cancelAutoNext,
-                        isOnline = isOnline,
-                        isFullscreen = isFullscreen,
-                        isLocked = isLocked,
-                        isInPipMode = isInPipMode,
-                        onBrightnessChange = ::updateWindowBrightness,
-                        onOpenSpeedSheet = { activeSheet = PlayerModalSheet.SPEED },
-                        onToggleLock = { isLocked = !isLocked },
-                        onOpenEpisodesSheet = { activeSheet = PlayerModalSheet.EPISODES },
-                        onOpenAudioServersSheet = { activeSheet = PlayerModalSheet.AUDIO_AND_SERVERS },
-                        onToggleAspectRatio = { useCropScale = !useCropScale },
-                        onToggleFullscreen = {
-                            isLocked = false
-                            isFullscreen = !isFullscreen
-                        },
-                        onEnterPip = ::requestEnterPip,
-                        onNextEpisode = { viewModel.advanceToNextEpisodeIfAvailable() },
-                        onPlaybackIntentChanged = { viewModel.setPlaybackIntent(it) },
-                        onIsPlayingChanged = { isMainPlaybackActivelyPlaying = it },
-                        onVideoAspectRatioChanged = { videoAspectRatio = it },
-                        onTracksUpdated = { selections, player ->
-                            nativeTrackSelections = selections
-                            nativePlayerControlRef = player
-                        },
-                        onNotice = { localNotice = it },
-                        onPositionChanged = { pos, dur ->
-                            playbackPositionMsRef.set(pos)
-                            viewModel.onLivePositionChanged(pos, dur, episodeNumber = state.episodeNumber)
-                        },
-                        onExplicitSeek = { pos, dur ->
-                            playbackPositionMsRef.set(pos)
-                            viewModel.onExplicitSeek(pos, dur, episodeNumber = state.episodeNumber)
-                        },
-                        onBack = {
-                            when {
-                                isLocked -> localNotice = "Controles bloqueados. Pulsa el candado para desbloquear."
-                                isFullscreen -> {
-                                    isLocked = false
-                                    isFullscreen = false
-                                }
-                                else -> onBack()
-                            }
-                        },
-                        onStreamFailed = { reason, statusCode, penalizeServer ->
-                            viewModel.onActivePlaybackFailed(
-                                reason = reason,
-                                statusCode = statusCode ?: 500,
-                                currentPositionMs = playbackPositionMsRef.get(),
-                                expectedSourceUrl = playback.source.url,
-                                penalizeServer = penalizeServer,
-                            )
-                        },
-                    )
-                }
+                is ResolvedPlayback.DirectStream -> renderNativeSurface(playback)
 
                 is ResolvedPlayback.WebEmbed -> {
                     val captured = state.capturedNativeCandidate
@@ -468,73 +562,7 @@ fun PlayerScreen(
                                 source = captured.source,
                             )
                         }
-                        NativeExoPlayerSurface(
-                            animeTitle = animeTitle,
-                            playback = nativeFromCapture,
-                            viewModel = viewModel,
-                            episodeNumber = state.episodeNumber,
-                            initialPositionMs = state.savedPositionMs,
-                            shouldAutoPlayOnLoad = state.shouldAutoPlayOnLoad,
-                            seekSeconds = state.seekSeconds,
-                            playbackSpeed = playbackSpeed,
-                            useCropScale = useCropScale,
-                            brightness = brightness,
-                            autoPlayNext = state.autoPlayNext,
-                            hasNextEpisode = hasNextEpisode,
-                            autoNextCancelled = state.autoNextCancelled,
-                            onCancelAutoNext = viewModel::cancelAutoNext,
-                            isOnline = isOnline,
-                            isFullscreen = isFullscreen,
-                            isLocked = isLocked,
-                            isInPipMode = isInPipMode,
-                            onBrightnessChange = ::updateWindowBrightness,
-                            onOpenSpeedSheet = { activeSheet = PlayerModalSheet.SPEED },
-                            onToggleLock = { isLocked = !isLocked },
-                            onOpenEpisodesSheet = { activeSheet = PlayerModalSheet.EPISODES },
-                            onOpenAudioServersSheet = { activeSheet = PlayerModalSheet.AUDIO_AND_SERVERS },
-                            onToggleAspectRatio = { useCropScale = !useCropScale },
-                            onToggleFullscreen = {
-                                isLocked = false
-                                isFullscreen = !isFullscreen
-                            },
-                            onEnterPip = ::requestEnterPip,
-                            onNextEpisode = { viewModel.advanceToNextEpisodeIfAvailable() },
-                            onPlaybackIntentChanged = { viewModel.setPlaybackIntent(it) },
-                            onIsPlayingChanged = { isMainPlaybackActivelyPlaying = it },
-                            onVideoAspectRatioChanged = { videoAspectRatio = it },
-                            onTracksUpdated = { selections, player ->
-                                nativeTrackSelections = selections
-                                nativePlayerControlRef = player
-                            },
-                            onNotice = { localNotice = it },
-                            onPositionChanged = { pos, dur ->
-                                playbackPositionMsRef.set(pos)
-                                viewModel.onLivePositionChanged(pos, dur, episodeNumber = state.episodeNumber)
-                            },
-                            onExplicitSeek = { pos, dur ->
-                                playbackPositionMsRef.set(pos)
-                                viewModel.onExplicitSeek(pos, dur, episodeNumber = state.episodeNumber)
-                            },
-                            onBack = {
-                                when {
-                                    isLocked -> localNotice = "Controles bloqueados. Pulsa el candado para desbloquear."
-                                    isFullscreen -> {
-                                        isLocked = false
-                                        isFullscreen = false
-                                    }
-                                    else -> onBack()
-                                }
-                            },
-                            onStreamFailed = { reason, statusCode, penalizeServer ->
-                                viewModel.onActivePlaybackFailed(
-                                    reason = reason,
-                                    statusCode = statusCode ?: 500,
-                                    currentPositionMs = playbackPositionMsRef.get(),
-                                    expectedSourceUrl = nativeFromCapture.source.url,
-                                    penalizeServer = penalizeServer,
-                                )
-                            },
-                        )
+                        renderNativeSurface(nativeFromCapture)
                     } else {
                         val activeEpForEmbed = state.episodeNumber
                         LaunchedEffect(Unit) {
@@ -552,6 +580,9 @@ fun PlayerScreen(
                             playbackSpeed = playbackSpeed,
                             useCropScale = useCropScale,
                             brightness = brightness,
+                            volume = mediaVolume,
+                            onVolumeChange = ::updateDeviceMediaVolume,
+                            onReadCurrentVolume = ::readDeviceMediaVolume,
                             autoPlayNext = state.autoPlayNext,
                             hasNextEpisode = hasNextEpisode,
                             autoNextCancelled = state.autoNextCancelled,
@@ -588,7 +619,7 @@ fun PlayerScreen(
                             },
                             onBack = {
                                 when {
-                                    isLocked -> localNotice = "Controles bloqueados. Pulsa el candado para desbloquear."
+                                    isLocked -> localNotice = "Controles bloqueados. Mantén pulsado el candado para desbloquear."
                                     isFullscreen -> {
                                         isLocked = false
                                         isFullscreen = false
@@ -623,6 +654,14 @@ fun PlayerScreen(
                             },
                             onFlushTelemetry = { viewModel.flushTelemetry(resetSegment = true) },
                             onPassiveStreamDetected = { observed -> viewModel.onPassiveStreamDetected(observed) },
+                            onRegisterPipActions = { pipPlaybackActions = it },
+                            onUnregisterPipActions = { owned ->
+                                if (pipPlaybackActions === owned) {
+                                    pipPlaybackActions = null
+                                    pipCanSeek = false
+                                }
+                            },
+                            onCanSeekChanged = { pipCanSeek = it },
                             onEmbedFailed = { reason, code ->
                                 val classified = PlaybackFailureClassifier.classifyHttpStatus(code, sourceLabel = "Embed")
                                 if (!isOnline) {
@@ -659,7 +698,7 @@ fun PlayerScreen(
                                         "Preparando reproducción…"
                                     },
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = Color(0xFFB3B3B3),
+                                    color = Color.White.copy(alpha = 0.72f),
                                 )
                             }
                         } else {
@@ -669,9 +708,9 @@ fun PlayerScreen(
                                 modifier = Modifier.padding(16.dp),
                             ) {
                                 Text(
-                                    text = state.errorMessage ?: "Selecciona un servidor en Audio y subt.",
+                                    text = state.errorMessage ?: "Selecciona un servidor en Audio y calidad.",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = Color(0xFFB3B3B3),
+                                    color = Color.White.copy(alpha = 0.72f),
                                 )
                                 Button(
                                     onClick = { viewModel.loadEpisode(state.episodeNumber, bypassCache = true) },
@@ -748,6 +787,7 @@ fun PlayerScreen(
     val sheetOverlayHost: @Composable () -> Unit = {
         PlayerSheetModalHost(
             activeSheet = activeSheet,
+            isFullscreen = isFullscreen,
             playbackSpeed = playbackSpeed,
             currentEpisodeNumber = state.episodeNumber,
             episodes = state.episodes,
@@ -759,6 +799,7 @@ fun PlayerScreen(
             presentationMode = state.presentationMode,
             capturedNativeAvailable = state.capturedNativeCandidate != null,
             directTouchPassthrough = state.useDirectIframeTouch,
+            isReducedMotion = isReducedMotion,
             onDismiss = { activeSheet = PlayerModalSheet.NONE },
             onSelectSpeed = { playbackSpeed = it },
             onSelectEpisode = { epNum -> viewModel.loadEpisode(epNum) },
@@ -772,13 +813,22 @@ fun PlayerScreen(
             },
             nativeTrackSelections = nativeTrackSelections,
             onSelectNativeAudioTrack = nativePlayerControlRef?.let { player ->
-                { option -> applyNativeTrackOption(player, C.TRACK_TYPE_AUDIO, option) }
+                { option ->
+                    applyNativeTrackOption(player, C.TRACK_TYPE_AUDIO, option)
+                    nativeTrackSelections = extractNativeTrackSelections(player.currentTracks, player.trackSelectionParameters)
+                }
             },
             onSelectNativeTextTrack = nativePlayerControlRef?.let { player ->
-                { option -> applyNativeTrackOption(player, C.TRACK_TYPE_TEXT, option) }
+                { option ->
+                    applyNativeTrackOption(player, C.TRACK_TYPE_TEXT, option)
+                    nativeTrackSelections = extractNativeTrackSelections(player.currentTracks, player.trackSelectionParameters)
+                }
             },
             onSelectNativeVideoQuality = nativePlayerControlRef?.let { player ->
-                { option -> applyNativeTrackOption(player, C.TRACK_TYPE_VIDEO, option) }
+                { option ->
+                    applyNativeTrackOption(player, C.TRACK_TYPE_VIDEO, option)
+                    nativeTrackSelections = extractNativeTrackSelections(player.currentTracks, player.trackSelectionParameters)
+                }
             },
         )
     }
@@ -927,7 +977,7 @@ private fun PortraitPlayerActionStrip(
         )
         PortraitActionChip(
             icon = Icons.Rounded.Subtitles,
-            label = "Audio y subt.",
+            label = "Audio y calidad",
             enabled = !isLocked,
             onClick = onOpenAudioServersSheet,
             modifier = Modifier.testTag("portrait_audio_subtitles_button"),
@@ -1001,6 +1051,10 @@ private fun NativeExoPlayerSurface(
     playbackSpeed: Float,
     useCropScale: Boolean,
     brightness: Float,
+    volume: Float,
+    onVolumeChange: (Float) -> Unit,
+    onReadCurrentVolume: () -> Float,
+    activeVideoQualityLabel: String?,
     autoPlayNext: Boolean,
     hasNextEpisode: Boolean,
     autoNextCancelled: Boolean,
@@ -1027,6 +1081,9 @@ private fun NativeExoPlayerSurface(
     onExplicitSeek: (Long, Long) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     onStreamFailed: (reason: String, statusCode: Int?, penalizeServer: Boolean) -> Unit,
+    onRegisterPipActions: (PipPlaybackActions?) -> Unit = {},
+    onUnregisterPipActions: (PipPlaybackActions) -> Unit = {},
+    onCanSeekChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
@@ -1048,10 +1105,12 @@ private fun NativeExoPlayerSurface(
     val currentOnNotice by rememberUpdatedState(onNotice)
 
     var showControls by remember { mutableStateOf(true) }
+    var isScrubbing by remember { mutableStateOf(false) }
     var interactionNonce by remember { mutableIntStateOf(0) }
     var isPlaying by remember { mutableStateOf(shouldAutoPlayOnLoad) }
     var isBuffering by remember { mutableStateOf(true) }
     var currentPosition by remember(playback.streamUrl, episodeNumber) { mutableLongStateOf(initialPositionMs) }
+    var bufferedPosition by remember(playback.streamUrl, episodeNumber) { mutableLongStateOf(0L) }
     var duration by remember(playback.streamUrl, episodeNumber) { mutableLongStateOf(0L) }
     var cueLines by remember { mutableStateOf<List<String>>(emptyList()) }
     var hasRetriedCurrentStream by remember(playback.streamUrl, episodeNumber) { mutableStateOf(false) }
@@ -1155,8 +1214,8 @@ private fun NativeExoPlayerSurface(
         exoPlayer.setPlaybackSpeed(playbackSpeed)
     }
 
-    LaunchedEffect(showControls, isPlaying, interactionNonce, isLocked) {
-        if (showControls && isPlaying && !isLocked) {
+    LaunchedEffect(showControls, isPlaying, interactionNonce, isLocked, isScrubbing) {
+        if (showControls && isPlaying && !isLocked && !isScrubbing) {
             delay(3_800L)
             showControls = false
         }
@@ -1235,7 +1294,10 @@ private fun NativeExoPlayerSurface(
 
             override fun onTracksChanged(tracks: Tracks) {
                 if (isDisposed) return
-                currentOnTracksUpdated(extractNativeTrackSelections(tracks), exoPlayer)
+                currentOnTracksUpdated(
+                    extractNativeTrackSelections(tracks, exoPlayer.trackSelectionParameters),
+                    exoPlayer,
+                )
             }
 
             override fun onCues(cueGroup: CueGroup) {
@@ -1325,10 +1387,12 @@ private fun NativeExoPlayerSurface(
                 lastMonoMs = nowMonoMs
 
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val bufPos = exoPlayer.bufferedPosition.coerceAtLeast(0L)
                 val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
                 onPositionChanged(pos, dur)
                 if (currentShowControls) {
                     if (currentPosition != pos) currentPosition = pos
+                    if (bufferedPosition != bufPos) bufferedPosition = bufPos
                     if (duration != dur) duration = dur
                 }
                 if (exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY) {
@@ -1345,6 +1409,56 @@ private fun NativeExoPlayerSurface(
         }
     }
 
+    val canSeekNow = exoPlayer.isCurrentMediaItemSeekable && duration > 0L
+    val currentOnCanSeekChanged by rememberUpdatedState(onCanSeekChanged)
+    val currentOnRegisterPipActions by rememberUpdatedState(onRegisterPipActions)
+    val currentOnUnregisterPipActions by rememberUpdatedState(onUnregisterPipActions)
+
+    val triggerNativePlayPause: () -> Unit = {
+        val wantsPlay = !exoPlayer.playWhenReady || exoPlayer.playbackState == Player.STATE_ENDED
+        onPlaybackIntentChanged(wantsPlay)
+        if (wantsPlay) {
+            if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                exoPlayer.seekTo(0L)
+            }
+            if (exoPlayer.playbackState == Player.STATE_IDLE) {
+                exoPlayer.prepare()
+            }
+            exoPlayer.play()
+        } else {
+            exoPlayer.pause()
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+            viewModel.persistProgress(pos, dur, episodeNumber = currentEpisodeNumber)
+        }
+    }
+
+    val triggerNativeSeekBySeconds: (Int) -> Unit = { delta ->
+        val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: duration
+        val target = (exoPlayer.currentPosition + delta * 1000L).coerceAtLeast(0L)
+        val clamped = if (dur > 0L) target.coerceAtMost(dur) else target
+        exoPlayer.seekTo(clamped)
+        currentPosition = clamped
+        onExplicitSeek(clamped, dur)
+    }
+
+    val currentNativePlayPause by rememberUpdatedState(triggerNativePlayPause)
+    val currentNativeSeekBySeconds by rememberUpdatedState(triggerNativeSeekBySeconds)
+
+    LaunchedEffect(canSeekNow) {
+        currentOnCanSeekChanged(canSeekNow)
+    }
+    DisposableEffect(exoPlayer) {
+        val actions = PipPlaybackActions(
+            onTogglePlayPause = { currentNativePlayPause() },
+            onSeekBySeconds = { delta -> currentNativeSeekBySeconds(delta) },
+        )
+        currentOnRegisterPipActions(actions)
+        onDispose {
+            currentOnUnregisterPipActions(actions)
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         ContentFrame(
             player = exoPlayer,
@@ -1352,7 +1466,14 @@ private fun NativeExoPlayerSurface(
             contentScale = if (useCropScale) ContentScale.Crop else ContentScale.Fit,
         )
 
-        NativeCueSubtitleOverlay(cues = cueLines)
+        NativeCueSubtitleOverlay(
+            cues = cueLines,
+            bottomPadding = if (showControls && !isLocked && !isInPipMode) {
+                if (isFullscreen) 114.dp else 56.dp
+            } else {
+                28.dp
+            },
+        )
 
         PlayerHudOverlay(
             animeTitle = animeTitle,
@@ -1361,15 +1482,21 @@ private fun NativeExoPlayerSurface(
             isBuffering = isBuffering,
             currentPositionMs = currentPosition,
             durationMs = duration,
+            bufferedPositionMs = bufferedPosition,
             seekSeconds = seekSeconds,
             playbackSpeed = playbackSpeed,
             useCropScale = useCropScale,
             brightness = brightness,
+            volume = volume,
+            onVolumeChange = onVolumeChange,
+            onReadCurrentVolume = onReadCurrentVolume,
+            activeVideoQualityLabel = activeVideoQualityLabel,
+            onScrubbingChanged = { scrubbing -> isScrubbing = scrubbing },
             isFullscreen = isFullscreen,
             isLocked = isLocked,
             isInPipMode = isInPipMode,
             showControls = showControls,
-            canSeek = exoPlayer.isCurrentMediaItemSeekable && duration > 0L,
+            canSeek = canSeekNow,
             hasNextEpisode = hasNextEpisode,
             autoNextCancelled = autoNextCancelled,
             onCancelAutoNext = onCancelAutoNext,
@@ -1379,32 +1506,8 @@ private fun NativeExoPlayerSurface(
             },
             onKeepControlsAlive = { interactionNonce++ },
             // H07: Separar intención playWhenReady de isPlaying real.
-            onPlayPause = {
-                val wantsPlay = !exoPlayer.playWhenReady || exoPlayer.playbackState == Player.STATE_ENDED
-                onPlaybackIntentChanged(wantsPlay)
-                if (wantsPlay) {
-                    if (exoPlayer.playbackState == Player.STATE_ENDED) {
-                        exoPlayer.seekTo(0L)
-                    }
-                    if (exoPlayer.playbackState == Player.STATE_IDLE) {
-                        exoPlayer.prepare()
-                    }
-                    exoPlayer.play()
-                } else {
-                    exoPlayer.pause()
-                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
-                    viewModel.persistProgress(pos, dur, episodeNumber = currentEpisodeNumber)
-                }
-            },
-            onSeekBySeconds = { delta ->
-                val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: duration
-                val target = (exoPlayer.currentPosition + delta * 1000L).coerceAtLeast(0L)
-                val clamped = if (dur > 0L) target.coerceAtMost(dur) else target
-                exoPlayer.seekTo(clamped)
-                currentPosition = clamped
-                onExplicitSeek(clamped, dur)
-            },
+            onPlayPause = triggerNativePlayPause,
+            onSeekBySeconds = triggerNativeSeekBySeconds,
             onSeekToPositionMs = { targetMs ->
                 val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: duration
                 val clamped = if (dur > 0L) targetMs.coerceIn(0L, dur) else targetMs.coerceAtLeast(0L)
@@ -1426,11 +1529,6 @@ private fun NativeExoPlayerSurface(
             directTouchPassthrough = false,
         )
     }
-}
-
-private fun buildClampedAspectRatio(rawRatio: Float): Rational {
-    val clamped = if (rawRatio.isFinite()) rawRatio.coerceIn(1f / 2.3f, 2.3f) else (16f / 9f)
-    return Rational((clamped * 1000).toInt().coerceAtLeast(1), 1000)
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

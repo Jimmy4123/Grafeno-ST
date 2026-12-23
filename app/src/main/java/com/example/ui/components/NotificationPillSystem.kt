@@ -47,7 +47,9 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WarningAmber
+import com.example.domain.model.NotificationStylePreset
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -140,13 +142,18 @@ data class AppNotification(
     val repeatCount: Int = 1,
     val actionLabel: String? = null,
     val onAction: (() -> Unit)? = null,
+    val styleOverride: NotificationStylePreset = NotificationStylePreset.THEME_DEFAULT,
+    val allowInFullscreenPlayer: Boolean = false,
+    val persistentOverride: Boolean = false,
+    val isUpdateNotice: Boolean = false,
+    val updateDetails: String? = null,
     internal val totalDurationMs: Long = durationMs,
     internal val sequence: Long = 0L,
 ) {
     val hasAction: Boolean get() = !actionLabel.isNullOrBlank() && onAction != null
 
-    /** An ERROR with an interactive action stays visible until explicitly handled or dismissed. */
-    val isPersistent: Boolean get() = severity == NotificationSeverity.ERROR && hasAction
+    /** Persistent when explicitly marked by admin or when an ERROR offers an interactive action. */
+    val isPersistent: Boolean get() = persistentOverride || (severity == NotificationSeverity.ERROR && hasAction)
 
     companion object {
         fun defaultDurationFor(severity: NotificationSeverity): Long = when (severity) {
@@ -210,9 +217,9 @@ class AppNotificationHub(
             if (isFullscreen) {
                 val now = timeSource()
                 pruneExpiredQueueLocked(now)
-                pendingQueue.removeAll { it.severity.isLowPriorityForFullscreen() }
+                pendingQueue.removeAll { !it.allowInFullscreenPlayer && it.severity.isLowPriorityForFullscreen() }
                 val active = _currentNotification.value
-                if (active != null && active.severity.isLowPriorityForFullscreen()) {
+                if (active != null && !active.allowInFullscreenPlayer && active.severity.isLowPriorityForFullscreen()) {
                     dismissCurrentLocked(active.id)
                 } else {
                     _queuedCount.value = pendingQueue.size
@@ -229,14 +236,20 @@ class AppNotificationHub(
         dedupKey: String? = null,
         actionLabel: String? = null,
         onAction: (() -> Unit)? = null,
+        styleOverride: NotificationStylePreset = NotificationStylePreset.THEME_DEFAULT,
+        allowInFullscreenPlayer: Boolean = false,
+        persistentOverride: Boolean = false,
+        isUpdateNotice: Boolean = false,
+        updateDetails: String? = null,
     ) {
         val cleanMessage = message.trim()
         if (cleanMessage.isEmpty()) return
         val clampedDuration = durationMs.coerceIn(MIN_DURATION_MS, MAX_DURATION_MS)
         val cleanActionLabel = actionLabel?.trim()?.takeIf { it.isNotEmpty() && onAction != null }
         val resolvedAction = if (cleanActionLabel != null) onAction else null
+        val cleanUpdateDetails = updateDetails?.trim()?.takeIf { it.isNotEmpty() }
         synchronized(stateLock) {
-            if (_isFullscreen.value && severity.isLowPriorityForFullscreen()) {
+            if (_isFullscreen.value && !allowInFullscreenPlayer && severity.isLowPriorityForFullscreen()) {
                 return
             }
             val now = timeSource()
@@ -264,6 +277,11 @@ class AppNotificationHub(
                     repeatCount = if (isRepeat) active.repeatCount + 1 else 1,
                     actionLabel = cleanActionLabel,
                     onAction = resolvedAction,
+                    styleOverride = styleOverride,
+                    allowInFullscreenPlayer = allowInFullscreenPlayer,
+                    persistentOverride = persistentOverride,
+                    isUpdateNotice = isUpdateNotice,
+                    updateDetails = cleanUpdateDetails,
                     createdAtMs = now,
                 )
                 activateLocked(updated, now)
@@ -283,6 +301,11 @@ class AppNotificationHub(
                 repeatCount = 1,
                 actionLabel = cleanActionLabel,
                 onAction = resolvedAction,
+                styleOverride = styleOverride,
+                allowInFullscreenPlayer = allowInFullscreenPlayer,
+                persistentOverride = persistentOverride,
+                isUpdateNotice = isUpdateNotice,
+                updateDetails = cleanUpdateDetails,
                 sequence = nextSequence++,
             )
 
@@ -553,10 +576,22 @@ class AppNotificationHub(
     companion object {
         const val MAX_QUEUE_SIZE = 4
         const val MIN_DURATION_MS = 1_800L
-        const val MAX_DURATION_MS = 8_000L
+        const val MAX_DURATION_MS = 30_000L
         const val DEFAULT_TICK_INTERVAL_MS = 16L
         private const val MIN_REMAINING_ON_RESUME_MS = 500L
     }
+}
+
+fun resolveNotificationLayoutMode(
+    preset: NotificationStylePreset,
+    fallback: NotificationLayoutMode,
+): NotificationLayoutMode = when (preset) {
+    NotificationStylePreset.THEME_DEFAULT -> fallback
+    NotificationStylePreset.TOP_ISLAND -> NotificationLayoutMode.TOP_ISLAND
+    NotificationStylePreset.TOP_BANNER -> NotificationLayoutMode.TOP_BANNER
+    NotificationStylePreset.BOTTOM_SNACKBAR -> NotificationLayoutMode.BOTTOM_SNACKBAR
+    NotificationStylePreset.SIDE_PANEL -> NotificationLayoutMode.SIDE_PANEL
+    NotificationStylePreset.TILTED_STICKER -> NotificationLayoutMode.TILTED_STICKER
 }
 
 @Composable
@@ -618,7 +653,11 @@ fun NotificationPillOverlay(
         return
     }
 
-    val mode = tokens.layout.notificationMode
+    val displayNotification = activeNotification ?: lastNonNullNotification
+    val mode = resolveNotificationLayoutMode(
+        preset = displayNotification?.styleOverride ?: NotificationStylePreset.THEME_DEFAULT,
+        fallback = tokens.layout.notificationMode,
+    )
     val enterTransition = when {
         tokens.reducedMotion -> fadeIn(tween(tokens.motion.overlayDurationMs))
         mode == NotificationLayoutMode.BOTTOM_SNACKBAR -> slideInVertically(
@@ -752,11 +791,12 @@ private fun NotificationPillCard(
         }
     }
 
-    val (accentColor, icon, severityLabelRes) = when (notification.severity) {
-        NotificationSeverity.SUCCESS -> Triple(c.badgeEmerald, Icons.Rounded.CheckCircle, R.string.notification_severity_success)
-        NotificationSeverity.INFO -> Triple(c.accentText, Icons.Rounded.Info, R.string.notification_severity_info)
-        NotificationSeverity.WARNING -> Triple(c.badgeAmber, Icons.Rounded.WarningAmber, R.string.notification_severity_warning)
-        NotificationSeverity.ERROR -> Triple(c.errorRed, Icons.Rounded.ErrorOutline, R.string.notification_severity_error)
+    val (accentColor, icon, severityLabelRes) = when {
+        notification.isUpdateNotice -> Triple(c.primaryAccent, Icons.Rounded.SystemUpdate, R.string.notification_severity_info)
+        notification.severity == NotificationSeverity.SUCCESS -> Triple(c.badgeEmerald, Icons.Rounded.CheckCircle, R.string.notification_severity_success)
+        notification.severity == NotificationSeverity.INFO -> Triple(c.accentText, Icons.Rounded.Info, R.string.notification_severity_info)
+        notification.severity == NotificationSeverity.WARNING -> Triple(c.badgeAmber, Icons.Rounded.WarningAmber, R.string.notification_severity_warning)
+        else -> Triple(c.errorRed, Icons.Rounded.ErrorOutline, R.string.notification_severity_error)
     }
     val severityLabel = stringResource(severityLabelRes)
     val stateDesc = stringResource(
@@ -772,7 +812,10 @@ private fun NotificationPillCard(
         LiveRegionMode.Polite
     }
 
-    val notificationMode = tokens.layout.notificationMode
+    val notificationMode = resolveNotificationLayoutMode(
+        preset = notification.styleOverride,
+        fallback = tokens.layout.notificationMode,
+    )
     val isGlass = tokens.style == AppVisualStyle.GLASSMORPHISM
     val isNeo = tokens.style == AppVisualStyle.NEOBRUTALISM
     val isM3 = tokens.style == AppVisualStyle.MATERIAL_3
@@ -877,7 +920,12 @@ private fun NotificationPillCard(
         NotificationLayoutMode.TOP_BANNER -> 1200.dp
         else -> 520.dp
     }
-    val tiltDeg = if (tokens.reducedMotion) 0f else tokens.layout.notificationTiltDegrees
+    val tiltDeg = when {
+        tokens.reducedMotion -> 0f
+        notification.styleOverride == NotificationStylePreset.TILTED_STICKER -> -1.6f
+        notification.styleOverride != NotificationStylePreset.THEME_DEFAULT -> 0f
+        else -> tokens.layout.notificationTiltDegrees
+    }
 
     val dragGestureMod = if (notificationMode == NotificationLayoutMode.SIDE_PANEL) {
         Modifier.pointerInput(notification.id, tokens.reducedMotion) {
@@ -1094,6 +1142,15 @@ private fun NotificationPillCard(
                         maxLines = if (isExpanded) 8 else 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (!notification.updateDetails.isNullOrBlank()) {
+                        Text(
+                            text = notification.updateDetails,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = secondaryIconColor,
+                            maxLines = if (isExpanded) 6 else 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
 
                 if (notification.repeatCount > 1) {

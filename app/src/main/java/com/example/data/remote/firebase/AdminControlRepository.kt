@@ -11,7 +11,10 @@ import com.example.domain.model.AdminIdentityStyle
 import com.example.domain.model.AdminRoleRecord
 import com.example.domain.model.AlertSeverity
 import com.example.domain.model.BanDurationOption
+import com.example.core.network.UrlSecurity
 import com.example.domain.model.EconomyConfig
+import com.example.domain.model.EventCtaType
+import com.example.domain.model.EventType
 import com.example.domain.model.GlobalEventAnnouncement
 import com.example.domain.model.HandleValidator
 import com.example.domain.model.PublicUserProfile
@@ -287,25 +290,40 @@ class AdminControlRepository(
         }
     }
 
-    fun observeGlobalEvents(limitCount: Long = 50L): Flow<CommunityLoadState<List<GlobalEventAnnouncement>>> = flow {
-        val query = db.collection("global_events")
-            .orderBy("updatedAtMs", Query.Direction.DESCENDING)
-            .limit(limitCount)
-        emitAll(
-            query.snapshots()
-                .map<com.google.firebase.firestore.QuerySnapshot, CommunityLoadState<List<GlobalEventAnnouncement>>> { snap ->
-                    val items = snap.toObjects(
-                        GlobalEventAnnouncementDoc::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                    ).map { it.toDomain() }
-                    CommunityLoadState.Success(items)
-                }
-                .catch { error ->
-                    val fe = unwrapFirestoreError(error, OperationType.LIST, "global_events")
-                    emit(CommunityLoadState.Error(fe.localizedMessage ?: "No se pudieron cargar los eventos globales."))
-                },
+    private val sharedGlobalEventsFlow: Flow<CommunityLoadState<List<GlobalEventAnnouncement>>> by lazy {
+        flow {
+            val query = db.collection("global_events")
+                .orderBy("updatedAtMs", Query.Direction.DESCENDING)
+                .limit(60L)
+            emitAll(
+                query.snapshots()
+                    .map<com.google.firebase.firestore.QuerySnapshot, CommunityLoadState<List<GlobalEventAnnouncement>>> { snap ->
+                        val items = snap.toObjects(
+                            GlobalEventAnnouncementDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                        ).map { it.toDomain() }
+                        CommunityLoadState.Success(items)
+                    }
+                    .catch { error ->
+                        val fe = unwrapFirestoreError(error, OperationType.LIST, "global_events")
+                        emit(CommunityLoadState.Error(fe.localizedMessage ?: "No se pudieron cargar los eventos globales."))
+                    },
+            )
+        }.shareIn(
+            scope = sharedStreamScope,
+            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+            replay = 1,
         )
     }
+
+    fun observeGlobalEvents(limitCount: Long = 50L): Flow<CommunityLoadState<List<GlobalEventAnnouncement>>> =
+        sharedGlobalEventsFlow.map { state ->
+            if (state is CommunityLoadState.Success) {
+                CommunityLoadState.Success(state.data.take(limitCount.toInt().coerceAtLeast(1)))
+            } else {
+                state
+            }
+        }
 
     fun observeOwnAdminGrant(userId: String): Flow<CommunityLoadState<UserAdminGrant?>> = flow {
         if (userId.isBlank() || userId == "guest") {
@@ -597,15 +615,42 @@ class AdminControlRepository(
             val adminEmail = access.actorEmail.ifBlank { AdminAccessPolicy.DEVELOPER_ADMIN_EMAIL }
             require(event.title.trim().length >= 2) { "El título del evento debe tener al menos 2 caracteres." }
             require(event.message.trim().isNotEmpty()) { "Escribe un mensaje para el evento." }
+            val safeCtaTarget = when (event.ctaType) {
+                EventCtaType.EXTERNAL_URL -> UrlSecurity.validatePublicHttpsUrl(event.ctaTarget)
+                    ?: throw IllegalArgumentException("El enlace CTA debe ser una URL pública https:// válida.")
+                EventCtaType.ANIME -> UrlSecurity.sanitizeSlug(event.ctaTarget)
+                    ?: throw IllegalArgumentException("Indica un slug de anime válido.")
+                else -> event.ctaTarget.trim().take(160)
+            }
+            val safeGithubUrl = if (event.githubUrl.isNotBlank()) {
+                UrlSecurity.validatePublicHttpsUrl(event.githubUrl)
+                    ?: throw IllegalArgumentException("El enlace de GitHub debe comenzar con https:// y ser público.")
+            } else ""
+            val safeSecondaryUrl = if (event.secondaryCtaUrl.isNotBlank()) {
+                UrlSecurity.validatePublicHttpsUrl(event.secondaryCtaUrl)
+                    ?: throw IllegalArgumentException("El segundo enlace de descarga debe comenzar con https:// y ser público.")
+            } else ""
+            if (event.eventType == EventType.UPDATE && safeGithubUrl.isBlank() && safeSecondaryUrl.isBlank()) {
+                throw IllegalArgumentException("Agrega al menos un enlace HTTPS (GitHub o descarga alternativa).")
+            }
+            val sanitizedEvent = event.copy(
+                ctaTarget = safeCtaTarget.take(400),
+                githubUrl = safeGithubUrl.take(400),
+                secondaryCtaUrl = safeSecondaryUrl.take(400),
+                secondaryCtaLabel = event.secondaryCtaLabel.trim().ifBlank { "MediaFire" }.take(24),
+                targetVersionName = event.targetVersionName.trim().take(24),
+                targetVersionCode = event.targetVersionCode.coerceIn(0, 1_000_000),
+                displayLocations = event.effectiveLocations(),
+            )
             val docRef = db.collection("global_events").document(docId)
             val exists = docRef.get().await().exists()
-            val doc = GlobalEventAnnouncementDoc.fromDomain(event, docId, adminEmail)
+            val doc = GlobalEventAnnouncementDoc.fromDomain(sanitizedEvent, docId, adminEmail)
             if (exists) {
                 docRef.update(doc.toUpdateMap()).await()
             } else {
                 docRef.set(doc.toCreateMap(adminEmail)).await()
             }
-            writeAdminAuditLog(db, auth, "EVENT_UPSERT", docId, "Evento \"${doc.title}\" guardado.")
+            writeAdminAuditLog(db, auth, "EVENT_UPSERT", docId, "Evento \"${doc.title}\" (${doc.eventType}) guardado.")
             Result.success(doc.toDomain())
         } catch (e: CancellationException) {
             throw e

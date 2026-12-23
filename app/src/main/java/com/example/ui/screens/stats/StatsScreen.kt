@@ -87,6 +87,9 @@ fun StatsScreen(
     contentBottomPadding: Dp,
     contentStartPadding: Dp = 0.dp,
     scrollToTopSignal: Int = 0,
+    activeGlobalEvents: List<com.example.domain.model.GlobalEventAnnouncement> = emptyList(),
+    isSignedIn: Boolean = true,
+    onEventCtaClick: ((com.example.domain.model.GlobalEventAnnouncement) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val preset = LocalArcticTheme.current
@@ -116,6 +119,17 @@ fun StatsScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        if (activeGlobalEvents.isNotEmpty()) {
+            item(key = "stats_global_events") {
+                com.example.ui.components.GlobalEventsBannerStrip(
+                    events = activeGlobalEvents,
+                    maxItems = 1,
+                    isSignedIn = isSignedIn,
+                    location = com.example.domain.model.EventDisplayLocation.STATS,
+                    onEventCtaClick = onEventCtaClick,
+                )
+            }
+        }
         // 0. Clean Header + Library Breakdown Toggle
         item(key = "stats_header") {
             Row(

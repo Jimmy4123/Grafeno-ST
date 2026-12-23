@@ -96,6 +96,9 @@ fun EmbedIframeWebView(
     playbackSpeed: Float,
     useCropScale: Boolean,
     brightness: Float,
+    volume: Float = 0.5f,
+    onVolumeChange: ((Float) -> Unit)? = null,
+    onReadCurrentVolume: (() -> Float)? = null,
     autoPlayNext: Boolean,
     hasNextEpisode: Boolean = false,
     autoNextCancelled: Boolean = false,
@@ -128,6 +131,9 @@ fun EmbedIframeWebView(
     onFlushTelemetry: () -> Unit,
     onPassiveStreamDetected: (WebEmbedStreamObserver.ObservedMediaRequest) -> Unit,
     onEmbedFailed: (String, Int) -> Unit,
+    onRegisterPipActions: ((PipPlaybackActions?) -> Unit)? = null,
+    onUnregisterPipActions: ((PipPlaybackActions) -> Unit)? = null,
+    onCanSeekChanged: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -902,6 +908,77 @@ fun EmbedIframeWebView(
     val durationMs = (bridgeState.durationSec * 1000f).toLong().coerceAtLeast(0L)
     val canSeek = bridgeState.hasVideo && bridgeState.durationSec > 0f
 
+    val triggerTogglePlayPause: () -> Unit = {
+        val latest = latestBridgeStateRef.get()
+        val wantsPlay = latest.isPaused || latest.isEnded || !latest.isPlaying
+        currentOnPlaybackIntentChanged(wantsPlay)
+        if (!wantsPlay && latest.hasVideo && latest.currentTimeSec > 0f && !currentIsResumePending()) {
+            currentOnPersistProgress(
+                (latest.currentTimeSec * 1000f).toLong(),
+                (latest.durationSec * 1000f).toLong(),
+            )
+        }
+        if (latest.hasVideo) {
+            sendBridgeCommand(
+                if (wantsPlay) WebEmbedBridge.Command.Play else WebEmbedBridge.Command.Pause,
+            )
+        } else {
+            sendBridgeCommand(WebEmbedBridge.Command.TogglePlay)
+        }
+        if (wantsPlay) {
+            coroutineScope.launch {
+                delay(450L)
+                val after = latestBridgeStateRef.get()
+                if (!isDisposedRef.get() &&
+                    webView.isAttachedToWindow &&
+                    after.isPaused &&
+                    !after.isWaiting
+                ) {
+                    WebEmbedBridge.dispatchHumanTap(webView)
+                }
+            }
+        }
+    }
+
+    val triggerSeekBySeconds: (Int) -> Unit = { delta ->
+        val latest = latestBridgeStateRef.get()
+        if (latest.hasVideo && latest.durationSec > 0f) {
+            val targetSec = (latest.currentTimeSec + delta.toFloat())
+                .coerceIn(0f, latest.durationSec)
+            val targetMs = (targetSec * 1000f).toLong()
+            val durMs = (latest.durationSec * 1000f).toLong().coerceAtLeast(0L)
+            lastReportedPosRef.set(targetMs)
+            currentOnClearPendingResume()
+            currentOnExplicitSeek(targetMs, durMs)
+            sendBridgeCommand(WebEmbedBridge.Command.SeekTo(targetSec))
+        }
+    }
+
+    val currentOnCanSeekChanged by rememberUpdatedState(onCanSeekChanged)
+    val currentOnRegisterPipActions by rememberUpdatedState(onRegisterPipActions)
+    val currentOnUnregisterPipActions by rememberUpdatedState(onUnregisterPipActions)
+    val currentTogglePlayPause by rememberUpdatedState(triggerTogglePlayPause)
+    val currentSeekBySeconds by rememberUpdatedState(triggerSeekBySeconds)
+    LaunchedEffect(canSeek) {
+        currentOnCanSeekChanged?.invoke(canSeek)
+    }
+    DisposableEffect(webView) {
+        val actions = PipPlaybackActions(
+            onTogglePlayPause = { currentTogglePlayPause() },
+            onSeekBySeconds = { delta -> currentSeekBySeconds(delta) },
+        )
+        currentOnRegisterPipActions?.invoke(actions)
+        onDispose {
+            val unregister = currentOnUnregisterPipActions
+            if (unregister != null) {
+                unregister(actions)
+            } else {
+                currentOnRegisterPipActions?.invoke(null)
+                currentOnCanSeekChanged?.invoke(false)
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         // M08: Mantener WebView montado detrás de customFullscreenView para evitar recreación/desync.
         key(webView) {
@@ -945,6 +1022,9 @@ fun EmbedIframeWebView(
             playbackSpeed = playbackSpeed,
             useCropScale = useCropScale,
             brightness = brightness,
+            volume = volume,
+            onVolumeChange = onVolumeChange,
+            onReadCurrentVolume = onReadCurrentVolume,
             isFullscreen = isFullscreen,
             isLocked = isLocked,
             isInPipMode = isInPipMode,
@@ -959,49 +1039,8 @@ fun EmbedIframeWebView(
                 if (showControls) interactionNonce++
             },
             onKeepControlsAlive = { interactionNonce++ },
-            onPlayPause = {
-                val latest = latestBridgeStateRef.get()
-                val wantsPlay = latest.isPaused || latest.isEnded || !latest.isPlaying
-                currentOnPlaybackIntentChanged(wantsPlay)
-                if (!wantsPlay && latest.hasVideo && latest.currentTimeSec > 0f && !currentIsResumePending()) {
-                    currentOnPersistProgress(
-                        (latest.currentTimeSec * 1000f).toLong(),
-                        (latest.durationSec * 1000f).toLong(),
-                    )
-                }
-                if (latest.hasVideo) {
-                    sendBridgeCommand(
-                        if (wantsPlay) WebEmbedBridge.Command.Play else WebEmbedBridge.Command.Pause,
-                    )
-                } else {
-                    sendBridgeCommand(WebEmbedBridge.Command.TogglePlay)
-                }
-                if (wantsPlay) {
-                    coroutineScope.launch {
-                        delay(450L)
-                        val after = latestBridgeStateRef.get()
-                        if (!isDisposedRef.get() &&
-                            webView.isAttachedToWindow &&
-                            after.isPaused &&
-                            !after.isWaiting
-                        ) {
-                            WebEmbedBridge.dispatchHumanTap(webView)
-                        }
-                    }
-                }
-            },
-            onSeekBySeconds = { delta ->
-                val latest = latestBridgeStateRef.get()
-                if (!latest.hasVideo || latest.durationSec <= 0f) return@PlayerHudOverlay
-                val targetSec = (latest.currentTimeSec + delta.toFloat())
-                    .coerceIn(0f, latest.durationSec)
-                val targetMs = (targetSec * 1000f).toLong()
-                val durMs = (latest.durationSec * 1000f).toLong().coerceAtLeast(0L)
-                lastReportedPosRef.set(targetMs)
-                currentOnClearPendingResume()
-                currentOnExplicitSeek(targetMs, durMs)
-                sendBridgeCommand(WebEmbedBridge.Command.SeekTo(targetSec))
-            },
+            onPlayPause = triggerTogglePlayPause,
+            onSeekBySeconds = triggerSeekBySeconds,
             onSeekToPositionMs = { targetMs ->
                 val latest = latestBridgeStateRef.get()
                 if (!latest.hasVideo || latest.durationSec <= 0f) return@PlayerHudOverlay

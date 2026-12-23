@@ -58,8 +58,12 @@ import com.example.ui.components.NotificationSeverity
 import com.example.ui.components.RedeemCodeDialog
 import com.example.ui.components.ReportRequest
 import com.example.ui.components.SubmitReportDialog
+import com.example.core.network.UrlSecurity
+import com.example.data.remote.firebase.RemoteNotificationCoordinator
 import com.example.domain.model.AnimeCategory
+import com.example.domain.model.NotificationCtaType
 import com.example.ui.navigation.AdminConsoleRoute
+import com.example.ui.navigation.AdminNotificationsRoute
 import com.example.ui.navigation.AnimeDetailRoute
 import com.example.ui.navigation.AppRoute
 import com.example.ui.navigation.AppearanceStudioRoute
@@ -83,7 +87,9 @@ import com.example.ui.navigation.resolveTabSelectionAction
 import com.example.ui.navigation.shouldUseNavigationRail
 import com.example.ui.screens.economy.EconomyTab
 import com.example.ui.screens.admin.AdminConsoleScreen
+import com.example.ui.screens.admin.AdminConsoleTab
 import com.example.ui.screens.admin.AdminConsoleViewModel
+import com.example.ui.screens.admin.AdminNotificationsScreen
 import com.example.ui.screens.collection.CollectionScreen
 import com.example.ui.screens.collection.CollectionViewModel
 import com.example.ui.screens.detail.AnimeDetailScreen
@@ -263,6 +269,8 @@ private fun KoriAnimeRoot(
     var pendingReportRequest by remember { mutableStateOf<ReportRequest?>(null) }
     var isSubmittingReport by remember { mutableStateOf(false) }
     var showRedeemDialog by remember { mutableStateOf(false) }
+    var lastAdminTab by remember { mutableStateOf<AdminConsoleTab?>(null) }
+    val appContext = androidx.compose.ui.platform.LocalContext.current
     val tokens = LocalAppDesign.current
 
     // Restore dock visibility whenever user switches tab, IME closes, or reducedMotion is active.
@@ -399,8 +407,55 @@ private fun KoriAnimeRoot(
         when (event.ctaType) {
             EventCtaType.STORE, EventCtaType.PROFILE -> handleTabSelection(TopLevelTab.PROFILE)
             EventCtaType.ANIME -> openAnimeSafe(event.ctaTarget)
+            EventCtaType.EXTERNAL_URL -> {
+                if (!UrlSecurity.openExternalHttpsUrl(appContext, event.ctaTarget)) {
+                    rootScope.launch {
+                        app.container.notificationHub.post(
+                            message = "El enlace externo no es válido o no pudo abrirse.",
+                            severity = NotificationSeverity.WARNING,
+                            dedupKey = "event_ext_url_err",
+                        )
+                    }
+                }
+            }
             EventCtaType.NONE -> Unit
         }
+    }
+
+    val handleNotificationCta: (NotificationCtaType, String) -> Unit = { ctaType, rawTarget ->
+        when (ctaType) {
+            NotificationCtaType.HOME -> handleTabSelection(TopLevelTab.HOME)
+            NotificationCtaType.PROFILE, NotificationCtaType.STORE -> handleTabSelection(TopLevelTab.PROFILE)
+            NotificationCtaType.ANIME -> openAnimeSafe(rawTarget)
+            NotificationCtaType.EXTERNAL_URL -> {
+                if (!UrlSecurity.openExternalHttpsUrl(appContext, rawTarget)) {
+                    rootScope.launch {
+                        app.container.notificationHub.post(
+                            message = "El enlace de la notificación no es válido.",
+                            severity = NotificationSeverity.WARNING,
+                            dedupKey = "notif_ext_url_err",
+                        )
+                    }
+                }
+            }
+            NotificationCtaType.NONE -> Unit
+        }
+    }
+
+    val notificationsRepoForSync = app.container.adminNotificationsRepository
+    LaunchedEffect(notificationsRepoForSync, currentUserId) {
+        val repo = notificationsRepoForSync ?: return@LaunchedEffect
+        val coordinator = RemoteNotificationCoordinator(
+            notificationsRepo = repo,
+            preferences = app.container.preferencesRepository,
+            notificationHub = app.container.notificationHub,
+        )
+        val job = coordinator.observeAndDispatch(
+            scope = this,
+            currentUserId = currentUserId,
+            onActionTrigger = handleNotificationCta,
+        )
+        job.join()
     }
 
     val backdropCapture = rememberBackdropCaptureState(
@@ -470,6 +525,9 @@ private fun KoriAnimeRoot(
                         contentBottomPadding = dockReservedPadding,
                         contentStartPadding = railReservedStartPadding,
                         scrollToTopSignal = scrollToTopSignals[TopLevelTab.SEARCH] ?: 0,
+                        activeGlobalEvents = activeGlobalEvents,
+                        isSignedIn = currentUserId != "guest",
+                        onEventCtaClick = handleEventCta,
                     )
                 }
 
@@ -488,6 +546,9 @@ private fun KoriAnimeRoot(
                         contentBottomPadding = dockReservedPadding,
                         contentStartPadding = railReservedStartPadding,
                         scrollToTopSignal = scrollToTopSignals[TopLevelTab.COLLECTION] ?: 0,
+                        activeGlobalEvents = activeGlobalEvents,
+                        isSignedIn = currentUserId != "guest",
+                        onEventCtaClick = handleEventCta,
                     )
                 }
 
@@ -511,6 +572,9 @@ private fun KoriAnimeRoot(
                         contentBottomPadding = dockReservedPadding,
                         contentStartPadding = railReservedStartPadding,
                         scrollToTopSignal = scrollToTopSignals[TopLevelTab.STATS] ?: 0,
+                        activeGlobalEvents = activeGlobalEvents,
+                        isSignedIn = currentUserId != "guest",
+                        onEventCtaClick = handleEventCta,
                     )
                 }
 
@@ -622,6 +686,7 @@ private fun KoriAnimeRoot(
                         return@composable
                     }
                     val adminViewModel: AdminConsoleViewModel = viewModel(
+                        viewModelStoreOwner = rootViewModelStoreOwner,
                         key = "admin_$currentUserId",
                         factory = AdminConsoleViewModel.factory(
                             communityRepo = commRepo,
@@ -635,12 +700,76 @@ private fun KoriAnimeRoot(
                             economyEngagementRepo = ecoEngRepo,
                             economySocialRepo = ecoSocRepo,
                             economyLedgerRepo = ecoLedgerRepo,
+                            notificationsRepo = app.container.adminNotificationsRepository,
                         ),
                     )
                     AdminConsoleScreen(
                         viewModel = adminViewModel,
                         ownProfile = ownProfile,
                         onBack = { navController.popBackStack() },
+                        onOpenNotifications = {
+                            lastAdminTab = AdminConsoleTab.EVENTS
+                            navigateSingleTopGuarded(AdminNotificationsRoute, "admin_notifications")
+                        },
+                        initialTab = lastAdminTab,
+                        onTabChanged = { lastAdminTab = it },
+                    )
+                }
+
+                composable<AdminNotificationsRoute> {
+                    if (!NavigationPolicy.canOpenAdminConsole(adminAccess.hasAnyAccess, currentUserId)) {
+                        LaunchedEffect(Unit) {
+                            app.container.notificationHub.post(
+                                message = app.getString(R.string.nav_admin_restricted_notice),
+                                severity = NotificationSeverity.WARNING,
+                                dedupKey = "admin_route_guard",
+                            )
+                            navController.popBackStack()
+                        }
+                        return@composable
+                    }
+                    val commRepo = app.container.communityProfileRepository
+                    val admRepo = app.container.adminControlRepository
+                    val admExtRepo = app.container.adminExtendedRepository
+                    val repRepo = app.container.moderationReportsRepository
+                    val admEcoOpsRepo = app.container.adminEconomyOpsRepository
+                    val ecoEngRepo = app.container.economyEngagementRepository
+                    val ecoSocRepo = app.container.economySocialRepository
+                    val ecoLedgerRepo = app.container.economyLedgerRepository
+                    if (commRepo == null || admRepo == null || admExtRepo == null || repRepo == null ||
+                        admEcoOpsRepo == null || ecoEngRepo == null || ecoSocRepo == null || ecoLedgerRepo == null
+                    ) {
+                        LaunchedEffect(Unit) { navController.popBackStack() }
+                        return@composable
+                    }
+                    val adminViewModel: AdminConsoleViewModel = viewModel(
+                        viewModelStoreOwner = rootViewModelStoreOwner,
+                        key = "admin_$currentUserId",
+                        factory = AdminConsoleViewModel.factory(
+                            communityRepo = commRepo,
+                            adminRepo = admRepo,
+                            adminExtRepo = admExtRepo,
+                            reportsRepo = repRepo,
+                            notificationHub = app.container.notificationHub,
+                            currentUserId = currentUserId,
+                            preferences = app.container.preferencesRepository,
+                            adminEconomyOpsRepo = admEcoOpsRepo,
+                            economyEngagementRepo = ecoEngRepo,
+                            economySocialRepo = ecoSocRepo,
+                            economyLedgerRepo = ecoLedgerRepo,
+                            notificationsRepo = app.container.adminNotificationsRepository,
+                        ),
+                    )
+                    AdminNotificationsScreen(
+                        viewModel = adminViewModel,
+                        onBack = {
+                            lastAdminTab = AdminConsoleTab.EVENTS
+                            navController.popBackStack()
+                        },
+                        onSelectAdminTab = { tab ->
+                            lastAdminTab = tab
+                            navController.popBackStack()
+                        },
                     )
                 }
 
@@ -860,7 +989,12 @@ private fun KoriAnimeRoot(
                 }
             }
 
-            val isBottomSnackbar = tokens.layout.notificationMode == com.example.ui.theme.NotificationLayoutMode.BOTTOM_SNACKBAR
+            val liveNotification by app.container.notificationHub.currentNotification.collectAsStateWithLifecycle()
+            val effectiveNotificationMode = com.example.ui.components.resolveNotificationLayoutMode(
+                preset = liveNotification?.styleOverride ?: com.example.domain.model.NotificationStylePreset.THEME_DEFAULT,
+                fallback = tokens.layout.notificationMode,
+            )
+            val isBottomSnackbar = effectiveNotificationMode == com.example.ui.theme.NotificationLayoutMode.BOTTOM_SNACKBAR
             val hasVisibleBottomDock = shouldShowChrome && !useRail && isChromeScrollVisible
             NotificationPillOverlay(
                 hub = app.container.notificationHub,

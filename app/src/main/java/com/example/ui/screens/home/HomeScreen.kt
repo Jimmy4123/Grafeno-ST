@@ -241,6 +241,7 @@ fun HomeScreen(
                                     events = activeGlobalEvents,
                                     maxItems = 2,
                                     isSignedIn = isSignedIn,
+                                    location = com.example.domain.model.EventDisplayLocation.HOME,
                                     onEventCtaClick = onEventCtaClick,
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 )

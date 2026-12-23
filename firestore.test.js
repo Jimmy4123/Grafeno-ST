@@ -3666,3 +3666,162 @@ test("Account deletion: standalone deletes of protected and economy docs fail; a
   teardownBatch.delete(victimDb.collection("users").doc(victimUid));
   await assertSucceeds(teardownBatch.commit());
 });
+
+test("GlobalEvents Update type: enforces HTTPS URLs and valid displayLocations", async () => {
+  const ADMIN_EMAIL = "saoblood77@gmail.com";
+  const adminDb = testEnv
+    .authenticatedContext("admin_uid_001", { email: ADMIN_EMAIL, email_verified: true })
+    .firestore();
+  const guestDb = testEnv.unauthenticatedContext().firestore();
+  const ts = pastDate();
+
+  const updateEvent = {
+    eventId: "evt_update_193",
+    title: "Versión 19.3 disponible",
+    message: "Actualiza para recibir mejoras de estabilidad y notificaciones.",
+    badgeLabel: "Actualización",
+    accentColorHex: "#33C9FF",
+    bonusPointsHint: 0,
+    priority: 90,
+    targetAudience: "ALL",
+    displayLocations: ["HOME", "PROFILE", "STORE"],
+    eventType: "UPDATE",
+    targetVersionName: "19.3",
+    targetVersionCode: 190,
+    hideIfUpToDate: true,
+    githubUrl: "https://github.com/example/releases/latest",
+    secondaryCtaLabel: "MediaFire",
+    secondaryCtaUrl: "https://www.mediafire.com/file/example/app.apk",
+    ctaType: "NONE",
+    ctaTarget: "",
+    active: true,
+    pinned: true,
+    createdBy: ADMIN_EMAIL,
+    updatedAtMs: Date.now(),
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  await assertSucceeds(adminDb.collection("global_events").doc("evt_update_193").set(updateEvent));
+  await assertSucceeds(guestDb.collection("global_events").doc("evt_update_193").get());
+
+  // Reject javascript: or http:// links
+  await assertFails(
+    adminDb.collection("global_events").doc("evt_update_bad_url").set({
+      ...updateEvent,
+      eventId: "evt_update_bad_url",
+      githubUrl: "javascript:alert(1)",
+    })
+  );
+  await assertFails(
+    adminDb.collection("global_events").doc("evt_update_http").set({
+      ...updateEvent,
+      eventId: "evt_update_http",
+      secondaryCtaUrl: "http://example.com/file.apk",
+    })
+  );
+  await assertFails(
+    adminDb.collection("global_events").doc("evt_update_bad_loc").set({
+      ...updateEvent,
+      eventId: "evt_update_bad_loc",
+      displayLocations: ["UNKNOWN_SCREEN"],
+    })
+  );
+});
+
+test("Notifications: broadcast public read, direct privacy isolation, admin log restricted, burst caps enforced", async () => {
+  const ADMIN_EMAIL = "saoblood77@gmail.com";
+  const adminDb = testEnv
+    .authenticatedContext("admin_uid_001", { email: ADMIN_EMAIL, email_verified: true })
+    .firestore();
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true })
+    .firestore();
+  const bobDb = testEnv
+    .authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true })
+    .firestore();
+  const guestDb = testEnv.unauthenticatedContext().firestore();
+  const ts = pastDate();
+
+  const broadcast = {
+    notificationId: "ntf_bc_01",
+    title: "Aviso global",
+    message: "Actualización del sistema disponible.",
+    updateDetails: "",
+    severity: "INFO",
+    stylePreset: "TOP_BANNER",
+    audience: "ALL",
+    targetUserId: "",
+    targetUserHandle: "",
+    durationMs: 5000,
+    persistent: false,
+    allowInFullscreenPlayer: true,
+    repeatCount: 3,
+    repeatIntervalMs: 5000,
+    ctaType: "EXTERNAL_URL",
+    ctaLabel: "Abrir",
+    ctaTarget: "https://github.com/example/releases",
+    targetVersionName: "",
+    targetVersionCode: 0,
+    hideIfUpToDate: true,
+    active: true,
+    stopped: false,
+    startsAtMs: 0,
+    endsAtMs: 0,
+    createdBy: ADMIN_EMAIL,
+    createdAtMs: Date.now(),
+    updatedAtMs: Date.now(),
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Only staff with canManageEvents can write broadcast or admin log
+  await assertFails(aliceDb.collection("broadcast_notifications").doc("ntf_bc_01").set(broadcast));
+  await assertSucceeds(adminDb.collection("broadcast_notifications").doc("ntf_bc_01").set(broadcast));
+  await assertSucceeds(adminDb.collection("admin_notification_log").doc("ntf_bc_01").set(broadcast));
+
+  // Public guests & users can read broadcast, NOT admin log
+  await assertSucceeds(guestDb.collection("broadcast_notifications").get());
+  await assertSucceeds(aliceDb.collection("broadcast_notifications").doc("ntf_bc_01").get());
+  await assertFails(guestDb.collection("admin_notification_log").get());
+  await assertFails(aliceDb.collection("admin_notification_log").get());
+  await assertSucceeds(adminDb.collection("admin_notification_log").get());
+
+  // Enforce burst caps (repeatCount <= 5, repeatIntervalMs >= 3000)
+  await assertFails(
+    adminDb.collection("broadcast_notifications").doc("ntf_bc_spam").set({
+      ...broadcast,
+      notificationId: "ntf_bc_spam",
+      repeatCount: 10,
+    })
+  );
+  await assertFails(
+    adminDb.collection("broadcast_notifications").doc("ntf_bc_fast").set({
+      ...broadcast,
+      notificationId: "ntf_bc_fast",
+      repeatIntervalMs: 500,
+    })
+  );
+
+  // Direct notifications isolated strictly to recipient owner or staff
+  const direct = {
+    ...broadcast,
+    notificationId: "ntf_dir_01",
+    audience: "SPECIFIC_USER",
+    targetUserId: ALICE_UID,
+    targetUserHandle: "alice",
+  };
+  await assertSucceeds(
+    adminDb.collection("users").doc(ALICE_UID).collection("direct_notifications").doc("ntf_dir_01").set(direct)
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("direct_notifications").doc("ntf_dir_01").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("direct_notifications").doc("ntf_dir_01").get()
+  );
+  await assertFails(
+    guestDb.collection("users").doc(ALICE_UID).collection("direct_notifications").doc("ntf_dir_01").get()
+  );
+});
+

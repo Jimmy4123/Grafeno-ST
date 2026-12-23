@@ -781,6 +781,17 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isValidOptionalHttpsUrl(url) {
+      return url is string && url.size() <= 400 && (url == '' || url.matches('^https://[^\\s]+$'));
+    }
+
+    function isValidEventLocationsList(locs) {
+      return locs is list &&
+             locs.size() >= 1 &&
+             locs.size() <= 6 &&
+             locs.hasOnly(['HOME', 'PROFILE', 'STORE', 'SEARCH', 'COLLECTION', 'STATS']);
+    }
+
     // Validation Helper: GlobalEventAnnouncement
     function isValidGlobalEvent(data, eventId) {
       let startMs = data.get('startsAtMs', 0);
@@ -797,10 +808,56 @@ service cloud.firestore {
              (!('endsAtMs' in data) || (data.endsAtMs is int && data.endsAtMs >= 0)) &&
              (endMs == 0 || endMs > startMs) &&
              (!('priority' in data) || (data.priority is int && data.priority >= 0 && data.priority <= 100)) &&
-             (!('targetAudience' in data) || data.targetAudience in ['ALL', 'SIGNED_IN', 'NEW_USERS']) &&
-             (!('ctaType' in data) || data.ctaType in ['NONE', 'STORE', 'PROFILE', 'ANIME']) &&
-             (!('ctaTarget' in data) || (data.ctaTarget is string && data.ctaTarget.size() <= 160)) &&
+             (!('targetAudience' in data) || data.targetAudience in ['ALL', 'SIGNED_IN', 'NEW_USERS', 'GUESTS_ONLY']) &&
+             (!('ctaType' in data) || data.ctaType in ['NONE', 'STORE', 'PROFILE', 'ANIME', 'EXTERNAL_URL']) &&
+             (!('ctaTarget' in data) || (data.ctaTarget is string && data.ctaTarget.size() <= 400 && (data.get('ctaType', 'NONE') != 'EXTERNAL_URL' || isValidOptionalHttpsUrl(data.ctaTarget)))) &&
+             (!('eventType' in data) || data.eventType in ['ANNOUNCEMENT', 'UPDATE']) &&
+             (!('displayLocations' in data) || isValidEventLocationsList(data.displayLocations)) &&
+             (!('targetVersionName' in data) || (data.targetVersionName is string && data.targetVersionName.size() <= 24)) &&
+             (!('targetVersionCode' in data) || (data.targetVersionCode is int && data.targetVersionCode >= 0 && data.targetVersionCode <= 1000000)) &&
+             (!('hideIfUpToDate' in data) || data.hideIfUpToDate is bool) &&
+             (!('githubUrl' in data) || isValidOptionalHttpsUrl(data.githubUrl)) &&
+             (!('secondaryCtaLabel' in data) || (data.secondaryCtaLabel is string && data.secondaryCtaLabel.size() <= 24)) &&
+             (!('secondaryCtaUrl' in data) || isValidOptionalHttpsUrl(data.secondaryCtaUrl)) &&
              data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation Helper: RemoteNotificationCampaign (broadcast, direct, and admin log)
+    function isValidNotificationCampaign(data, notifId, expectedTargetUid) {
+      let startMs = data.get('startsAtMs', 0);
+      let endMs = data.get('endsAtMs', 0);
+      return data.notificationId is string && data.notificationId == notifId &&
+             data.title is string && data.title.size() <= 80 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 300 &&
+             data.updateDetails is string && data.updateDetails.size() <= 280 &&
+             data.severity in ['INFO', 'SUCCESS', 'WARNING', 'ERROR', 'UPDATE'] &&
+             data.stylePreset in ['THEME_DEFAULT', 'TOP_ISLAND', 'TOP_BANNER', 'BOTTOM_SNACKBAR', 'SIDE_PANEL', 'TILTED_STICKER'] &&
+             data.audience in ['ALL', 'SIGNED_IN', 'GUESTS_ONLY', 'SPECIFIC_USER'] &&
+             (expectedTargetUid == '' || (data.audience == 'SPECIFIC_USER' && data.targetUserId == expectedTargetUid)) &&
+             data.targetUserId is string && data.targetUserId.size() <= 128 &&
+             data.targetUserHandle is string && data.targetUserHandle.size() <= 40 &&
+             data.durationMs is int && data.durationMs >= 2000 && data.durationMs <= 30000 &&
+             data.persistent is bool &&
+             data.allowInFullscreenPlayer is bool &&
+             data.repeatCount is int && data.repeatCount >= 1 && data.repeatCount <= 5 &&
+             data.repeatIntervalMs is int && data.repeatIntervalMs >= 3000 && data.repeatIntervalMs <= 30000 &&
+             data.ctaType in ['NONE', 'EXTERNAL_URL', 'HOME', 'PROFILE', 'STORE', 'ANIME'] &&
+             data.ctaLabel is string && data.ctaLabel.size() <= 28 &&
+             data.ctaTarget is string && data.ctaTarget.size() <= 400 &&
+             (data.ctaType != 'EXTERNAL_URL' || (data.ctaTarget.size() > 8 && data.ctaTarget.matches('^https://[^\\s]+$'))) &&
+             data.targetVersionName is string && data.targetVersionName.size() <= 24 &&
+             data.targetVersionCode is int && data.targetVersionCode >= 0 && data.targetVersionCode <= 1000000 &&
+             data.hideIfUpToDate is bool &&
+             data.active is bool &&
+             data.stopped is bool &&
+             data.startsAtMs is int && data.startsAtMs >= 0 &&
+             data.endsAtMs is int && data.endsAtMs >= 0 &&
+             (endMs == 0 || endMs > startMs) &&
+             isValidActorField(data.createdBy) &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -1627,6 +1684,41 @@ service cloud.firestore {
                          exists(/databases/$(database)/documents/users/$(userId)) &&
                          !existsAfter(/databases/$(database)/documents/users/$(userId));
       }
+
+      // Subcollection: /users/{userId}/direct_notifications/{notifId} (Private targeted alerts)
+      match /direct_notifications/{notifId} {
+        allow get, list: if isValidId(userId) &&
+                            (isOwner(userId) || hasAdminCap('canManageEvents'));
+
+        allow create: if isValidId(userId) &&
+                         isValidId(notifId) &&
+                         hasAdminCap('canManageEvents') &&
+                         incoming().keys().hasAll([
+                           'notificationId', 'title', 'message', 'updateDetails', 'severity',
+                           'stylePreset', 'audience', 'targetUserId', 'targetUserHandle',
+                           'durationMs', 'persistent', 'allowInFullscreenPlayer',
+                           'repeatCount', 'repeatIntervalMs', 'ctaType', 'ctaLabel', 'ctaTarget',
+                           'targetVersionName', 'targetVersionCode', 'hideIfUpToDate',
+                           'active', 'stopped', 'startsAtMs', 'endsAtMs',
+                           'createdBy', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidNotificationCampaign(incoming(), notifId, userId);
+
+        allow update: if isValidId(userId) &&
+                         isValidId(notifId) &&
+                         hasAdminCap('canManageEvents') &&
+                         incoming().notificationId == existing().notificationId &&
+                         incoming().targetUserId == existing().targetUserId &&
+                         incoming().createdBy == existing().createdBy &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['active', 'stopped', 'updatedAtMs', 'updatedAt']) &&
+                         incoming().active is bool &&
+                         incoming().stopped is bool &&
+                         incoming().updatedAtMs is int && incoming().updatedAtMs >= 0 &&
+                         isValidTimestamp(incoming().updatedAt);
+
+        allow delete: if isValidId(userId) && isValidId(notifId) && hasAdminCap('canManageEvents');
+      }
     }
 
     // Collection: /usernames/{handleLower} (Global atomic handle registry)
@@ -1892,6 +1984,8 @@ service cloud.firestore {
                          'eventId', 'title', 'message', 'badgeLabel', 'accentColorHex',
                          'bonusPointsHint', 'active', 'pinned',
                          'startsAtMs', 'endsAtMs', 'priority', 'targetAudience', 'ctaType', 'ctaTarget',
+                         'eventType', 'displayLocations', 'targetVersionName', 'targetVersionCode',
+                         'hideIfUpToDate', 'githubUrl', 'secondaryCtaLabel', 'secondaryCtaUrl',
                          'createdBy', 'updatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidGlobalEvent(incoming(), eventId);
@@ -1906,10 +2000,68 @@ service cloud.firestore {
                          'title', 'message', 'badgeLabel', 'accentColorHex',
                          'bonusPointsHint', 'active', 'pinned',
                          'startsAtMs', 'endsAtMs', 'priority', 'targetAudience', 'ctaType', 'ctaTarget',
+                         'eventType', 'displayLocations', 'targetVersionName', 'targetVersionCode',
+                         'hideIfUpToDate', 'githubUrl', 'secondaryCtaLabel', 'secondaryCtaUrl',
                          'updatedAtMs', 'updatedAt'
                        ]);
 
       allow delete: if isValidId(eventId) && hasAdminCap('canManageEvents');
+    }
+
+    // Collection: /broadcast_notifications/{notifId} (Public real-time alerts for all/signed-in/guests)
+    match /broadcast_notifications/{notifId} {
+      allow get: if isValidId(notifId);
+      allow list: if true;
+
+      allow create: if isValidId(notifId) &&
+                       hasAdminCap('canManageEvents') &&
+                       incoming().audience in ['ALL', 'SIGNED_IN', 'GUESTS_ONLY'] &&
+                       incoming().keys().hasAll([
+                         'notificationId', 'title', 'message', 'updateDetails', 'severity',
+                         'stylePreset', 'audience', 'targetUserId', 'targetUserHandle',
+                         'durationMs', 'persistent', 'allowInFullscreenPlayer',
+                         'repeatCount', 'repeatIntervalMs', 'ctaType', 'ctaLabel', 'ctaTarget',
+                         'targetVersionName', 'targetVersionCode', 'hideIfUpToDate',
+                         'active', 'stopped', 'startsAtMs', 'endsAtMs',
+                         'createdBy', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidNotificationCampaign(incoming(), notifId, '');
+
+      allow update: if isValidId(notifId) &&
+                       hasAdminCap('canManageEvents') &&
+                       incoming().notificationId == existing().notificationId &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['active', 'stopped', 'updatedAtMs', 'updatedAt']) &&
+                       incoming().active is bool &&
+                       incoming().stopped is bool &&
+                       incoming().updatedAtMs is int && incoming().updatedAtMs >= 0 &&
+                       isValidTimestamp(incoming().updatedAt);
+
+      allow delete: if isValidId(notifId) && hasAdminCap('canManageEvents');
+    }
+
+    // Collection: /admin_notification_log/{notifId} (Staff-only campaign history across broadcast & direct)
+    match /admin_notification_log/{notifId} {
+      allow get: if isValidId(notifId) && hasAdminCap('canManageEvents');
+      allow list: if hasAdminCap('canManageEvents');
+
+      allow create: if isValidId(notifId) &&
+                       hasAdminCap('canManageEvents') &&
+                       isValidNotificationCampaign(incoming(), notifId, '');
+
+      allow update: if isValidId(notifId) &&
+                       hasAdminCap('canManageEvents') &&
+                       incoming().notificationId == existing().notificationId &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['active', 'stopped', 'updatedAtMs', 'updatedAt']) &&
+                       incoming().active is bool &&
+                       incoming().stopped is bool &&
+                       incoming().updatedAtMs is int && incoming().updatedAtMs >= 0 &&
+                       isValidTimestamp(incoming().updatedAt);
+
+      allow delete: if isValidId(notifId) && hasAdminCap('canManageEvents');
     }
 
     // Helper for admin_grants write authorization (keeps expression count low)

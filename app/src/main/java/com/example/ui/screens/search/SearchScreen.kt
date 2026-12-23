@@ -120,6 +120,9 @@ fun SearchScreen(
     modifier: Modifier = Modifier,
     contentStartPadding: Dp = 0.dp,
     scrollToTopSignal: Int = 0,
+    activeGlobalEvents: List<com.example.domain.model.GlobalEventAnnouncement> = emptyList(),
+    isSignedIn: Boolean = true,
+    onEventCtaClick: ((com.example.domain.model.GlobalEventAnnouncement) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val history by viewModel.searchHistory.collectAsStateWithLifecycle()
@@ -170,6 +173,9 @@ fun SearchScreen(
                 SearchZeroStateContent(
                     listState = zeroListState,
                     history = history,
+                    activeGlobalEvents = activeGlobalEvents,
+                    isSignedIn = isSignedIn,
+                    onEventCtaClick = onEventCtaClick,
                     onRestoreHistory = viewModel::restoreSearchHistory,
                     onDeleteHistory = viewModel::deleteHistoryEntry,
                     onClearHistory = viewModel::clearAllHistory,
@@ -833,6 +839,9 @@ private fun RemovableFilterPill(
 private fun SearchZeroStateContent(
     listState: androidx.compose.foundation.lazy.LazyListState,
     history: List<SearchHistoryEntity>,
+    activeGlobalEvents: List<com.example.domain.model.GlobalEventAnnouncement> = emptyList(),
+    isSignedIn: Boolean = true,
+    onEventCtaClick: ((com.example.domain.model.GlobalEventAnnouncement) -> Unit)? = null,
     onRestoreHistory: (SearchHistoryEntity) -> Unit,
     onDeleteHistory: (String) -> Unit,
     onClearHistory: () -> Unit,
@@ -855,6 +864,17 @@ private fun SearchZeroStateContent(
         ),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        if (activeGlobalEvents.isNotEmpty()) {
+            item(key = "search_global_events") {
+                com.example.ui.components.GlobalEventsBannerStrip(
+                    events = activeGlobalEvents,
+                    maxItems = 1,
+                    isSignedIn = isSignedIn,
+                    location = com.example.domain.model.EventDisplayLocation.SEARCH,
+                    onEventCtaClick = onEventCtaClick,
+                )
+            }
+        }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
