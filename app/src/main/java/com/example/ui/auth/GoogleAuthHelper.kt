@@ -38,6 +38,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 private const val AUTH_TAG = "Auth"
 private const val AUTO_SIGN_IN_TIMEOUT_MS = 10_000L
+private const val SIGN_OUT_PREP_TIMEOUT_MS = 2_000L
+private const val SIGN_OUT_CLEANUP_TIMEOUT_MS = 5_000L
 
 internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
@@ -58,8 +60,7 @@ internal fun isFirebaseConfigured(context: Context): Boolean =
 
 private fun resolveDefaultWebClientId(context: Context): String? =
     runCatching {
-        val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-        if (resId == 0) null else context.getString(resId)
+        context.getString(R.string.default_web_client_id)
     }
         .getOrNull()
         ?.takeIf { it.isNotBlank() }
@@ -204,22 +205,53 @@ fun signOutWithCleanup(
     credentialManager: CredentialManager,
     scope: CoroutineScope,
     beforeFirebaseSignOut: suspend () -> Unit = {},
+    afterFirebaseSignOut: suspend () -> Unit = {},
+    onSignOutFailure: (Throwable) -> Unit = {},
     onSignOutComplete: () -> Unit = {},
 ) {
     scope.launch {
         withContext(NonCancellable) {
-            try {
-                beforeFirebaseSignOut()
-            } catch (e: Exception) {
-                Log.w(AUTH_TAG, "Failed pre-sign-out cleanup: ${e.message}", e)
+            val prepared = runCatching {
+                withTimeoutOrNull(SIGN_OUT_PREP_TIMEOUT_MS) {
+                    beforeFirebaseSignOut()
+                } != null
+            }.getOrDefault(false)
+            if (!prepared) {
+                Log.w(AUTH_TAG, "Pre-sign-out state update timed out or failed")
             }
+
+            val signOutFailure = runCatching {
+                Firebase.auth.signOut()
+            }.exceptionOrNull()
+
+            if (signOutFailure != null) {
+                Log.e(AUTH_TAG, "Firebase sign-out failed", signOutFailure)
+                onSignOutFailure(signOutFailure)
+                onSignOutComplete()
+                return@withContext
+            }
+
+            onSignOutComplete()
+
             try {
-                credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                withTimeoutOrNull(SIGN_OUT_CLEANUP_TIMEOUT_MS) {
+                    credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                } ?: Log.w(AUTH_TAG, "Credential state clear timed out")
             } catch (e: Exception) {
                 Log.w(AUTH_TAG, "Failed to clear credential state: ${e.message}", e)
-            } finally {
-                runCatching { Firebase.auth.signOut() }
-                onSignOutComplete()
+            }
+
+            try {
+                val cleaned = withTimeoutOrNull(SIGN_OUT_CLEANUP_TIMEOUT_MS) {
+                    afterFirebaseSignOut()
+                }
+                if (cleaned == null) {
+                    Log.w(AUTH_TAG, "Post-sign-out cleanup timed out")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(AUTH_TAG, "Failed post-sign-out cleanup: ${e.message}", e)
             }
         }
     }

@@ -21,7 +21,23 @@
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "auctionId", "order": "ASCENDING" },
-        { "fieldPath": "amount", "order": "DESCENDING" }
+        { "fieldPath": "createdAtMs", "order": "DESCENDING" }
+    ]
+    },
+    {
+      "collectionGroup": "point_gifts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "flaggedAnomaly", "order": "ASCENDING" },
+        { "fieldPath": "createdAtMs", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "auctions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "endsAtMs", "order": "ASCENDING" }
       ]
     },
     {

@@ -80,6 +80,7 @@ fun AuthScreen(
     onAuthSuccess: () -> Unit,
     onSkipAuth: () -> Unit,
     modifier: Modifier = Modifier,
+    suppressAutoSignIn: Boolean = false,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -93,7 +94,11 @@ fun AuthScreen(
     val authCancelledMessage = stringResource(R.string.auth_error_cancelled)
     var expandedCardIndex by remember { mutableStateOf<Int?>(null) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(suppressAutoSignIn) {
+        if (suppressAutoSignIn) {
+            isCheckingAutoSignIn = false
+            return@LaunchedEffect
+        }
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,

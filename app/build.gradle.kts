@@ -1,5 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 import java.util.Properties
+import groovy.json.JsonSlurper
 
 plugins {
   alias(libs.plugins.android.application)
@@ -127,6 +128,24 @@ val verifyReleaseFirebaseConfig by tasks.registering {
     if (expectedAppId != null && expectedAppId !in pkgMatches) {
       throw GradleException(
           "package_name en app/google-services.json ($pkgMatches) no coincide con applicationId ('$expectedAppId'). Registra '$expectedAppId' en Firebase y descarga un nuevo google-services.json."
+      )
+    }
+    val parsed = JsonSlurper().parseText(raw) as Map<*, *>
+    val clients = parsed["client"] as? List<*> ?: emptyList<Any>()
+    val matchingClient = clients.firstOrNull { entry ->
+      val client = entry as? Map<*, *> ?: return@firstOrNull false
+      val clientInfo = client["client_info"] as? Map<*, *> ?: return@firstOrNull false
+      val androidInfo = clientInfo["android_client_info"] as? Map<*, *> ?: return@firstOrNull false
+      androidInfo["package_name"] == expectedAppId
+    } as? Map<*, *>
+    val oauthClients = matchingClient?.get("oauth_client") as? List<*> ?: emptyList<Any>()
+    val hasWebOAuthClient = oauthClients.any { entry ->
+      val oauthClient = entry as? Map<*, *> ?: return@any false
+      oauthClient["client_type"]?.toString() == "3"
+    }
+    if (!hasWebOAuthClient) {
+      throw GradleException(
+          "app/google-services.json no contiene un OAuth web client (client_type=3) para '$expectedAppId'. Descarga el archivo actualizado desde Firebase."
       )
     }
   }

@@ -231,6 +231,28 @@ service cloud.firestore {
         : 10000;
     }
 
+    function giftAnomalyThresholdCfg() {
+      return hasEconomyCfg() && ('giftAnomalyThreshold' in economyCfg())
+        ? economyCfg().giftAnomalyThreshold
+        : 500;
+    }
+
+    function economyRankLifetimeThreshold(rank) {
+      return rank == 'PLATA' ? 1000 :
+             rank == 'ORO' ? 5000 :
+             rank == 'PLATINO' ? 15000 :
+             rank == 'ELITE' ? 40000 : 0;
+    }
+
+    function meetsEconomyRankLifetime(uid, requiredRank) {
+      return requiredRank == 'BRONCE' ||
+             (
+               exists(/databases/$(database)/documents/economy_leaderboards/$(uid)) &&
+               get(/databases/$(database)/documents/economy_leaderboards/$(uid)).data.lifetimeEarned >=
+               economyRankLifetimeThreshold(requiredRank)
+             );
+    }
+
     function dailySendCapCfg() {
       return hasEconomyCfg() && ('giftDailySendCap' in economyCfg())
         ? economyCfg().giftDailySendCap
@@ -633,7 +655,16 @@ service cloud.firestore {
              data.userId is string && data.userId == userId &&
              data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 120 &&
              data.itemTitle is string && data.itemTitle.size() >= 1 && data.itemTitle.size() <= 60 &&
-             data.pricePoints is int && data.pricePoints >= 0 && data.pricePoints <= 100000 &&
+             data.pricePoints is int && data.pricePoints >= 0 && data.pricePoints <= 175000 &&
+             (
+               data.pricePoints == 0 ||
+               !exists(/databases/$(database)/documents/store_cosmetics/$(data.itemId)) ||
+               (
+                 exists(/databases/$(database)/documents/store_cosmetics/$(data.itemId)) &&
+                 data.pricePoints >= int(get(/databases/$(database)/documents/store_cosmetics/$(data.itemId)).data.pricePoints * 0.65) &&
+                 data.pricePoints <= int(get(/databases/$(database)/documents/store_cosmetics/$(data.itemId)).data.pricePoints * 1.75)
+               )
+             ) &&
              data.createdAtMs is int && data.createdAtMs >= 0 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -710,6 +741,25 @@ service cloud.firestore {
              (!('clubExpandSlotCost' in data) || (data.clubExpandSlotCost is int && data.clubExpandSlotCost >= 0 && data.clubExpandSlotCost <= 25000)) &&
              (!('auctionMinIncrementPercent' in data) || (data.auctionMinIncrementPercent is number && data.auctionMinIncrementPercent >= 0.01 && data.auctionMinIncrementPercent <= 0.5)) &&
              (!('activeSeasonId' in data) || (data.activeSeasonId is string && data.activeSeasonId.size() <= 80)) &&
+             (!('autoStabilizationEnabled' in data) || data.autoStabilizationEnabled is bool) &&
+             (!('targetBurnRatio' in data) || (data.targetBurnRatio is number && data.targetBurnRatio >= 0.15 && data.targetBurnRatio <= 0.70)) &&
+             (!('minPriceMultiplier' in data) || (data.minPriceMultiplier is number && data.minPriceMultiplier >= 0.75 && data.minPriceMultiplier <= 1.05)) &&
+             (!('maxPriceMultiplier' in data) || (
+               data.maxPriceMultiplier is number &&
+               data.maxPriceMultiplier >= 1.00 &&
+               data.maxPriceMultiplier <= 1.75 &&
+               (!('minPriceMultiplier' in data) || data.maxPriceMultiplier >= data.minPriceMultiplier)
+             )) &&
+             (!('minRewardMultiplier' in data) || (data.minRewardMultiplier is number && data.minRewardMultiplier >= 0.50 && data.minRewardMultiplier <= 1.00)) &&
+             (!('maxRewardMultiplier' in data) || (
+               data.maxRewardMultiplier is number &&
+               data.maxRewardMultiplier >= 1.00 &&
+               data.maxRewardMultiplier <= 1.50 &&
+               (!('minRewardMultiplier' in data) || data.maxRewardMultiplier >= data.minRewardMultiplier)
+             )) &&
+             (!('baseP2pFeeRate' in data) || (data.baseP2pFeeRate is number && data.baseP2pFeeRate >= 0.0 && data.baseP2pFeeRate <= 0.20)) &&
+             (!('baseAuctionFeeRate' in data) || (data.baseAuctionFeeRate is number && data.baseAuctionFeeRate >= 0.0 && data.baseAuctionFeeRate <= 0.15)) &&
+             (!('starterPriceProtection' in data) || data.starterPriceProtection is bool) &&
              isValidActorField(data.updatedBy) &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              isValidTimestamp(data.createdAt) &&
@@ -1436,7 +1486,8 @@ service cloud.firestore {
                              !isAppBlocked(request.auth.uid) &&
                              incoming().type in [
                                'STORE_PURCHASE', 'POLL_VOTE', 'EVENT_ENTRY',
-                               'GIFT_SENT', 'CLUB_CREATE', 'CLUB_EXPAND', 'AUCTION_BID'
+                               'GIFT_SENT', 'CLUB_CREATE', 'CLUB_EXPAND', 'AUCTION_BID',
+                               'TRANSFER_FEE', 'AUCTION_FEE'
                              ] &&
                              incoming().amountDelta <= 0
                            ) ||
@@ -1446,9 +1497,13 @@ service cloud.firestore {
                              !isPointEarningBlocked(request.auth.uid) &&
                              incoming().type == 'MISSION_REWARD' &&
                              incoming().amountDelta >= 0 &&
-                             incoming().amountDelta <= 5000 &&
+                             incoming().amountDelta <= 10000 &&
                              exists(/databases/$(database)/documents/economy_missions/$(incoming().referenceId)) &&
-                             get(/databases/$(database)/documents/economy_missions/$(incoming().referenceId)).data.rewardPoints == incoming().amountDelta
+                             get(/databases/$(database)/documents/economy_missions/$(incoming().referenceId)).data.active == true &&
+                             incoming().amountDelta >= 0 &&
+                             incoming().amountDelta <= int(
+                               get(/databases/$(database)/documents/economy_missions/$(incoming().referenceId)).data.rewardPoints * 1.5 * 3.0 * 1.15
+                             )
                            ) ||
                            (
                              incoming().type == 'GIFT_RECEIVED' &&
@@ -1459,7 +1514,13 @@ service cloud.firestore {
                              existsAfter(/databases/$(database)/documents/point_gifts/$(incoming().referenceId)) &&
                              getAfter(/databases/$(database)/documents/point_gifts/$(incoming().referenceId)).data.senderId == request.auth.uid &&
                              getAfter(/databases/$(database)/documents/point_gifts/$(incoming().referenceId)).data.receiverId == userId &&
-                             getAfter(/databases/$(database)/documents/point_gifts/$(incoming().referenceId)).data.amountPoints == incoming().amountDelta
+                             (
+                               getAfter(/databases/$(database)/documents/point_gifts/$(incoming().referenceId)).data.netAmountPoints == incoming().amountDelta ||
+                               (
+                                 getAfter(/databases/$(database)/documents/point_gifts/$(incoming().referenceId)).data.get('feeBurned', 0) == 0 &&
+                                 getAfter(/databases/$(database)/documents/point_gifts/$(incoming().referenceId)).data.amountPoints == incoming().amountDelta
+                               )
+                             )
                            ) ||
                            (
                              incoming().type == 'AUCTION_REFUND' &&
@@ -1527,7 +1588,7 @@ service cloud.firestore {
                                 existsAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)) &&
                                 getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.senderId == request.auth.uid &&
                                 getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.receiverId == userId &&
-                                getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.amountPoints == incoming().giftsReceivedPoints
+                                getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.netAmountPoints == incoming().giftsReceivedPoints
                               ) || (
                                 incoming().auctionRefundPoints > 0 &&
                                 incoming().lastAuctionId is string &&
@@ -1576,7 +1637,8 @@ service cloud.firestore {
                              existsAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)) &&
                              getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.senderId == request.auth.uid &&
                              getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.receiverId == userId &&
-                             getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.amountPoints == (incoming().giftsReceivedPoints - existing().giftsReceivedPoints)
+                             getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.netAmountPoints ==
+                               (incoming().giftsReceivedPoints - existing().giftsReceivedPoints)
                            ) || (
                              !isAppBlocked(request.auth.uid) &&
                              incoming().diff(existing()).affectedKeys().hasOnly(['auctionRefundPoints', 'lastAuctionId', 'updatedAtMs', 'updatedAt']) &&
@@ -1617,8 +1679,15 @@ service cloud.firestore {
                          claimId == incoming().missionId + '__' + incoming().periodKey &&
                          exists(/databases/$(database)/documents/economy_missions/$(incoming().missionId)) &&
                          get(/databases/$(database)/documents/economy_missions/$(incoming().missionId)).data.active == true &&
-                         incoming().rewardPoints == get(/databases/$(database)/documents/economy_missions/$(incoming().missionId)).data.rewardPoints &&
-                         incoming().seasonPointsReward == get(/databases/$(database)/documents/economy_missions/$(incoming().missionId)).data.seasonPointsReward &&
+                         get(/databases/$(database)/documents/economy_missions/$(incoming().missionId)).data.get('isPreview', false) == false &&
+                         incoming().rewardPoints >= 0 &&
+                         incoming().rewardPoints <= int(get(/databases/$(database)/documents/economy_missions/$(incoming().missionId)).data.rewardPoints * 1.5 * 3.0 * 1.15) &&
+                         incoming().seasonPointsReward >= 0 &&
+                         incoming().seasonPointsReward <= 10000 &&
+                         meetsEconomyRankLifetime(
+                           userId,
+                           get(/databases/$(database)/documents/economy_missions/$(incoming().missionId)).data.get('minRankRequired', 'BRONCE')
+                         ) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt);
         allow update: if false;
@@ -1655,7 +1724,7 @@ service cloud.firestore {
                              existsAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)) &&
                              getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.senderId == request.auth.uid &&
                              getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.receiverId == userId &&
-                             getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.amountPoints == incoming().receivedPointsToday
+                             getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.netAmountPoints == incoming().receivedPointsToday
                            )
                          );
         allow update: if isValidId(userId) && isValidId(dayKey) && isSignedIn() && !isAppBlocked(request.auth.uid) &&
@@ -1674,7 +1743,7 @@ service cloud.firestore {
                             existsAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)) &&
                             getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.senderId == request.auth.uid &&
                             getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.receiverId == userId &&
-                            getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.amountPoints ==
+                            getAfter(/databases/$(database)/documents/point_gifts/$(incoming().lastGiftId)).data.netAmountPoints ==
                               (incoming().receivedPointsToday - existing().receivedPointsToday))
                          ) &&
                          isValidTimestamp(incoming().updatedAt);
@@ -1943,6 +2012,9 @@ service cloud.firestore {
                          'giftMaxSingleAmount', 'giftDailySendCap', 'giftDailyReceiveCap',
                          'giftCooldownSeconds', 'giftAnomalyThreshold', 'pollDefaultMaxVotes',
                          'clubCreateCost', 'clubExpandSlotCost', 'auctionMinIncrementPercent', 'activeSeasonId',
+                         'autoStabilizationEnabled', 'targetBurnRatio', 'minPriceMultiplier',
+                         'maxPriceMultiplier', 'minRewardMultiplier', 'maxRewardMultiplier',
+                         'baseP2pFeeRate', 'baseAuctionFeeRate', 'starterPriceProtection',
                          'updatedBy', 'updatedAtMs', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidEconomyConfig(incoming(), docId);
@@ -1961,10 +2033,35 @@ service cloud.firestore {
                          'giftMaxSingleAmount', 'giftDailySendCap', 'giftDailyReceiveCap',
                          'giftCooldownSeconds', 'giftAnomalyThreshold', 'pollDefaultMaxVotes',
                          'clubCreateCost', 'clubExpandSlotCost', 'auctionMinIncrementPercent', 'activeSeasonId',
+                         'autoStabilizationEnabled', 'targetBurnRatio', 'minPriceMultiplier',
+                         'maxPriceMultiplier', 'minRewardMultiplier', 'maxRewardMultiplier',
+                         'baseP2pFeeRate', 'baseAuctionFeeRate', 'starterPriceProtection',
                          'updatedBy', 'updatedAtMs', 'updatedAt'
                        ]);
 
       allow delete: if isValidId(docId) && isSuperAdmin();
+    }
+
+    // Collection: /economy_market/{docId} (Public macroeconomic snapshot cache)
+    match /economy_market/{docId} {
+      allow get: if isValidId(docId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(docId) &&
+                               docId == 'current' &&
+                               hasAdminCap('canManageEconomy') &&
+                               incoming().cpiIndexPoints is int &&
+                               incoming().priceIndexMultiplier is number &&
+                               incoming().rewardDampingMultiplier is number &&
+                               incoming().p2pTransferFeeRate is number &&
+                               incoming().auctionBuyerFeeRate is number &&
+                               incoming().burnRatio is number &&
+                               incoming().giniCoefficient is number &&
+                               incoming().topHolderShare is number &&
+                               incoming().velocityEstimate is number &&
+                               incoming().health is string &&
+                               incoming().updatedAtMs is int &&
+                               isValidTimestamp(incoming().updatedAt);
+      allow delete: if false;
     }
 
     // Collection: /global_events/{eventId}
@@ -2612,6 +2709,9 @@ service cloud.firestore {
                                incoming().title is string && incoming().title.size() >= 2 && incoming().title.size() <= 80 &&
                                incoming().rewardPoints is int && incoming().rewardPoints >= 0 && incoming().rewardPoints <= 5000 &&
                                incoming().triggerType in ['EPISODES_WATCHED', 'SERIES_COMPLETED', 'COLLECTION_SIZE', 'EVENT_PARTICIPATED', 'BADGES_EARNED', 'GIFTS_SENT', 'CLUB_JOINED'] &&
+                               incoming().get('minRankRequired', 'BRONCE') in ['BRONCE', 'PLATA', 'ORO', 'PLATINO', 'ELITE'] &&
+                               incoming().get('isPreview', false) == false &&
+                               incoming().active is bool &&
                                isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
       allow delete: if isValidId(missionId) && hasAdminCap('canManageEconomy');
     }
@@ -2627,7 +2727,8 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'giftId', 'senderId', 'senderName', 'senderHandle',
                          'receiverId', 'receiverName', 'receiverHandle', 'amountPoints',
-                         'badgeType', 'message', 'dayKey', 'flaggedAnomaly',
+                         'badgeType', 'message', 'dayKey', 'feeBurned', 'netAmountPoints',
+                         'anomalyReason', 'flaggedAnomaly',
                          'createdAtMs', 'createdAt', 'updatedAt'
                        ]) &&
                        !isAppBlocked(request.auth.uid) &&
@@ -2637,6 +2738,16 @@ service cloud.firestore {
                        incoming().receiverId is string && isValidId(incoming().receiverId) &&
                        incoming().receiverId != request.auth.uid &&
                        incoming().amountPoints is int && incoming().amountPoints >= 1 && incoming().amountPoints <= maxSingleGiftCfg() &&
+                       incoming().feeBurned is int && incoming().feeBurned >= 0 &&
+                       incoming().feeBurned < incoming().amountPoints &&
+                       incoming().netAmountPoints is int && incoming().netAmountPoints >= 1 &&
+                       incoming().netAmountPoints + incoming().feeBurned == incoming().amountPoints &&
+                       incoming().anomalyReason is string && incoming().anomalyReason.size() <= 240 &&
+                       incoming().flaggedAnomaly is bool &&
+                       (
+                         incoming().amountPoints < giftAnomalyThresholdCfg() ||
+                         incoming().flaggedAnomaly == true
+                       ) &&
                        incoming().badgeType in [
                          'RECOGNITION', 'THANK_YOU', 'MILESTONE', 'COLLECTOR_CHEER', 'SEASON_GIFT',
                          'CHEER', 'COLLECTOR_SEAL', 'EVENT_MEDAL'
@@ -2811,6 +2922,7 @@ service cloud.firestore {
                        incoming().title is string && incoming().title.size() >= 2 && incoming().title.size() <= 80 &&
                        incoming().startingBid is int && incoming().startingBid >= 1 && incoming().startingBid <= 500000 &&
                        incoming().status in ['ACTIVE', 'PAUSED', 'ENDED', 'CANCELLED'] &&
+                       incoming().get('minRankRequired', 'BRONCE') in ['BRONCE', 'PLATA', 'ORO', 'PLATINO', 'ELITE'] &&
                        isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
       allow update: if isValidId(auctionId) && isSignedIn() && (
                          hasAdminCap('canManageEconomy') ||
@@ -2821,6 +2933,7 @@ service cloud.firestore {
                           (!('sellerId' in existing()) || existing().sellerId != request.auth.uid) &&
                           existing().highestBidderId != request.auth.uid &&
                           incoming().highestBidderId == request.auth.uid &&
+                          meetsEconomyRankLifetime(request.auth.uid, existing().get('minRankRequired', 'BRONCE')) &&
                           incoming().highestBidderName is string && incoming().highestBidderName.size() <= 40 &&
                           incoming().currentBid is int && incoming().currentBid <= 500000 &&
                           incoming().bidsCount == existing().bidsCount + 1 &&
@@ -2840,6 +2953,10 @@ service cloud.firestore {
                        incoming().auctionId is string && isValidId(incoming().auctionId) &&
                        incoming().amount is int && incoming().amount >= 1 && incoming().amount <= 500000 &&
                        existsAfter(/databases/$(database)/documents/auctions/$(incoming().auctionId)) &&
+                       meetsEconomyRankLifetime(
+                         request.auth.uid,
+                         getAfter(/databases/$(database)/documents/auctions/$(incoming().auctionId)).data.get('minRankRequired', 'BRONCE')
+                       ) &&
                        getAfter(/databases/$(database)/documents/auctions/$(incoming().auctionId)).data.highestBidderId == request.auth.uid &&
                        getAfter(/databases/$(database)/documents/auctions/$(incoming().auctionId)).data.currentBid == incoming().amount &&
                        isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);

@@ -888,6 +888,15 @@
         "pointsPerCompletedTitle": { "type": "integer" },
         "pointsPerSavedTitle": { "type": "integer" },
         "dailyEarnedCap": { "type": "integer" },
+        "autoStabilizationEnabled": { "type": "boolean" },
+        "targetBurnRatio": { "type": "number", "minimum": 0.15, "maximum": 0.70 },
+        "minPriceMultiplier": { "type": "number", "minimum": 0.75, "maximum": 1.05 },
+        "maxPriceMultiplier": { "type": "number", "minimum": 1.00, "maximum": 1.75 },
+        "minRewardMultiplier": { "type": "number", "minimum": 0.50, "maximum": 1.00 },
+        "maxRewardMultiplier": { "type": "number", "minimum": 1.00, "maximum": 1.50 },
+        "baseP2pFeeRate": { "type": "number", "minimum": 0.0, "maximum": 0.20 },
+        "baseAuctionFeeRate": { "type": "number", "minimum": 0.0, "maximum": 0.15 },
+        "starterPriceProtection": { "type": "boolean" },
         "updatedBy": { "type": "string" },
         "updatedAtMs": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -1230,6 +1239,9 @@
     "/app_config/{docId}": {
       "schema": { "$ref": "#/entities/EconomyConfig" },
       "description": "Global economy parameters and anti-farming daily caps."
+    },
+    "/economy_market/{docId}": {
+      "description": "Optional public authenticated macroeconomic snapshot cache. Only 'current' is used; writes are restricted to economy administrators."
     },
     "/global_events/{eventId}": {
       "schema": { "$ref": "#/entities/GlobalEventAnnouncement" },

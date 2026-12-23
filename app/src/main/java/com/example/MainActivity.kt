@@ -172,6 +172,7 @@ private fun AppAuthGate(app: KoriAnimeApp) {
     val authStateFlow = remember(auth) { auth?.authStateFlow() ?: kotlinx.coroutines.flow.flowOf(null) }
     val currentUser by authStateFlow.collectAsStateWithLifecycle(initialValue = auth?.currentUser)
     val authSkippedState by preferences.authSkippedFlow.collectAsStateWithLifecycle(initialValue = null)
+    val suppressAutoSignIn by preferences.suppressAutoSignInFlow.collectAsStateWithLifecycle(initialValue = null)
     val user = currentUser
 
     when {
@@ -180,6 +181,7 @@ private fun AppAuthGate(app: KoriAnimeApp) {
             val coordinator = app.container.firestoreSyncCoordinator!!
             LaunchedEffect(uid) {
                 preferences.setAuthSkipped(false)
+                preferences.setSuppressAutoSignIn(false)
             }
             val cloudSessionViewModel: CloudSessionViewModel = viewModel(
                 key = uid,
@@ -207,11 +209,18 @@ private fun AppAuthGate(app: KoriAnimeApp) {
         else -> {
             AuthScreen(
                 onAuthSuccess = {
-                    scope.launch { preferences.setAuthSkipped(false) }
+                    scope.launch {
+                        preferences.setAuthSkipped(false)
+                        preferences.setSuppressAutoSignIn(false)
+                    }
                 },
                 onSkipAuth = {
-                    scope.launch { preferences.setAuthSkipped(true) }
+                    scope.launch {
+                        preferences.setAuthSkipped(true)
+                        preferences.setSuppressAutoSignIn(true)
+                    }
                 },
+                suppressAutoSignIn = suppressAutoSignIn == true,
             )
         }
     }
@@ -319,8 +328,16 @@ private fun KoriAnimeRoot(
                     scope = rootScope,
                     beforeFirebaseSignOut = {
                         app.container.preferencesRepository.setAuthSkipped(false)
+                        app.container.preferencesRepository.setSuppressAutoSignIn(true)
+                    },
+                    afterFirebaseSignOut = {
                         repository.prepareForSignOut()
                         app.container.notificationHub.clearAll()
+                    },
+                    onSignOutFailure = {
+                        rootScope.launch {
+                            app.container.preferencesRepository.setSuppressAutoSignIn(false)
+                        }
                     },
                 )
             },

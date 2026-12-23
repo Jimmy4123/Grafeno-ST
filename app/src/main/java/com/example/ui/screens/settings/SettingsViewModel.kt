@@ -116,14 +116,23 @@ class SettingsViewModel(
         }
     }
 
-    suspend fun prepareForSignOut() {
+    suspend fun markSignOutStarted() {
         repository.preferences.setAuthSkipped(false)
+        repository.preferences.setSuppressAutoSignIn(true)
+    }
+
+    suspend fun markSignOutFailed() {
+        repository.preferences.setSuppressAutoSignIn(false)
+    }
+
+    suspend fun finishSignOutCleanup() {
         repository.prepareForSignOut()
         notificationHub?.clearAll()
     }
 
     suspend fun clearSkippedAuthOnSignIn() {
         repository.preferences.setAuthSkipped(false)
+        repository.preferences.setSuppressAutoSignIn(false)
     }
 
     fun clearDeleteAccountError() {

@@ -684,6 +684,7 @@ class ProfileViewModel(
 
     suspend fun clearSkippedAuthOnSignIn() {
         preferences.setAuthSkipped(false)
+        preferences.setSuppressAutoSignIn(false)
     }
 
     fun saveProfileEdit(

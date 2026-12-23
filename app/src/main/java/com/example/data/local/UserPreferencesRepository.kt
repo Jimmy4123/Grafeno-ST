@@ -45,6 +45,7 @@ class UserPreferencesRepository(private val context: Context) {
         val LAST_ACTIVE_SCOPE = stringPreferencesKey("last_active_scope")
         val SETTINGS_UPDATED_AT_MS = longPreferencesKey("settings_updated_at_ms")
         val AUTH_SKIPPED = booleanPreferencesKey("auth_skipped")
+        val SUPPRESS_AUTO_SIGN_IN = booleanPreferencesKey("suppress_auto_sign_in")
         val PROFILE_BANNER_AUDIO_MUTED = booleanPreferencesKey("profile_banner_audio_muted")
         val LEGACY_LOCAL_PROFILE_JSON = stringPreferencesKey("local_profile_json")
         val LEGACY_LOCAL_PRESETS_JSON = stringPreferencesKey("local_presets_json")
@@ -114,6 +115,17 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun setAuthSkipped(skipped: Boolean) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.AUTH_SKIPPED] = skipped
+        }
+    }
+
+    val suppressAutoSignInFlow: Flow<Boolean> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[Keys.SUPPRESS_AUTO_SIGN_IN] ?: false
+        }
+
+    suspend fun setSuppressAutoSignIn(suppress: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SUPPRESS_AUTO_SIGN_IN] = suppress
         }
     }
 
@@ -378,6 +390,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs.remove(Keys.LAST_ACTIVE_SCOPE)
             prefs.remove(Keys.SETTINGS_UPDATED_AT_MS)
             prefs.remove(Keys.AUTH_SKIPPED)
+            prefs.remove(Keys.SUPPRESS_AUTO_SIGN_IN)
             prefs.remove(Keys.PROFILE_BANNER_AUDIO_MUTED)
             prefs.remove(Keys.giftBannerAckKey(scope))
             prefs.remove(Keys.giftBannerAckKey("guest"))

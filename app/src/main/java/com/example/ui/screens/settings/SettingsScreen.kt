@@ -422,8 +422,16 @@ fun SettingsScreen(
                                     signOutWithCleanup(
                                         credentialManager = credentialManager,
                                         scope = scope,
-                                        beforeFirebaseSignOut = { viewModel.prepareForSignOut() },
-                                        onSignOutComplete = { isSigningOut = false },
+                                        beforeFirebaseSignOut = { viewModel.markSignOutStarted() },
+                                        afterFirebaseSignOut = { viewModel.finishSignOutCleanup() },
+                                        onSignOutFailure = { error ->
+                                            settingsAuthError = error.localizedMessage
+                                                ?: "No se pudo cerrar la sesión."
+                                            scope.launch { viewModel.markSignOutFailed() }
+                                        },
+                                        onSignOutComplete = {
+                                            isSigningOut = false
+                                        },
                                     )
                                 },
                                 enabled = !isSigningOut,
