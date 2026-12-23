@@ -18,6 +18,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QuerySnapshot
 import com.google.firebase.firestore.ServerTimestamp
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -206,6 +207,25 @@ class AdminNotificationsRepository(
 ) {
     private val sharedScope = CoroutineScope(SupervisorJob() + AppDispatchers.io)
 
+    private fun parseCampaignSnapshot(snap: QuerySnapshot): List<RemoteNotificationCampaign> =
+        snap.documents
+            .mapNotNull { doc ->
+                runCatching {
+                    doc.toObject(
+                        RemoteNotificationCampaignDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    )?.toDomain()?.let { domain ->
+                        if (domain.notificationId.isBlank()) {
+                            domain.copy(notificationId = doc.id)
+                        } else {
+                            domain
+                        }
+                    }
+                }.getOrNull()
+            }
+            .filter { it.notificationId.isNotBlank() }
+            .distinctBy { it.notificationId }
+
     private val sharedBroadcastFlow: Flow<List<RemoteNotificationCampaign>> by lazy {
         flow {
             val query = db.collection(BROADCAST_COLLECTION)
@@ -213,12 +233,7 @@ class AdminNotificationsRepository(
                 .limit(25L)
             emitAll(
                 query.snapshots()
-                    .map { snap ->
-                        snap.toObjects(
-                            RemoteNotificationCampaignDoc::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                        ).map { it.toDomain() }
-                    }
+                    .map(::parseCampaignSnapshot)
                     .catch { emit(emptyList()) },
             )
         }.shareIn(
@@ -242,12 +257,7 @@ class AdminNotificationsRepository(
                 .limit(20L)
             emitAll(
                 query.snapshots()
-                    .map { snap ->
-                        snap.toObjects(
-                            RemoteNotificationCampaignDoc::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                        ).map { it.toDomain() }
-                    }
+                    .map(::parseCampaignSnapshot)
                     .catch { emit(emptyList()) },
             )
         }
@@ -259,12 +269,7 @@ class AdminNotificationsRepository(
             .limit(limitCount)
         emitAll(
             query.snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        RemoteNotificationCampaignDoc::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                    ).map { it.toDomain() }
-                }
+                .map(::parseCampaignSnapshot)
                 .catch { emit(emptyList()) },
         )
     }

@@ -348,7 +348,7 @@ private fun KoriAnimeRoot(
                 if (!popped) navigateTopRoute(action.route)
             }
             is TabSelectionAction.SwitchTab -> {
-                if (navGuard.allowNavigation("tab_${tab.name}", navController)) {
+                if (navGuard.allowNavigation("tab_${tab.name}", navController, bypassLifecycleCheck = true)) {
                     navigateTopRoute(action.route)
                 }
             }
@@ -764,11 +764,11 @@ private fun KoriAnimeRoot(
                         viewModel = adminViewModel,
                         onBack = {
                             lastAdminTab = AdminConsoleTab.EVENTS
-                            navController.popBackStack()
+                            navController.popBackStack(AdminNotificationsRoute, inclusive = true)
                         },
                         onSelectAdminTab = { tab ->
                             lastAdminTab = tab
-                            navController.popBackStack()
+                            navController.popBackStack(AdminNotificationsRoute, inclusive = true)
                         },
                     )
                 }

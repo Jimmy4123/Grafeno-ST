@@ -740,6 +740,7 @@ internal fun Modifier.dockPointerGestures(
     tabs: List<TopLevelTab>,
     vertical: Boolean,
     indicator: LiquidIndicatorState,
+    selectedIndexState: State<Int>,
     tokensState: State<AppDesignTokens>,
     hapticState: State<HapticFeedback>,
     onPressedIndexChangedState: State<(Int?) -> Unit>,
@@ -833,8 +834,23 @@ internal fun Modifier.dockPointerGestures(
                 }
                 indicator.endScrub()
                 val currentTokens = tokensState.value
-                scope.launch { indicator.animateToIndex(targetIndex, currentTokens) }
+                val currentActiveIndex = selectedIndexState.value
                 onSelectTabState.value(tabs[targetIndex])
+                if (dragging) {
+                    if (targetIndex == currentActiveIndex) {
+                        // Released on the same tab after dragging past touchSlop: settle back to center.
+                        scope.launch { indicator.animateToIndex(currentActiveIndex, currentTokens) }
+                    } else {
+                        // Wait briefly for navigation state to commit; if it didn't change, snap back
+                        // so the indicator never stays stuck on a tab that isn't actually open.
+                        scope.launch {
+                            delay(120L)
+                            if (indicator.isScrubbing == 0f && selectedIndexState.value != targetIndex) {
+                                indicator.animateToIndex(selectedIndexState.value, tokensState.value)
+                            }
+                        }
+                    }
+                }
             }
         } catch (_: CancellationException) {
             indicator.endScrub()

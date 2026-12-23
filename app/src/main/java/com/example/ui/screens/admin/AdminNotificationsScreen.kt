@@ -216,8 +216,12 @@ fun AdminNotificationsScreen(
     val lastSentAtMs by viewModel.lastNotificationSentAtMs.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
 
+    val uniqueLogs = remember(notificationLogs) {
+        notificationLogs.filter { it.notificationId.isNotBlank() }.distinctBy { it.notificationId }
+    }
+
     var nowTick by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(lastSentAtMs, notificationLogs) {
+    LaunchedEffect(lastSentAtMs) {
         while (true) {
             nowTick = System.currentTimeMillis()
             val cooldownLeft = RemoteNotificationCampaign.ADMIN_COOLDOWN_MS - (nowTick - lastSentAtMs)
@@ -237,11 +241,11 @@ fun AdminNotificationsScreen(
     val cyanAccent = KoriPalette.BadgeCyan
     val amberAccent = KoriPalette.BadgeAmber
     val primaryAccent = presetTheme.primaryAccent
-    val kpiStats = remember(notificationLogs, nowTick, emeraldAccent, cyanAccent, amberAccent, primaryAccent) {
-        val active = notificationLogs.count { it.operationalStatusAt(nowTick) == NotificationCampaignStatus.ACTIVE }
-        val scheduled = notificationLogs.count { it.operationalStatusAt(nowTick) == NotificationCampaignStatus.SCHEDULED }
-        val directs = notificationLogs.count { it.isDirect }
-        val bursts = notificationLogs.count { it.repeatCount > 1 }
+    val kpiStats = remember(uniqueLogs, nowTick, emeraldAccent, cyanAccent, amberAccent, primaryAccent) {
+        val active = uniqueLogs.count { it.operationalStatusAt(nowTick) == NotificationCampaignStatus.ACTIVE }
+        val scheduled = uniqueLogs.count { it.operationalStatusAt(nowTick) == NotificationCampaignStatus.SCHEDULED }
+        val directs = uniqueLogs.count { it.isDirect }
+        val bursts = uniqueLogs.count { it.repeatCount > 1 }
         listOf(
             AdminKpiStat("Activas", "$active", emeraldAccent),
             AdminKpiStat("Program.", "$scheduled", cyanAccent),
@@ -265,20 +269,28 @@ fun AdminNotificationsScreen(
         modifier = Modifier
             .fillMaxSize()
             .onGloballyPositioned { rootOriginInWindow = it.positionInWindow() }
-            .drawWithContent {
-                if (backdropLayer != null) {
-                    backdropLayer.record { this@drawWithContent.drawContent() }
-                    drawLayer(backdropLayer)
-                } else {
-                    drawContent()
-                }
-            }
             .testTag("admin_notifications_screen"),
     ) {
-        LazyColumn(
+        // Record only the scrollable content layer so floating glass overlays never draw
+        // into the same GraphicsLayer they are actively recording (matches AdminConsoleScreen).
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .testTag("admin_notifications_list"),
+                .then(
+                    if (backdropLayer != null) {
+                        Modifier.drawWithContent {
+                            backdropLayer.record { this@drawWithContent.drawContent() }
+                            drawLayer(backdropLayer)
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("admin_notifications_list"),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
@@ -346,7 +358,7 @@ fun AdminNotificationsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Historial de campañas (${notificationLogs.size})",
+                        text = "Historial de campañas (${uniqueLogs.size})",
                         style = MaterialTheme.typography.titleMedium,
                         color = KoriPalette.TextPrimary,
                     )
@@ -358,7 +370,7 @@ fun AdminNotificationsScreen(
                 }
             }
 
-            if (notificationLogs.isEmpty()) {
+            if (uniqueLogs.isEmpty()) {
                 item(key = "notif_history_empty") {
                     GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
                         Text(
@@ -369,7 +381,7 @@ fun AdminNotificationsScreen(
                     }
                 }
             } else {
-                items(items = notificationLogs, key = { it.notificationId }) { campaign ->
+                items(items = uniqueLogs, key = { it.notificationId }) { campaign ->
                     NotificationHistoryCard(
                         campaign = campaign,
                         status = campaign.operationalStatusAt(nowTick),
@@ -378,6 +390,7 @@ fun AdminNotificationsScreen(
                         onDelete = { viewModel.deleteNotificationCampaign(campaign) },
                     )
                 }
+            }
             }
         }
 

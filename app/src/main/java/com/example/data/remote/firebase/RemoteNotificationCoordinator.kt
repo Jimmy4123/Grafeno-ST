@@ -14,6 +14,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Coordinates real-time delivery of admin-dispatched broadcast and direct in-app notifications.
@@ -29,7 +30,7 @@ class RemoteNotificationCoordinator(
     private val notificationHub: AppNotificationHub,
     private val timeSource: () -> Long = System::currentTimeMillis,
 ) {
-    private val activeBurstJobs = mutableMapOf<String, Job>()
+    private val activeBurstJobs = ConcurrentHashMap<String, Job>()
 
     fun observeAndDispatch(
         scope: CoroutineScope,
@@ -105,8 +106,8 @@ class RemoteNotificationCoordinator(
                                     onActionTrigger = onActionTrigger,
                                 )
                             }
-                            burstJob.invokeOnCompletion { activeBurstJobs.remove(id) }
                             activeBurstJobs[id] = burstJob
+                            burstJob.invokeOnCompletion { activeBurstJobs.remove(id, burstJob) }
                         }
                     }
             } catch (e: CancellationException) {

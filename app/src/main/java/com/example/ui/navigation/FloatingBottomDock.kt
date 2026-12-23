@@ -99,6 +99,7 @@ fun FloatingBottomDock(
 
     val tabs = TopLevelTab.entries
     val selectedIndex = selectedTab.ordinal
+    val selectedIndexState = rememberUpdatedState(selectedIndex)
     val indicator = remember { LiquidIndicatorState(selectedIndex) }
     var pressedIndex by remember { mutableStateOf<Int?>(null) }
     val dockOriginState = remember { mutableStateOf(Offset.Unspecified) }
@@ -170,6 +171,7 @@ fun FloatingBottomDock(
                         tabs = tabs,
                         vertical = false,
                         indicator = indicator,
+                        selectedIndexState = selectedIndexState,
                         tokensState = tokensState,
                         hapticState = hapticState,
                         onPressedIndexChangedState = onPressedIndexChangedState,
@@ -296,6 +298,7 @@ fun FloatingBottomDock(
                             tabs = tabs,
                             vertical = false,
                             indicator = indicator,
+                            selectedIndexState = selectedIndexState,
                             tokensState = tokensState,
                             hapticState = hapticState,
                             onPressedIndexChangedState = onPressedIndexChangedState,
@@ -348,6 +351,7 @@ fun FloatingNavigationRail(
 
     val tabs = TopLevelTab.entries
     val selectedIndex = selectedTab.ordinal
+    val selectedIndexState = rememberUpdatedState(selectedIndex)
     val indicator = remember { LiquidIndicatorState(selectedIndex) }
     var pressedIndex by remember { mutableStateOf<Int?>(null) }
     val railOriginState = remember { mutableStateOf(Offset.Unspecified) }
@@ -432,6 +436,7 @@ fun FloatingNavigationRail(
                         tabs = tabs,
                         vertical = true,
                         indicator = indicator,
+                        selectedIndexState = selectedIndexState,
                         tokensState = tokensState,
                         hapticState = hapticState,
                         onPressedIndexChangedState = onPressedIndexChangedState,
