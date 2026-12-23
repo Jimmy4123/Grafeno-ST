@@ -190,6 +190,7 @@ fun ProfileHubScreen(
     var pendingPurchaseItem by remember { mutableStateOf<StoreCosmeticItem?>(null) }
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
+    val authCancelledMessage = stringResource(R.string.auth_error_cancelled)
     val isBannerAudioMutedState by viewModel.isBannerAudioMuted.collectAsStateWithLifecycle()
     val isBannerAudioMuted = isBannerAudioMutedState ?: true
 
@@ -434,7 +435,7 @@ fun ProfileHubScreen(
                                             scope = scope,
                                             onAuthCancelled = {
                                                 isSigningIn = false
-                                                authError = context.getString(R.string.auth_error_cancelled)
+                                                authError = authCancelledMessage
                                             },
                                         )
                                     },

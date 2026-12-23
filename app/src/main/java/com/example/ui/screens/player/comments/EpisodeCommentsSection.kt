@@ -61,6 +61,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -113,6 +114,7 @@ fun EpisodeCommentsSection(
 
     var isSigningIn by remember { mutableStateOf(false) }
     var signInError by remember { mutableStateOf<String?>(null) }
+    val authCancelledMessage = stringResource(R.string.auth_error_cancelled)
     var timeTick by remember { mutableLongStateOf(0L) }
     val supportsRealtimeBlur = rememberSupportsRealtimeBlur()
     val backdropLayer = if (supportsRealtimeBlur) rememberGraphicsLayer() else null
@@ -540,7 +542,7 @@ fun EpisodeCommentsSection(
                     },
                     onAuthCancelled = {
                         isSigningIn = false
-                        signInError = context.getString(R.string.auth_error_cancelled)
+                        signInError = authCancelledMessage
                     },
                     onAuthError = { msg ->
                         isSigningIn = false

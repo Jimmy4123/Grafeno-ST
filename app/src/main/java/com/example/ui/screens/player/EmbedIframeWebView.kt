@@ -535,7 +535,13 @@ fun EmbedIframeWebView(
                     bridgeSlot.listenerAttachedRef.set(false)
                     PlayerLogger.w(
                         "webview_render_gone",
-                        mapOf("didCrash" to (detail?.didCrash() == true), "attempt" to renderRecoveryCount),
+                        mapOf(
+                            "didCrash" to (
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) detail?.didCrash() == true
+                                else false
+                            ),
+                            "attempt" to renderRecoveryCount,
+                        ),
                     )
                     if (renderRecoveryCount < 2) {
                         renderRecoveryCount++

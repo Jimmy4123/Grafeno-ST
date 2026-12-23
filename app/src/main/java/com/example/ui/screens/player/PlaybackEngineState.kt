@@ -1,6 +1,7 @@
 package com.example.ui.screens.player
 
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import com.example.core.network.UrlSecurity
 
 /**
  * Contrato común del estado del motor de reproducción (ExoPlayer nativo o Iframe WebView).
@@ -21,17 +22,20 @@ data class PlaybackEngineState(
 )
 
 /**
- * Lista configurable de proveedores permitidos para conmutar de iframe a reproducción nativa.
- * Mientras el propietario no defina una allowlist restringida, conserva el comportamiento actual.
+ * Lista restringida de proveedores permitidos para conmutar de iframe a reproducción nativa.
  */
 object NativeModeAllowlist {
     @Volatile
-    var allowedHosts: Set<String>? = null
+    var allowedHosts: Set<String> = setOf(
+        "animeav1.com",
+        "pixeldrain.com",
+    )
 
     fun isAllowed(sourceUrl: String?): Boolean {
-        val allowlist = allowedHosts ?: return true
-        val host = sourceUrl?.toHttpUrlOrNull()?.host?.lowercase() ?: return false
-        return allowlist.any { allowed ->
+        val url = sourceUrl?.toHttpUrlOrNull() ?: return false
+        if (!UrlSecurity.isAllowedHttpUrl(url)) return false
+        val host = url.host.lowercase()
+        return allowedHosts.any { allowed ->
             val clean = allowed.trim().lowercase()
             host == clean || host.endsWith(".$clean")
         }
