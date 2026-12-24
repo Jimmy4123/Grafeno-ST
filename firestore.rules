@@ -100,13 +100,12 @@ service cloud.firestore {
 
     function isCommentActionBlocked(uid) {
       let banPath = /databases/$(database)/documents/user_bans/$(uid);
-      let banDoc = exists(banPath) ? get(banPath).data : null;
-      return banDoc != null &&
-             isBanDocActive(banDoc) &&
+      return exists(banPath) &&
+             isBanDocActive(get(banPath).data) &&
              (
-               banDoc.get('blockAppAccess', false) == true ||
-               banDoc.get('blockComments', false) == true ||
-               isLegacyFullBan(banDoc)
+               get(banPath).data.get('blockAppAccess', false) == true ||
+               get(banPath).data.get('blockComments', false) == true ||
+               isLegacyFullBan(get(banPath).data)
              );
     }
 

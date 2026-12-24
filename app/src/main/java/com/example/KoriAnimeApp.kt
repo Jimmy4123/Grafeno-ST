@@ -100,6 +100,7 @@ class AppContainer(application: Application) {
                 dao = database.koriDao(),
                 preferences = preferencesRepository,
                 communityRepo = commRepo,
+                context = application,
             )
         } else {
             null

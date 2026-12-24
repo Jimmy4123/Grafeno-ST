@@ -686,14 +686,14 @@ class CommunityProfileRepository(
                     }
                     tx.update(
                         profileRef,
-                        mapOf(
-                            "handle" to normalizedHandle,
-                            "handleLower" to normalizedHandle,
-                            "usernameLower" to existingProfile.usernameLower
+                        existingProfile.copy(
+                            userId = uid,
+                            handle = normalizedHandle,
+                            handleLower = normalizedHandle,
+                            usernameLower = existingProfile.usernameLower
                                 .ifBlank { cleanName.lowercase() },
-                            "updatedAtMs" to System.currentTimeMillis(),
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        ),
+                            updatedAtMs = System.currentTimeMillis(),
+                        ).let { PublicUserProfileDoc.fromDomain(it, uid).toUpdateMap() },
                     )
                     existingProfile.copy(
                         userId = uid,
@@ -781,6 +781,10 @@ class CommunityProfileRepository(
         val uid = sanitizeFirestoreDocId(userId.trim())
         if (uid.isBlank() || uid == "guest") {
             return Result.failure(IllegalArgumentException("UID inválido para actualización parcial."))
+        }
+        val authenticatedUid = auth.currentUser?.uid
+        if (authenticatedUid != uid) {
+            return Result.failure(SecurityException("No puedes modificar estadísticas públicas de otro usuario."))
         }
         val estimatedBytes = estimateFirestoreMapBytes(fields)
         if (estimatedBytes > MAX_SAFE_PROFILE_PAYLOAD_BYTES) {

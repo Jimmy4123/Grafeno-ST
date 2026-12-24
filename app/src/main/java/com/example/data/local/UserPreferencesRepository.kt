@@ -43,6 +43,7 @@ class UserPreferencesRepository(private val context: Context) {
         val DAILY_GOAL_MINUTES = intPreferencesKey("daily_goal_minutes")
         val LAST_SYNCED_UID = stringPreferencesKey("last_synced_uid")
         val LAST_ACTIVE_SCOPE = stringPreferencesKey("last_active_scope")
+        val PENDING_CLOUD_SYNC_UIDS = stringPreferencesKey("pending_cloud_sync_uids")
         val SETTINGS_UPDATED_AT_MS = longPreferencesKey("settings_updated_at_ms")
         val AUTH_SKIPPED = booleanPreferencesKey("auth_skipped")
         val SUPPRESS_AUTO_SIGN_IN = booleanPreferencesKey("suppress_auto_sign_in")
@@ -1040,6 +1041,46 @@ class UserPreferencesRepository(private val context: Context) {
                 prefs[Keys.LAST_SYNCED_UID] = uid
             }
         }
+    }
+
+    suspend fun enqueuePendingCloudSync(uid: String) {
+        if (uid.isBlank()) return
+        context.settingsDataStore.edit { prefs ->
+            val existing = prefs[Keys.PENDING_CLOUD_SYNC_UIDS]
+                ?.split(',')
+                ?.filter { it.isNotBlank() }
+                ?.toMutableSet()
+                ?: mutableSetOf()
+            existing.add(uid)
+            prefs[Keys.PENDING_CLOUD_SYNC_UIDS] = existing.joinToString(",")
+        }
+    }
+
+    suspend fun getPendingCloudSyncUids(): Set<String> =
+        context.settingsDataStore.data.first()[Keys.PENDING_CLOUD_SYNC_UIDS]
+            ?.split(',')
+            ?.filter { it.isNotBlank() }
+            ?.toSet()
+            .orEmpty()
+
+    suspend fun removePendingCloudSync(uid: String) {
+        context.settingsDataStore.edit { prefs ->
+            val remaining = prefs[Keys.PENDING_CLOUD_SYNC_UIDS]
+                ?.split(',')
+                ?.filter { it.isNotBlank() && it != uid }
+                ?.toSet()
+                .orEmpty()
+            if (remaining.isEmpty()) {
+                prefs.remove(Keys.PENDING_CLOUD_SYNC_UIDS)
+            } else {
+                prefs[Keys.PENDING_CLOUD_SYNC_UIDS] = remaining.joinToString(",")
+            }
+        }
+    }
+
+    suspend fun clearPendingCloudSync(uid: String?) {
+        if (uid.isNullOrBlank()) return
+        removePendingCloudSync(uid)
     }
 
     suspend fun getSettingsUpdatedAtMs(): Long =

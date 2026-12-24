@@ -470,6 +470,31 @@ test("PublicProfiles & PublicLibrary: public readable by guests and others; edit
     })
   );
 
+  // Owner can refresh public statistics; another account cannot
+  await assertSucceeds(
+    alicePublicRef.update({
+      savedCount: 14,
+      watchingCount: 5,
+      completedCount: 7,
+      watchedEpisodesCount: 90,
+      recentActivityTitle: "Sousou no Frieren",
+      recentActivityDetail: "Visto episodio 14",
+      totalWatchMinutes: 620,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(300),
+    })
+  );
+  await assertFails(
+    bobDb.collection("public_profiles").doc(ALICE_UID).update({
+      savedCount: 999,
+      watchingCount: 999,
+      completedCount: 999,
+      watchedEpisodesCount: 999,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(300),
+    })
+  );
+
   // Reject ghost field inside activeFrame
   const badFrame = validFrameConfig();
   badFrame.isAdminGlow = true;
