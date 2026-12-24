@@ -5,12 +5,15 @@ import com.example.modo_dex.core.DexLandscapePolicy
 import com.example.modo_dex.core.DexManualPolicy
 import com.example.modo_dex.core.DexModeConfig
 import com.example.modo_dex.core.DexModeResolver
+import com.example.modo_dex.core.DexPresentationContext
 import com.example.modo_dex.core.DexProfile
 import com.example.modo_dex.core.DexProfileOverride
 import com.example.modo_dex.core.DexSessionMode
 import com.example.modo_dex.core.PlatformEnvironment
+import com.example.modo_dex.core.SmartDexTransitionController
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -32,6 +35,19 @@ class DexModeResolverTest {
         isLandscape = true,
         widthDp = 915,
         heightDp = 412,
+    )
+
+    private val tabletLandscape = PlatformEnvironment(
+        isTelevision = false,
+        isDeskMode = false,
+        isLandscape = true,
+        widthDp = 1024,
+        heightDp = 640,
+        smallestScreenWidthDp = 640,
+        hasTouchscreen = true,
+        hasHardwareKeyboard = false,
+        hasDpadNavigation = false,
+        hasMousePointer = false,
     )
 
     private val tvEnv = PlatformEnvironment(
@@ -82,7 +98,6 @@ class DexModeResolverTest {
             DexModeConfig(autoDetectTv = true, landscapePolicy = DexLandscapePolicy.NEVER),
             tvEnv,
         )
-        assertTrue(result is DexSessionMode.Active)
         val active = result as DexSessionMode.Active
         assertEquals(DexProfile.TV_10FT, active.profile)
         assertEquals(DexActivationReason.AUTO_TV, active.reason)
@@ -94,7 +109,6 @@ class DexModeResolverTest {
             DexModeConfig(autoDetectDex = true, landscapePolicy = DexLandscapePolicy.NEVER),
             dexEnv,
         )
-        assertTrue(result is DexSessionMode.Active)
         val active = result as DexSessionMode.Active
         assertEquals(DexProfile.DEX_DESKTOP, active.profile)
         assertEquals(DexActivationReason.AUTO_DEX, active.reason)
@@ -115,47 +129,67 @@ class DexModeResolverTest {
     }
 
     @Test
-    fun `manual FORCE_ON activates even on portrait phone honoring profile override`() {
+    fun `manual FORCE_ON on portrait phone defaults to LANDSCAPE_COMPACT instead of DEX_DESKTOP`() {
         val result = DexModeResolver.resolve(
+            DexModeConfig(manualPolicy = DexManualPolicy.FORCE_ON),
+            phonePortrait,
+        ) as DexSessionMode.Active
+        assertEquals(DexProfile.LANDSCAPE_COMPACT, result.profile)
+        assertEquals(DexActivationReason.MANUAL_OVERRIDE, result.reason)
+    }
+
+    @Test
+    fun `manual FORCE_ON honors explicit profile override including LANDSCAPE_COMPACT`() {
+        val tvResult = DexModeResolver.resolve(
             DexModeConfig(
                 manualPolicy = DexManualPolicy.FORCE_ON,
                 profileOverride = DexProfileOverride.TV_10FT,
             ),
             phonePortrait,
-        )
-        val active = result as DexSessionMode.Active
-        assertEquals(DexProfile.TV_10FT, active.profile)
-        assertEquals(DexActivationReason.MANUAL_OVERRIDE, active.reason)
+        ) as DexSessionMode.Active
+        assertEquals(DexProfile.TV_10FT, tvResult.profile)
+
+        val compactResult = DexModeResolver.resolve(
+            DexModeConfig(
+                manualPolicy = DexManualPolicy.FORCE_ON,
+                profileOverride = DexProfileOverride.LANDSCAPE_COMPACT,
+            ),
+            dexEnv,
+        ) as DexSessionMode.Active
+        assertEquals(DexProfile.LANDSCAPE_COMPACT, compactResult.profile)
     }
 
     @Test
-    fun `landscape policy TABLETS_ONLY ignores compact phone but activates wide screen`() {
-        val compact = phoneLandscape.copy(widthDp = 720, heightDp = 360, smallestScreenWidthDp = 360)
-        val tablet = phoneLandscape.copy(widthDp = 1024, heightDp = 640, smallestScreenWidthDp = 640)
+    fun `landscape phone 915x412 resolves to LANDSCAPE_COMPACT and NOT DEX_DESKTOP`() {
+        val result = DexModeResolver.resolve(DexModeConfig(), phoneLandscape) as DexSessionMode.Active
+        assertEquals(DexProfile.LANDSCAPE_COMPACT, result.profile)
+        assertEquals(DexActivationReason.AUTO_LANDSCAPE, result.reason)
+    }
 
+    @Test
+    fun `landscape tablet 1024x640 resolves to DEX_DESKTOP`() {
+        val result = DexModeResolver.resolve(
+            DexModeConfig(landscapePolicy = DexLandscapePolicy.TABLETS_ONLY),
+            tabletLandscape,
+        ) as DexSessionMode.Active
+        assertEquals(DexProfile.DEX_DESKTOP, result.profile)
+        assertEquals(DexActivationReason.AUTO_LANDSCAPE, result.reason)
+    }
+
+    @Test
+    fun `landscape policy TABLETS_ONLY ignores compact phone`() {
         assertEquals(
             DexSessionMode.MobilePortrait,
-            DexModeResolver.resolve(DexModeConfig(landscapePolicy = DexLandscapePolicy.TABLETS_ONLY), compact),
+            DexModeResolver.resolve(
+                DexModeConfig(landscapePolicy = DexLandscapePolicy.TABLETS_ONLY),
+                phoneLandscape,
+            ),
         )
-        val tabletResult = DexModeResolver.resolve(
-            DexModeConfig(landscapePolicy = DexLandscapePolicy.TABLETS_ONLY),
-            tablet,
-        ) as DexSessionMode.Active
-        assertEquals(DexProfile.DEX_DESKTOP, tabletResult.profile)
     }
 
     @Test
-    fun `default config activates DeX immediately in landscape without manual settings`() {
-        val result = DexModeResolver.resolve(DexModeConfig(), phoneLandscape)
-        assertTrue(result is DexSessionMode.Active)
-        val active = result as DexSessionMode.Active
-        assertEquals(DexProfile.DEX_DESKTOP, active.profile)
-        assertEquals(DexActivationReason.AUTO_LANDSCAPE, active.reason)
-    }
-
-    @Test
-    fun `external presentation display in landscape resolves as AUTO_DEX distinctly from plain landscape`() {
-        val externalEnv = phoneLandscape.copy(hasExternalDisplay = true)
+    fun `external presentation display in landscape resolves as AUTO_DEX`() {
+        val externalEnv = tabletLandscape.copy(hasExternalDisplay = true)
         val result = DexModeResolver.resolve(DexModeConfig(), externalEnv) as DexSessionMode.Active
         assertEquals(DexProfile.DEX_DESKTOP, result.profile)
         assertEquals(DexActivationReason.AUTO_DEX, result.reason)
@@ -195,5 +229,167 @@ class DexModeResolverTest {
                 env = phoneLandscape,
             ),
         )
+    }
+
+    @Test
+    fun `fullscreen on portrait phone never triggers DeX activation even with ALWAYS_LANDSCAPE`() {
+        val defaultConfig = DexModeConfig(landscapePolicy = DexLandscapePolicy.ALWAYS_LANDSCAPE)
+        val presentation = DexPresentationContext(
+            isPlayerActive = true,
+            isPlayerFullscreen = true,
+            playerOwnsOrientation = true,
+        )
+        val resolved = DexModeResolver.resolve(
+            config = defaultConfig,
+            env = phoneLandscape,
+            presentation = presentation,
+            currentCommittedMode = DexSessionMode.MobilePortrait,
+        )
+        assertEquals(DexSessionMode.MobilePortrait, resolved)
+    }
+
+    @Test
+    fun `repeated fullscreen enter and exit cycles produce zero DeX transitions`() {
+        val config = DexModeConfig(landscapePolicy = DexLandscapePolicy.ALWAYS_LANDSCAPE)
+        val controller = SmartDexTransitionController(initialMode = DexSessionMode.MobilePortrait)
+
+        repeat(6) {
+            // Enter fullscreen -> OS rotates to landscape while player owns orientation.
+            val entered = DexModeResolver.resolve(
+                config = config,
+                env = phoneLandscape,
+                presentation = DexPresentationContext(
+                    isPlayerActive = true,
+                    isPlayerFullscreen = true,
+                    playerOwnsOrientation = true,
+                ),
+                currentCommittedMode = controller.state.value.committedMode,
+            )
+            assertNull(controller.onEnvironmentChanged(entered))
+            assertEquals(DexSessionMode.MobilePortrait, controller.state.value.committedMode)
+
+            // Exit fullscreen -> still transiently landscape while OS rotates back to portrait.
+            val exiting = DexModeResolver.resolve(
+                config = config,
+                env = phoneLandscape,
+                presentation = DexPresentationContext(
+                    isPlayerActive = true,
+                    isPlayerFullscreen = false,
+                    playerOwnsOrientation = true,
+                ),
+                currentCommittedMode = controller.state.value.committedMode,
+            )
+            assertNull(controller.onEnvironmentChanged(exiting))
+            assertEquals(DexSessionMode.MobilePortrait, controller.state.value.committedMode)
+
+            // OS finishes rotating back to portrait.
+            val settled = DexModeResolver.resolve(
+                config = config,
+                env = phonePortrait,
+                presentation = DexPresentationContext(
+                    isPlayerActive = true,
+                    isPlayerFullscreen = false,
+                    playerOwnsOrientation = false,
+                ),
+                currentCommittedMode = controller.state.value.committedMode,
+            )
+            assertNull(controller.onEnvironmentChanged(settled))
+            assertEquals(DexSessionMode.MobilePortrait, controller.state.value.committedMode)
+        }
+    }
+
+    @Test
+    fun `physical rotation during mobile playback stays in mobile player`() {
+        val resolved = DexModeResolver.resolve(
+            config = DexModeConfig(landscapePolicy = DexLandscapePolicy.ALWAYS_LANDSCAPE),
+            env = phoneLandscape,
+            presentation = DexPresentationContext(isPlayerActive = true),
+            currentCommittedMode = DexSessionMode.MobilePortrait,
+        )
+        assertEquals(DexSessionMode.MobilePortrait, resolved)
+    }
+
+    @Test
+    fun `active DeX compact mode is preserved during playback and episode changes`() {
+        val activeCompact = DexSessionMode.Active(
+            profile = DexProfile.LANDSCAPE_COMPACT,
+            reason = DexActivationReason.AUTO_LANDSCAPE,
+        )
+        val resolved = DexModeResolver.resolve(
+            config = DexModeConfig(landscapePolicy = DexLandscapePolicy.ALWAYS_LANDSCAPE),
+            env = phoneLandscape,
+            presentation = DexPresentationContext(
+                isPlayerActive = true,
+                isPlayerFullscreen = true,
+            ),
+            currentCommittedMode = activeCompact,
+        )
+        assertEquals(activeCompact, resolved)
+    }
+
+    @Test
+    fun `leaving player while transiently returning to portrait does not flash DeX`() {
+        val resolved = DexModeResolver.resolve(
+            config = DexModeConfig(landscapePolicy = DexLandscapePolicy.ALWAYS_LANDSCAPE),
+            env = phoneLandscape,
+            presentation = DexPresentationContext(
+                isPlayerActive = false,
+                isPlayerFullscreen = false,
+                playerOwnsOrientation = true,
+            ),
+            currentCommittedMode = DexSessionMode.MobilePortrait,
+        )
+        assertEquals(DexSessionMode.MobilePortrait, resolved)
+    }
+
+    @Test
+    fun `hardware TV and DeX detection remain active even during video playback`() {
+        val playbackPresentation = DexPresentationContext(
+            isPlayerActive = true,
+            isPlayerFullscreen = true,
+            isInPipMode = false,
+            playerOwnsOrientation = true,
+        )
+        val tvMode = DexModeResolver.resolve(
+            config = DexModeConfig(autoDetectTv = true),
+            env = tvEnv,
+            presentation = playbackPresentation,
+            currentCommittedMode = DexSessionMode.MobilePortrait,
+        ) as DexSessionMode.Active
+        assertEquals(DexProfile.TV_10FT, tvMode.profile)
+        assertEquals(DexActivationReason.AUTO_TV, tvMode.reason)
+
+        val dexMode = DexModeResolver.resolve(
+            config = DexModeConfig(autoDetectDex = true),
+            env = dexEnv,
+            presentation = playbackPresentation,
+            currentCommittedMode = DexSessionMode.MobilePortrait,
+        ) as DexSessionMode.Active
+        assertEquals(DexProfile.DEX_DESKTOP, dexMode.profile)
+        assertEquals(DexActivationReason.AUTO_DEX, dexMode.reason)
+    }
+
+    @Test
+    fun `manual FORCE_ON and FORCE_OFF still override playback suppression explicitly`() {
+        val playbackPresentation = DexPresentationContext(
+            isPlayerActive = true,
+            isPlayerFullscreen = true,
+            playerOwnsOrientation = true,
+        )
+        val forcedOn = DexModeResolver.resolve(
+            config = DexModeConfig(manualPolicy = DexManualPolicy.FORCE_ON),
+            env = phoneLandscape,
+            presentation = playbackPresentation,
+            currentCommittedMode = DexSessionMode.MobilePortrait,
+        ) as DexSessionMode.Active
+        assertEquals(DexActivationReason.MANUAL_OVERRIDE, forcedOn.reason)
+
+        val forcedOff = DexModeResolver.resolve(
+            config = DexModeConfig(manualPolicy = DexManualPolicy.FORCE_OFF),
+            env = phoneLandscape,
+            presentation = playbackPresentation,
+            currentCommittedMode = forcedOn,
+        )
+        assertEquals(DexSessionMode.MobilePortrait, forcedOff)
     }
 }

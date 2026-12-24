@@ -18,6 +18,10 @@ class SmartDexTransitionControllerTest {
         profile = DexProfile.DEX_DESKTOP,
         reason = DexActivationReason.MANUAL_OVERRIDE,
     )
+    private val compactMode = DexSessionMode.Active(
+        profile = DexProfile.LANDSCAPE_COMPACT,
+        reason = DexActivationReason.MANUAL_OVERRIDE,
+    )
     private val autoDexMode = DexSessionMode.Active(
         profile = DexProfile.DEX_DESKTOP,
         reason = DexActivationReason.AUTO_DEX,
@@ -46,23 +50,41 @@ class SmartDexTransitionControllerTest {
         assertTrue(controller.state.value.phase is SmartDexTransitionPhase.Exiting)
         assertFalse(controller.state.value.isDexShellMounted)
 
-        // Double tap while transitioning must be ignored
         assertNull(controller.requestManualToggle(dexMode))
         assertNull(controller.requestManualToggle(mobileMode))
 
-        // Exit completes -> mounts target shell in Loading phase
         assertTrue(controller.onExitAnimationComplete(request.epoch))
         assertTrue(controller.state.value.phase is SmartDexTransitionPhase.Loading)
         assertTrue(controller.state.value.isDexShellMounted)
 
-        // Target ready -> Entering phase
         assertTrue(controller.onTargetReady(request.epoch))
         assertTrue(controller.state.value.phase is SmartDexTransitionPhase.Entering)
 
-        // Enter completes -> Idle with no pending reconcile
         assertNull(controller.onEnterAnimationComplete(request.epoch))
         assertEquals(SmartDexTransitionPhase.Idle, controller.state.value.phase)
         assertEquals(dexMode, controller.state.value.committedMode)
+    }
+
+    @Test
+    fun `awaiting orientation phase stabilizes target profile before exiting mobile shell`() {
+        val controller = SmartDexTransitionController(initialMode = mobileMode)
+
+        val request = controller.requestManualToggle(dexMode, waitForOrientation = true)
+        assertNotNull(request)
+        assertTrue(controller.state.value.phase is SmartDexTransitionPhase.AwaitingOrientation)
+        assertFalse(controller.state.value.isDexShellMounted)
+
+        // Concurrent tap rejected during orientation wait
+        assertNull(controller.requestManualToggle(mobileMode))
+
+        // Orientation finishes and refines profile to LANDSCAPE_COMPACT
+        assertTrue(controller.onOrientationStabilized(request!!.epoch, refinedTargetMode = compactMode))
+        val exiting = controller.state.value.phase as SmartDexTransitionPhase.Exiting
+        assertEquals(compactMode, exiting.request.targetMode)
+        assertFalse(controller.state.value.isDexShellMounted)
+
+        assertTrue(controller.onExitAnimationComplete(request.epoch))
+        assertEquals(compactMode, controller.state.value.committedMode)
     }
 
     @Test
@@ -73,7 +95,6 @@ class SmartDexTransitionControllerTest {
         assertNotNull(autoReq)
         assertEquals(SmartDexTrigger.AUTO_ENVIRONMENT_CHANGE, autoReq!!.trigger)
 
-        // User rotates back to portrait mid-transition
         assertNull(controller.onEnvironmentChanged(mobileMode))
 
         assertTrue(controller.onExitAnimationComplete(autoReq.epoch))
@@ -108,10 +129,14 @@ class SmartDexTransitionControllerTest {
     @Test
     fun `dynamic subtitles reflect target environment clearly`() {
         assertEquals("Volviendo al modo móvil", SmartDexTransitionController.subtitleFor(mobileMode))
-        assertEquals("Adaptando interfaz para Android TV", SmartDexTransitionController.subtitleFor(tvMode))
+        assertEquals("Adaptando interfaz para TV", SmartDexTransitionController.subtitleFor(tvMode))
         assertEquals(
             "Activando entorno de escritorio DeX",
             SmartDexTransitionController.subtitleFor(autoDexMode),
+        )
+        assertEquals(
+            "Adaptando vista horizontal compacta",
+            SmartDexTransitionController.subtitleFor(compactMode),
         )
     }
 }

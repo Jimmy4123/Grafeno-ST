@@ -21,11 +21,20 @@ import kotlinx.coroutines.launch
  */
 object DexEntryPoint {
     @Composable
-    fun rememberRuntimeSnapshot(store: DexPreferencesStore): DexRuntimeSnapshot {
+    fun rememberRuntimeSnapshot(
+        store: DexPreferencesStore,
+        presentation: DexPresentationContext = DexPresentationContext(),
+        currentCommittedMode: DexSessionMode = DexSessionMode.MobilePortrait,
+    ): DexRuntimeSnapshot {
         val configState = store.configFlow.collectAsStateWithLifecycle(initialValue = DexModeConfig())
         val env = rememberPlatformEnvironment()
-        val sessionMode = remember(configState.value, env) {
-            DexModeResolver.resolve(configState.value, env)
+        val sessionMode = remember(configState.value, env, presentation, currentCommittedMode) {
+            DexModeResolver.resolve(
+                config = configState.value,
+                env = env,
+                presentation = presentation,
+                currentCommittedMode = currentCommittedMode,
+            )
         }
         return remember(configState.value, env, sessionMode) {
             DexRuntimeSnapshot(
@@ -44,8 +53,8 @@ object DexEntryPoint {
         onUpdateAutoDetectTv = { enabled -> scope.launch { store.updateAutoDetectTv(enabled) } },
         onUpdateAutoDetectDex = { enabled -> scope.launch { store.updateAutoDetectDex(enabled) } },
         onUpdateLandscapePolicy = { policy -> scope.launch { store.updateLandscapePolicy(policy) } },
+        onUpdateOrientationPolicy = { policy -> scope.launch { store.updateOrientationPolicy(policy) } },
         onUpdateProfileOverride = { override -> scope.launch { store.updateProfileOverride(override) } },
-        onUpdateEffectsMode = { mode -> scope.launch { store.updateEffectsMode(mode) } },
         onUpdateShowVirtualKeyboard = { show -> scope.launch { store.updateShowVirtualKeyboard(show) } },
         onResetDefaults = { scope.launch { store.resetDefaults() } },
     )
@@ -64,14 +73,16 @@ object DexEntryPoint {
             activeProfile,
             deviceProfile.tier,
             snapshot.environment.isLowRamDevice,
-            snapshot.config.effectsMode,
+            snapshot.environment.supportsRenderEffect,
+            snapshot.environment.availableRamBytes,
+            snapshot.environment.memoryClassMb,
+            snapshot.environment.refreshRateHz,
             prefersReducedMotion,
         ) {
             DexPerformancePolicy.resolve(
                 profile = activeProfile,
                 deviceTier = deviceProfile.tier,
-                isLowRamDevice = snapshot.environment.isLowRamDevice,
-                effectsMode = snapshot.config.effectsMode,
+                environment = snapshot.environment,
                 prefersReducedMotion = prefersReducedMotion,
             )
         }
@@ -82,7 +93,10 @@ object DexEntryPoint {
     }
 
     fun capabilitiesFor(snapshot: DexRuntimeSnapshot): PlatformCapabilities =
-        PlatformCapabilities.forProfile(snapshot.activeProfile ?: DexProfile.DEX_DESKTOP)
+        PlatformCapabilities.forProfile(
+            profile = snapshot.activeProfile ?: DexProfile.DEX_DESKTOP,
+            hasHardwareKeyboard = snapshot.environment.hasHardwareKeyboard,
+        )
 
     fun detectCurrentEnvironment(context: android.content.Context): PlatformEnvironment =
         DexEnvironmentDetector.detect(context)

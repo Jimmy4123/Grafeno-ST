@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Icon
@@ -70,8 +71,8 @@ private object DexTransitionTokens {
 
 /**
  * Full-screen Dark Glass + subtle violet overlay displayed strictly during Smart DeX
- * bidirectional transitions (Mobile <-> DeX / TV).
- * Respects reduced-motion and low-RAM device flags by disabling infinite ambient motion.
+ * bidirectional transitions (Mobile <-> Compact / DeX / TV), including orientation stabilization.
+ * Respects reduced-motion and low-RAM device flags by disabling infinite ambient motion and shadows.
  */
 @Composable
 fun DexTransitionOverlay(
@@ -81,33 +82,43 @@ fun DexTransitionOverlay(
     modifier: Modifier = Modifier,
 ) {
     val request = phase.activeRequest ?: return
-    val subtitle = remember(request.targetMode) {
-        SmartDexTransitionController.subtitleFor(request.targetMode)
+    val subtitle = remember(phase, request.targetMode) {
+        when (phase) {
+            is SmartDexTransitionPhase.AwaitingOrientation -> if (request.targetIsDex) {
+                "Ajustando orientación horizontal…"
+            } else {
+                "Restaurando orientación móvil…"
+            }
+            else -> SmartDexTransitionController.subtitleFor(request.targetMode)
+        }
     }
     val targetIcon = when (request.targetMode) {
         DexSessionMode.MobilePortrait -> Icons.Rounded.Smartphone
-        is DexSessionMode.Active -> if (request.targetProfile == DexProfile.TV_10FT) {
-            Icons.Rounded.Tv
-        } else {
-            Icons.Rounded.DesktopWindows
+        is DexSessionMode.Active -> when (request.targetProfile) {
+            DexProfile.TV_10FT -> Icons.Rounded.Tv
+            DexProfile.LANDSCAPE_COMPACT -> Icons.Rounded.ScreenRotation
+            else -> Icons.Rounded.DesktopWindows
         }
     }
 
     val overlayTargetAlpha = when (phase) {
         SmartDexTransitionPhase.Idle -> 0f
-        is SmartDexTransitionPhase.Exiting -> 0.96f
+        is SmartDexTransitionPhase.AwaitingOrientation -> 0.96f
+        is SmartDexTransitionPhase.Exiting -> 0.98f
         is SmartDexTransitionPhase.Loading -> 1f
         is SmartDexTransitionPhase.Entering -> 0f
     }
     val cardTargetAlpha = when (phase) {
         SmartDexTransitionPhase.Idle -> 0f
-        is SmartDexTransitionPhase.Exiting -> 0.9f
+        is SmartDexTransitionPhase.AwaitingOrientation -> 1f
+        is SmartDexTransitionPhase.Exiting -> 0.96f
         is SmartDexTransitionPhase.Loading -> 1f
         is SmartDexTransitionPhase.Entering -> 0f
     }
     val cardTargetScale = when (phase) {
         SmartDexTransitionPhase.Idle -> 0.96f
-        is SmartDexTransitionPhase.Exiting -> 0.97f
+        is SmartDexTransitionPhase.AwaitingOrientation -> 0.99f
+        is SmartDexTransitionPhase.Exiting -> 0.98f
         is SmartDexTransitionPhase.Loading -> 1f
         is SmartDexTransitionPhase.Entering -> 1.02f
     }
@@ -117,9 +128,10 @@ fun DexTransitionOverlay(
     } else {
         tween<Float>(
             durationMillis = when (phase) {
-                is SmartDexTransitionPhase.Exiting -> 220
-                is SmartDexTransitionPhase.Entering -> 260
-                else -> 180
+                is SmartDexTransitionPhase.AwaitingOrientation -> 160
+                is SmartDexTransitionPhase.Exiting -> 200
+                is SmartDexTransitionPhase.Entering -> 240
+                else -> 160
             },
             easing = FastOutSlowInEasing,
         )
@@ -208,9 +220,9 @@ fun DexTransitionOverlay(
                     scaleY = cardScale
                 },
             shape = RoundedCornerShape(28.dp),
-            color = DexTransitionTokens.GlassSurface,
+            color = if (useLoopMotion) DexTransitionTokens.GlassSurface else DexTransitionTokens.BackdropBase,
             border = BorderStroke(1.dp, DexTransitionTokens.BorderGlow),
-            shadowElevation = 24.dp,
+            shadowElevation = if (useLoopMotion) 20.dp else 0.dp,
         ) {
             Column(
                 modifier = Modifier
@@ -228,7 +240,6 @@ fun DexTransitionOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                // Soft ambient icon halo
                 Box(
                     modifier = Modifier.size(64.dp),
                     contentAlignment = Alignment.Center,
@@ -291,7 +302,6 @@ fun DexTransitionOverlay(
 
                 Spacer(Modifier.height(22.dp))
 
-                // Slim violet glass progress bar
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(0.72f)

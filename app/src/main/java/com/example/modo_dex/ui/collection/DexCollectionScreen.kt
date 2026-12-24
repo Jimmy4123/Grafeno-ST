@@ -151,8 +151,10 @@ fun DexCollectionScreen(
                 }
             }
         } else {
-            val flatHistory = state.historyGroups.flatMap { it.entries }
-            if (flatHistory.isEmpty()) {
+            val hasHistory = androidx.compose.runtime.remember(state.historyGroups) {
+                state.historyGroups.any { it.entries.isNotEmpty() }
+            }
+            if (!hasHistory) {
                 DexEmptyStateCard(
                     icon = Icons.Rounded.History,
                     title = "Sin historial reciente",

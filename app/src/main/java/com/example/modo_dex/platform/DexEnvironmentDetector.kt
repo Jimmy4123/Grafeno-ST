@@ -1,22 +1,30 @@
 package com.example.modo_dex.platform
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.app.UiModeManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.hardware.display.DisplayManager
+import android.os.Build
+import android.view.Display
 import android.view.InputDevice
+import android.view.WindowManager
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import com.example.modo_dex.core.PlatformEnvironment
 
 /**
- * Detects TV, Samsung DeX / desktop mode, and hardware input capabilities using
- * official Android configuration and system service APIs.
- * Never confuses plain landscape orientation with TV or DeX.
+ * Detects TV, Samsung DeX / desktop mode, multi-window state, real window metrics
+ * (via WindowMetrics API 30+ when available), and hardware capabilities using official
+ * Android system APIs. Never confuses plain landscape orientation with TV or DeX.
  */
 object DexEnvironmentDetector {
     private const val FEATURE_LEANBACK = "android.software.leanback"
@@ -41,6 +49,13 @@ object DexEnvironmentDetector {
         hasMousePointer: Boolean,
         hasExternalDisplay: Boolean = false,
         hasStrictTvFeature: Boolean = false,
+        isInMultiWindowMode: Boolean = false,
+        refreshRateHz: Float = 60f,
+        totalRamBytes: Long = 0L,
+        availableRamBytes: Long = 0L,
+        memoryClassMb: Int = 0,
+        cpuCores: Int = 4,
+        supportsRenderEffect: Boolean = false,
     ): PlatformEnvironment {
         val maskedConfigMode = configUiMode and Configuration.UI_MODE_TYPE_MASK
         val isTv = uiModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
@@ -53,11 +68,12 @@ object DexEnvironmentDetector {
                 maskedConfigMode == Configuration.UI_MODE_TYPE_DESK
             )
 
-        // Trust explicit OS orientation first so IME resize or split-screen height shrink
-        // on a portrait phone never misclassifies the device as landscape.
-        val isLandscape = when (orientation) {
-            Configuration.ORIENTATION_LANDSCAPE -> true
-            Configuration.ORIENTATION_PORTRAIT -> false
+        // Trust explicit OS orientation first on handhelds so IME resize or split-screen height
+        // shrink on a portrait phone never misclassifies the device as landscape.
+        val isLandscape = when {
+            isInMultiWindowMode -> screenWidthDp > screenHeightDp
+            orientation == Configuration.ORIENTATION_LANDSCAPE -> true
+            orientation == Configuration.ORIENTATION_PORTRAIT -> false
             else -> screenWidthDp > screenHeightDp
         }
 
@@ -82,6 +98,13 @@ object DexEnvironmentDetector {
             densityDpi = densityDpi,
             isLowRamDevice = isLowRamDevice,
             hasExternalDisplay = hasExternalDisplay,
+            isInMultiWindowMode = isInMultiWindowMode,
+            refreshRateHz = refreshRateHz,
+            totalRamBytes = totalRamBytes,
+            availableRamBytes = availableRamBytes,
+            memoryClassMb = memoryClassMb,
+            cpuCores = cpuCores,
+            supportsRenderEffect = supportsRenderEffect,
         )
     }
 
@@ -89,6 +112,7 @@ object DexEnvironmentDetector {
         context: Context,
         configuration: Configuration = context.resources.configuration,
     ): PlatformEnvironment {
+        val activity = context.findActivity()
         val appContext = context.applicationContext
         val pm = appContext.packageManager
         val uiModeManager = appContext.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
@@ -100,6 +124,7 @@ object DexEnvironmentDetector {
 
         val hasStrictTv = runCatching {
             pm.hasSystemFeature(FEATURE_LEANBACK_ONLY) ||
+                @Suppress("DEPRECATION")
                 pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
         }.getOrDefault(false)
 
@@ -120,19 +145,47 @@ object DexEnvironmentDetector {
         }.getOrDefault(false)
 
         val isLowRam = runCatching { am?.isLowRamDevice == true }.getOrDefault(false)
+        val memoryClassMb = runCatching { am?.memoryClass ?: 0 }.getOrDefault(0)
+        val memInfo = runCatching {
+            ActivityManager.MemoryInfo().also { am?.getMemoryInfo(it) }
+        }.getOrNull()
+        val cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
 
         val displayManager = appContext.getSystemService(DisplayManager::class.java)
         val hasExternalDisplay = runCatching {
             displayManager?.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)?.isNotEmpty() == true
         }.getOrDefault(false)
 
+        val refreshRateHz = runCatching {
+            displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate ?: 60f
+        }.getOrDefault(60f).coerceAtLeast(30f)
+
+        val isMultiWindow = runCatching {
+            activity?.isInMultiWindowMode == true
+        }.getOrDefault(false)
+
+        // Prefer real WindowMetrics bounds on API 30+ (free-form DeX, split-screen, foldables)
+        val density = context.resources.displayMetrics.density.coerceAtLeast(0.5f)
+        val (windowWidthDp, windowHeightDp) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && activity != null) {
+            runCatching {
+                val bounds = activity.getSystemService(WindowManager::class.java).currentWindowMetrics.bounds
+                val w = (bounds.width() / density).toInt()
+                val h = (bounds.height() / density).toInt()
+                if (w > 0 && h > 0) w to h else configuration.screenWidthDp to configuration.screenHeightDp
+            }.getOrDefault(configuration.screenWidthDp to configuration.screenHeightDp)
+        } else {
+            configuration.screenWidthDp to configuration.screenHeightDp
+        }
+
+        val supportsRenderEffect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isLowRam
+
         return buildEnvironment(
             uiModeType = uiModeType,
             configUiMode = configuration.uiMode,
             hasLeanbackFeature = hasLeanback,
             hasTouchscreenFeature = hasTouch,
-            screenWidthDp = configuration.screenWidthDp,
-            screenHeightDp = configuration.screenHeightDp,
+            screenWidthDp = windowWidthDp,
+            screenHeightDp = windowHeightDp,
             smallestScreenWidthDp = configuration.smallestScreenWidthDp,
             orientation = configuration.orientation,
             keyboardType = configuration.keyboard,
@@ -142,19 +195,31 @@ object DexEnvironmentDetector {
             hasMousePointer = hasMouse,
             hasExternalDisplay = hasExternalDisplay,
             hasStrictTvFeature = hasStrictTv,
+            isInMultiWindowMode = isMultiWindow,
+            refreshRateHz = refreshRateHz,
+            totalRamBytes = memInfo?.totalMem ?: 0L,
+            availableRamBytes = memInfo?.availMem ?: 0L,
+            memoryClassMb = memoryClassMb,
+            cpuCores = cpuCores,
+            supportsRenderEffect = supportsRenderEffect,
         )
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Composable
 fun rememberPlatformEnvironment(): PlatformEnvironment {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val displayChangeToken = androidx.compose.runtime.remember {
-        androidx.compose.runtime.mutableIntStateOf(0)
-    }
+    val density = LocalDensity.current
+    val displayChangeToken = remember { mutableIntStateOf(0) }
 
-    androidx.compose.runtime.DisposableEffect(context) {
+    DisposableEffect(context) {
         val displayManager = context.applicationContext.getSystemService(DisplayManager::class.java)
         val listener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) {
@@ -178,6 +243,7 @@ fun rememberPlatformEnvironment(): PlatformEnvironment {
     return remember(
         context,
         displayChangeToken.intValue,
+        density.density,
         configuration.uiMode,
         configuration.screenWidthDp,
         configuration.screenHeightDp,

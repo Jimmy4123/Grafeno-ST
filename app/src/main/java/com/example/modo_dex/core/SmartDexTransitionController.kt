@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * Origin of a Smart DeX environment transition.
  */
 enum class SmartDexTrigger {
-    /** User explicitly pressed the direct DeX / Mobile toggle button. */
+    /** User explicitly triggered activation/deactivation from Settings or direct toggle. */
     MANUAL_TOGGLE,
 
     /** Runtime orientation, screen size, DeX, external display, or TV change. */
@@ -22,6 +22,7 @@ data class SmartDexTransitionRequest(
     val epoch: Long,
     val targetMode: DexSessionMode,
     val trigger: SmartDexTrigger,
+    val awaitsOrientationStabilization: Boolean = false,
 ) {
     val targetIsDex: Boolean get() = targetMode.isActive
     val targetProfile: DexProfile? get() = (targetMode as? DexSessionMode.Active)?.profile
@@ -29,10 +30,15 @@ data class SmartDexTransitionRequest(
 
 /**
  * Explicit lifecycle phases of the Smart DeX transition sequence:
- * Idle -> Exiting -> Loading -> Entering -> Idle.
+ * Idle -> [AwaitingOrientation] -> Exiting -> Loading -> Entering -> Idle.
+ *
+ * Separating [AwaitingOrientation] prevents mounting a horizontal shell inside a
+ * portrait frame (or vice versa) and eliminates mixed-profile visual glitches.
  */
 sealed interface SmartDexTransitionPhase {
     data object Idle : SmartDexTransitionPhase
+
+    data class AwaitingOrientation(val request: SmartDexTransitionRequest) : SmartDexTransitionPhase
 
     data class Exiting(val request: SmartDexTransitionRequest) : SmartDexTransitionPhase
 
@@ -43,6 +49,7 @@ sealed interface SmartDexTransitionPhase {
     val activeRequest: SmartDexTransitionRequest?
         get() = when (this) {
             Idle -> null
+            is AwaitingOrientation -> request
             is Exiting -> request
             is Loading -> request
             is Entering -> request
@@ -59,16 +66,22 @@ data class SmartDexTransitionState(
 }
 
 /**
- * Pure, deterministic state machine coordinating bidirectional Mobile <-> DeX transitions.
+ * Pure, deterministic state machine coordinating bidirectional Mobile <-> Compact / DeX / TV transitions.
  *
  * Guarantees:
  * - Cold start commits the detected environment directly with zero intermediate screen.
  * - Rejects concurrent double-triggers while a transition is active.
+ * - Coordinates optional orientation stabilization BEFORE swapping shells.
+ * - Updates [SmartDexTransitionRequest.targetMode] cleanly when orientation stabilization resolves
+ *   a more accurate profile (e.g., portrait -> phone landscape LANDSCAPE_COMPACT).
  * - Defers mid-transition automatic orientation changes until the active transition finishes,
  *   then reconciles cleanly without leaving stale overlays or visual flashes.
  * - Supports safe lifecycle recovery so the overlay can never stay stuck.
  */
-class SmartDexTransitionController(initialMode: DexSessionMode) {
+class SmartDexTransitionController(
+    initialMode: DexSessionMode,
+    private val logger: (String) -> Unit = {},
+) {
     private var nextEpoch: Long = 1L
     private var latestObservedMode: DexSessionMode = initialMode
     private var pendingAutoReconcile: Boolean = false
@@ -80,9 +93,15 @@ class SmartDexTransitionController(initialMode: DexSessionMode) {
      * Initiates a manual bidirectional toggle if idle.
      * Returns null when ignored because another transition is already running.
      */
-    fun requestManualToggle(targetMode: DexSessionMode): SmartDexTransitionRequest? {
+    fun requestManualToggle(
+        targetMode: DexSessionMode,
+        waitForOrientation: Boolean = false,
+    ): SmartDexTransitionRequest? {
         val current = _state.value
-        if (current.phase.isTransitioning) return null
+        if (current.phase.isTransitioning) {
+            logger("ignore_manual_toggle_busy target=$targetMode phase=${current.phase}")
+            return null
+        }
         if (current.committedMode.isActive == targetMode.isActive) {
             _state.value = current.copy(committedMode = targetMode)
             return null
@@ -92,9 +111,19 @@ class SmartDexTransitionController(initialMode: DexSessionMode) {
             epoch = nextEpoch++,
             targetMode = targetMode,
             trigger = SmartDexTrigger.MANUAL_TOGGLE,
+            awaitsOrientationStabilization = waitForOrientation,
         )
         pendingAutoReconcile = false
-        _state.value = current.copy(phase = SmartDexTransitionPhase.Exiting(request))
+        val initialPhase = if (waitForOrientation) {
+            SmartDexTransitionPhase.AwaitingOrientation(request)
+        } else {
+            SmartDexTransitionPhase.Exiting(request)
+        }
+        logger(
+            "start_transition trigger=MANUAL_TOGGLE epoch=${request.epoch} " +
+                "from=${current.committedMode} to=$targetMode waitOrientation=$waitForOrientation",
+        )
+        _state.value = current.copy(phase = initialPhase)
         return request
     }
 
@@ -102,12 +131,24 @@ class SmartDexTransitionController(initialMode: DexSessionMode) {
      * Reacts to runtime environment or policy resolution updates.
      * Profile-only updates within the active DeX shell apply silently with no loading overlay.
      */
-    fun onEnvironmentChanged(latestMode: DexSessionMode): SmartDexTransitionRequest? {
+    fun onEnvironmentChanged(
+        latestMode: DexSessionMode,
+        waitForOrientation: Boolean = false,
+    ): SmartDexTransitionRequest? {
         latestObservedMode = latestMode
         val current = _state.value
 
         if (current.phase.isTransitioning) {
-            if (current.phase.activeRequest?.trigger == SmartDexTrigger.AUTO_ENVIRONMENT_CHANGE) {
+            val active = current.phase.activeRequest
+            if (current.phase is SmartDexTransitionPhase.AwaitingOrientation && active != null) {
+                // Keep the stabilized target profile fresh while waiting for rotation to finish.
+                if (latestMode.isActive == active.targetIsDex && latestMode != active.targetMode) {
+                    val refined = active.copy(targetMode = latestMode)
+                    _state.value = current.copy(phase = SmartDexTransitionPhase.AwaitingOrientation(refined))
+                }
+                return null
+            }
+            if (active?.trigger == SmartDexTrigger.AUTO_ENVIRONMENT_CHANGE) {
                 pendingAutoReconcile = true
             }
             return null
@@ -124,10 +165,45 @@ class SmartDexTransitionController(initialMode: DexSessionMode) {
             epoch = nextEpoch++,
             targetMode = latestMode,
             trigger = SmartDexTrigger.AUTO_ENVIRONMENT_CHANGE,
+            awaitsOrientationStabilization = waitForOrientation,
         )
         pendingAutoReconcile = false
-        _state.value = current.copy(phase = SmartDexTransitionPhase.Exiting(request))
+        val initialPhase = if (waitForOrientation) {
+            SmartDexTransitionPhase.AwaitingOrientation(request)
+        } else {
+            SmartDexTransitionPhase.Exiting(request)
+        }
+        logger(
+            "start_transition trigger=AUTO_ENVIRONMENT_CHANGE epoch=${request.epoch} " +
+                "from=${current.committedMode} to=$latestMode waitOrientation=$waitForOrientation",
+        )
+        _state.value = current.copy(phase = initialPhase)
         return request
+    }
+
+    /**
+     * Advances AwaitingOrientation -> Exiting once screen orientation/metrics stabilize
+     * (or when the safety timeout elapses).
+     */
+    fun onOrientationStabilized(
+        epoch: Long,
+        refinedTargetMode: DexSessionMode? = null,
+    ): Boolean {
+        val current = _state.value
+        val waiting = current.phase as? SmartDexTransitionPhase.AwaitingOrientation ?: return false
+        if (waiting.request.epoch != epoch) return false
+
+        val resolvedTarget = if (refinedTargetMode != null && refinedTargetMode.isActive == waiting.request.targetIsDex) {
+            refinedTargetMode
+        } else {
+            waiting.request.targetMode
+        }
+        val nextReq = waiting.request.copy(
+            targetMode = resolvedTarget,
+            awaitsOrientationStabilization = false,
+        )
+        _state.value = current.copy(phase = SmartDexTransitionPhase.Exiting(nextReq))
+        return true
     }
 
     /**
@@ -204,13 +280,13 @@ class SmartDexTransitionController(initialMode: DexSessionMode) {
             DexSessionMode.MobilePortrait -> "Volviendo al modo móvil"
             is DexSessionMode.Active -> when {
                 targetMode.profile == DexProfile.TV_10FT ->
-                    "Adaptando interfaz para Android TV"
+                    "Adaptando interfaz para TV"
                 targetMode.reason == DexActivationReason.AUTO_DEX ->
                     "Activando entorno de escritorio DeX"
                 targetMode.profile == DexProfile.DEX_DESKTOP ->
                     "Activando entorno de escritorio"
                 else ->
-                    "Preparando vista horizontal"
+                    "Adaptando vista horizontal compacta"
             }
         }
     }

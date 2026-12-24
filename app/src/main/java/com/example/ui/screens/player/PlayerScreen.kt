@@ -208,6 +208,7 @@ fun PlayerScreen(
     onBack: () -> Unit,
     onReportEpisode: ((episodeNumber: Int, serverName: String) -> Unit)? = null,
     onPlaybackUiModeChanged: ((isFullscreen: Boolean, isInPipMode: Boolean) -> Unit)? = null,
+    onFullscreenOrientationRequest: ((requested: Boolean) -> Unit)? = null,
     externalHudHost: (
         @Composable (
             hudState: PlayerExternalHudState,
@@ -471,11 +472,17 @@ fun PlayerScreen(
     val configuration = LocalConfiguration.current
     val isTabletWidth = configuration.smallestScreenWidthDp >= 600
     val isExternalHudActive = externalHudHost != null
-    LaunchedEffect(isFullscreen, isInPipMode, isTabletWidth, isExternalHudActive) {
+    val latestExternalHudActive by rememberUpdatedState(isExternalHudActive)
+    val latestOrientationRequest by rememberUpdatedState(onFullscreenOrientationRequest)
+    LaunchedEffect(isFullscreen, isInPipMode, isTabletWidth, isExternalHudActive, latestOrientationRequest != null) {
         val activity = context.findActivity()
         if (activity != null && !isInPipMode) {
-            if (!isExternalHudActive) {
-                activity.requestedOrientation = if (isFullscreen && !isTabletWidth) {
+            val shouldRequestLandscape = isFullscreen && !isTabletWidth && !isExternalHudActive
+            val orientationHandler = latestOrientationRequest
+            if (orientationHandler != null) {
+                orientationHandler(shouldRequestLandscape)
+            } else if (!isExternalHudActive) {
+                activity.requestedOrientation = if (shouldRequestLandscape) {
                     ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 } else {
                     ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -494,8 +501,14 @@ fun PlayerScreen(
 
     DisposableEffect(context) {
         onDispose {
+            val orientationHandler = latestOrientationRequest
+            if (orientationHandler != null) {
+                orientationHandler(false)
+            } else if (!latestExternalHudActive) {
+                context.findActivity()?.requestedOrientation =
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
             context.findActivity()?.let { act ->
-                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 WindowCompat.getInsetsController(act.window, act.window.decorView)
                     .show(WindowInsetsCompat.Type.systemBars())
             }

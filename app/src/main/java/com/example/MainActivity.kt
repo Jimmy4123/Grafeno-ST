@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -302,7 +303,91 @@ private fun KoriAnimeRoot(
     LaunchedEffect(dexStore) {
         dexStore.migrateLegacyManualOverrideIfNeeded()
     }
-    val dexSnapshot = com.example.modo_dex.core.DexEntryPoint.rememberRuntimeSnapshot(dexStore)
+    val hostActivity = appContext as? ComponentActivity
+    val orientationManager = remember {
+        com.example.modo_dex.platform.DexOrientationManager(
+            logger = { msg -> android.util.Log.d("DexCoordinator", msg) },
+        )
+    }
+    val orientationState by orientationManager.state.collectAsStateWithLifecycle()
+    var isDexPlayerActive by remember { mutableStateOf(false) }
+    var isPlayerFullscreen by remember { mutableStateOf(false) }
+    var isPlayerInPipMode by remember { mutableStateOf(false) }
+    val isMobilePlayerRouteActive = currentDest?.hasRoute<PlayerRoute>() == true
+    val initialPresentation = remember(
+        isMobilePlayerRouteActive,
+        isPlayerFullscreen,
+        isPlayerInPipMode,
+        orientationState.playerOwnsLandscape,
+    ) {
+        com.example.modo_dex.core.DexPresentationContext(
+            isPlayerActive = isMobilePlayerRouteActive,
+            isPlayerFullscreen = isPlayerFullscreen,
+            isInPipMode = isPlayerInPipMode,
+            playerOwnsOrientation = orientationState.playerOwnsLandscape,
+        )
+    }
+    val baseDexSnapshot = com.example.modo_dex.core.DexEntryPoint.rememberRuntimeSnapshot(
+        store = dexStore,
+        presentation = initialPresentation,
+    )
+    val transitionController = remember {
+        com.example.modo_dex.core.SmartDexTransitionController(
+            initialMode = baseDexSnapshot.sessionMode,
+            logger = { msg -> android.util.Log.d("DexCoordinator", msg) },
+        )
+    }
+    val transitionState by transitionController.state.collectAsStateWithLifecycle()
+    val transitionPhase = transitionState.phase
+    val isPlayerActive = if (transitionState.isDexShellMounted) {
+        isDexPlayerActive
+    } else {
+        isMobilePlayerRouteActive
+    }
+    LaunchedEffect(isPlayerActive) {
+        if (!isPlayerActive) {
+            isPlayerFullscreen = false
+            isPlayerInPipMode = false
+        }
+    }
+    LaunchedEffect(isPlayerActive, orientationState.awaitingPlayerPortraitReturn) {
+        if (!isPlayerActive && orientationState.awaitingPlayerPortraitReturn) {
+            delay(900L)
+            orientationManager.clearPendingPlayerReturn()
+        }
+    }
+    val presentationContext = remember(
+        isPlayerActive,
+        isPlayerFullscreen,
+        isPlayerInPipMode,
+        orientationState.playerOwnsLandscape,
+    ) {
+        com.example.modo_dex.core.DexPresentationContext(
+            isPlayerActive = isPlayerActive,
+            isPlayerFullscreen = isPlayerFullscreen,
+            isInPipMode = isPlayerInPipMode,
+            playerOwnsOrientation = orientationState.playerOwnsLandscape,
+        )
+    }
+    val dexSnapshot = remember(baseDexSnapshot, presentationContext, transitionState.committedMode) {
+        val resolvedMode = com.example.modo_dex.core.DexModeResolver.resolve(
+            config = baseDexSnapshot.config,
+            env = baseDexSnapshot.environment,
+            presentation = presentationContext,
+            currentCommittedMode = transitionState.committedMode,
+        )
+        baseDexSnapshot.copy(sessionMode = resolvedMode)
+    }
+    val latestDexEnvironment by rememberUpdatedState(dexSnapshot.environment)
+    val handlePlayerFullscreenOrientation: (Boolean) -> Unit = remember(hostActivity, orientationManager) {
+        { requested ->
+            orientationManager.applyPlayerFullscreen(
+                activity = hostActivity,
+                requested = requested,
+                env = latestDexEnvironment,
+            )
+        }
+    }
     val baseDexSettingsActions = remember(dexStore, rootScope) {
         com.example.modo_dex.core.DexEntryPoint.buildSettingsActions(dexStore, rootScope)
     }
@@ -316,7 +401,12 @@ private fun KoriAnimeRoot(
             },
         )
     }
-    val effectiveSnapshot = remember(dexSnapshot, sessionManualOverride) {
+    val effectiveSnapshot = remember(
+        dexSnapshot,
+        sessionManualOverride,
+        presentationContext,
+        transitionState.committedMode,
+    ) {
         val override = sessionManualOverride
         if (override == null) {
             dexSnapshot
@@ -325,6 +415,8 @@ private fun KoriAnimeRoot(
             val overriddenMode = com.example.modo_dex.core.DexModeResolver.resolve(
                 config = overriddenConfig,
                 env = dexSnapshot.environment,
+                presentation = presentationContext,
+                currentCommittedMode = transitionState.committedMode,
             )
             dexSnapshot.copy(config = overriddenConfig, sessionMode = overriddenMode)
         }
@@ -335,11 +427,6 @@ private fun KoriAnimeRoot(
     var mobileResetToHomePending by remember { mutableStateOf(false) }
     var homeFrameReadyEpoch by remember { mutableLongStateOf(0L) }
 
-    val transitionController = remember {
-        com.example.modo_dex.core.SmartDexTransitionController(initialMode = effectiveSnapshot.sessionMode)
-    }
-    val transitionState by transitionController.state.collectAsStateWithLifecycle()
-    val transitionPhase = transitionState.phase
     val isReducedMotion = tokens.reducedMotion ||
         com.example.core.device.rememberPrefersReducedMotion()
     val allowTransitionBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -351,27 +438,77 @@ private fun KoriAnimeRoot(
         !effectiveSnapshot.environment.isTelevision
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, transitionController) {
+    DisposableEffect(lifecycleOwner, transitionController, orientationManager) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 transitionController.recoverFromInterruption()
+                orientationManager.clearPendingWait()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    // Clear any temporary session override when the device physically rotates so Smart DeX resumes naturally.
-    LaunchedEffect(dexSnapshot.environment.isLandscape) {
-        if (dexSnapshot.environment.isLandscape != lastEnvIsLandscape) {
-            lastEnvIsLandscape = dexSnapshot.environment.isLandscape
-            sessionManualOverride = null
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            orientationManager.release(hostActivity)
         }
     }
 
-    // React to runtime orientation, DeX, TV, or external display changes without recreating Activity.
+    // Consume programmatic orientation changes before checking manual physical rotation.
+    LaunchedEffect(
+        dexSnapshot.environment.isLandscape,
+        dexSnapshot.environment.widthDp,
+        dexSnapshot.environment.heightDp,
+    ) {
+        val consumedByOrientationManager = orientationManager.onEnvironmentStabilized(dexSnapshot.environment)
+        if (consumedByOrientationManager) {
+            val waiting = transitionController.state.value.phase as?
+                com.example.modo_dex.core.SmartDexTransitionPhase.AwaitingOrientation
+            if (waiting != null) {
+                val refinedMode = com.example.modo_dex.core.DexModeResolver.resolve(
+                    config = effectiveSnapshot.config,
+                    env = dexSnapshot.environment,
+                    presentation = presentationContext,
+                    currentCommittedMode = transitionController.state.value.committedMode,
+                )
+                transitionController.onOrientationStabilized(
+                    epoch = waiting.request.epoch,
+                    refinedTargetMode = refinedMode,
+                )
+            }
+            lastEnvIsLandscape = dexSnapshot.environment.isLandscape
+            return@LaunchedEffect
+        }
+
+        if (dexSnapshot.environment.isLandscape != lastEnvIsLandscape) {
+            lastEnvIsLandscape = dexSnapshot.environment.isLandscape
+            if (!orientationManager.hasPendingOrientationChange &&
+                !orientationManager.isForcingLandscape &&
+                !presentationContext.suppressesAutoLandscape
+            ) {
+                sessionManualOverride = null
+            }
+        }
+    }
+
+    // React to runtime orientation, DeX, TV, or external display / Settings policy changes without recreating Activity.
     LaunchedEffect(effectiveSnapshot.sessionMode) {
-        transitionController.onEnvironmentChanged(effectiveSnapshot.sessionMode)
+        val targetIsDex = effectiveSnapshot.sessionMode.isActive
+        val wasDex = transitionController.state.value.committedMode.isActive
+        val shouldApplyOrientation = targetIsDex != wasDex &&
+            !transitionController.state.value.phase.isTransitioning
+        val waitForRotation = if (shouldApplyOrientation) {
+            orientationManager.applyForTargetMode(
+                activity = hostActivity,
+                targetIsDex = targetIsDex,
+                orientationPolicy = effectiveSnapshot.config.orientationPolicy,
+                env = effectiveSnapshot.environment,
+            )
+        } else {
+            false
+        }
+        transitionController.onEnvironmentChanged(
+            latestMode = effectiveSnapshot.sessionMode,
+            waitForOrientation = waitForRotation,
+        )
     }
 
     val triggerManualDexToggle: () -> Unit = {
@@ -403,36 +540,62 @@ private fun KoriAnimeRoot(
             com.example.modo_dex.core.DexSessionMode.MobilePortrait
         }
 
-        val started = transitionController.requestManualToggle(targetMode)
-        if (started != null) {
-            dexClassicOverlay = null
-            // Keep manual toggle strictly session-scoped so closing and reopening on a portrait
-            // phone never stays trapped in DeX/TV mode.
-            sessionManualOverride = if (nextOverride == com.example.modo_dex.core.DexManualPolicy.AUTO) {
-                null
-            } else {
-                nextOverride
-            }
-            if (targetIsDex) {
-                dexResetToHomeSignal += 1
-            } else {
-                mobileResetToHomePending = true
-                // Also clear any legacy persisted FORCE_ON in DataStore if present.
-                if (dexSnapshot.config.manualPolicy == com.example.modo_dex.core.DexManualPolicy.FORCE_ON) {
-                    rootScope.launch {
-                        dexStore.updateManualPolicy(com.example.modo_dex.core.DexManualPolicy.AUTO)
+        if (!transitionState.phase.isTransitioning) {
+            val waitForRotation = orientationManager.applyForTargetMode(
+                activity = hostActivity,
+                targetIsDex = targetIsDex,
+                orientationPolicy = dexSnapshot.config.orientationPolicy,
+                env = dexSnapshot.environment,
+            )
+            val started = transitionController.requestManualToggle(
+                targetMode = targetMode,
+                waitForOrientation = waitForRotation,
+            )
+            if (started != null) {
+                dexClassicOverlay = null
+                // Keep manual toggle session-scoped so closing and reopening on a portrait
+                // phone never stays trapped in DeX/TV mode.
+                sessionManualOverride = if (nextOverride == com.example.modo_dex.core.DexManualPolicy.AUTO) {
+                    null
+                } else {
+                    nextOverride
+                }
+                if (targetIsDex) {
+                    dexResetToHomeSignal += 1
+                } else {
+                    mobileResetToHomePending = true
+                    if (dexSnapshot.config.manualPolicy == com.example.modo_dex.core.DexManualPolicy.FORCE_ON) {
+                        rootScope.launch {
+                            dexStore.updateManualPolicy(com.example.modo_dex.core.DexManualPolicy.AUTO)
+                        }
                     }
                 }
             }
         }
     }
 
-    // Drive transition phases strictly by animation completion + real target Inicio readiness.
+    // Drive transition phases strictly by orientation stabilization + animation completion + real target Inicio readiness.
     LaunchedEffect(transitionPhase, isReducedMotion, dexSnapshot.environment.isLowRamDevice) {
         when (val phase = transitionPhase) {
             com.example.modo_dex.core.SmartDexTransitionPhase.Idle -> Unit
+            is com.example.modo_dex.core.SmartDexTransitionPhase.AwaitingOrientation -> {
+                // Safety timeout: if OS auto-rotate lock or split-screen ignores requestedOrientation,
+                // proceed smoothly and adapt to real window metrics instead of stalling.
+                delay(900L)
+                orientationManager.clearPendingWait()
+                val refinedMode = com.example.modo_dex.core.DexModeResolver.resolve(
+                    config = effectiveSnapshot.config,
+                    env = dexSnapshot.environment,
+                    presentation = presentationContext,
+                    currentCommittedMode = transitionController.state.value.committedMode,
+                )
+                transitionController.onOrientationStabilized(
+                    epoch = phase.request.epoch,
+                    refinedTargetMode = refinedMode,
+                )
+            }
             is com.example.modo_dex.core.SmartDexTransitionPhase.Exiting -> {
-                val exitMs = if (isReducedMotion || dexSnapshot.environment.isLowRamDevice) 0L else 220L
+                val exitMs = if (isReducedMotion || dexSnapshot.environment.isLowRamDevice) 0L else 200L
                 if (exitMs > 0L) delay(exitMs)
                 transitionController.onExitAnimationComplete(phase.request.epoch)
             }
@@ -453,7 +616,7 @@ private fun KoriAnimeRoot(
                 transitionController.onTargetReady(phase.request.epoch)
             }
             is com.example.modo_dex.core.SmartDexTransitionPhase.Entering -> {
-                val enterMs = if (isReducedMotion || dexSnapshot.environment.isLowRamDevice) 0L else 260L
+                val enterMs = if (isReducedMotion || dexSnapshot.environment.isLowRamDevice) 0L else 240L
                 if (enterMs > 0L) delay(enterMs)
                 transitionController.onEnterAnimationComplete(phase.request.epoch)
             }
@@ -745,13 +908,13 @@ private fun KoriAnimeRoot(
                     onExitApp = {
                         (appContext as? ComponentActivity)?.finish()
                     },
-                    onToggleToMobile = triggerManualDexToggle,
                     resetToHomeSignal = dexResetToHomeSignal,
                     onHomeReady = if (activeLoadingEpoch != null) {
                         { homeFrameReadyEpoch = activeLoadingEpoch }
                     } else {
                         null
                     },
+                    onPlayerActiveChanged = { active -> isDexPlayerActive = active },
                 )
             } else if (transitionState.isDexShellMounted && dexClassicOverlay != null) {
                 val settingsViewModel: SettingsViewModel = viewModel(
@@ -1255,11 +1418,14 @@ private fun KoriAnimeRoot(
                         viewModel = playerVm,
                         onBack = { navController.popBackStack() },
                         onPlaybackUiModeChanged = { isFullscreen, isInPipMode ->
+                            isPlayerFullscreen = isFullscreen
+                            isPlayerInPipMode = isInPipMode
                             app.container.notificationHub.setPlaybackUiMode(
                                 isFullscreen = isFullscreen,
                                 isInPipMode = isInPipMode,
                             )
                         },
+                        onFullscreenOrientationRequest = handlePlayerFullscreenOrientation,
                         onReportEpisode = { epNum, serverName ->
                             val epKey = "${route.slug}__ep_$epNum"
                             val srvSuffix = serverName.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()

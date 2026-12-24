@@ -3,7 +3,9 @@ package com.example.modo_dex.performance
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import com.example.modo_dex.core.DexEffectsMode
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.example.core.device.DeviceTier
 import com.example.modo_dex.core.DexProfile
 import com.example.ui.theme.AppDesignTokens
 
@@ -14,16 +16,16 @@ import com.example.ui.theme.AppDesignTokens
 val LocalDexBudget = staticCompositionLocalOf {
     DexPerformancePolicy.resolve(
         profile = DexProfile.TV_10FT,
-        deviceTier = com.example.core.device.DeviceTier.LOW,
+        deviceTier = DeviceTier.LOW,
         isLowRamDevice = false,
-        effectsMode = DexEffectsMode.AUTO,
         prefersReducedMotion = false,
+        supportsRenderEffect = false,
     )
 }
 
 /**
- * Resolves a translucent panel background respecting Grafeno ST visual identity
- * while avoiding expensive realtime GPU blur on constrained TV hardware.
+ * Resolves a panel background respecting Grafeno ST visual identity while disabling
+ * expensive realtime GPU blur and unnecessary alpha overdraw on low-end hardware.
  */
 @Composable
 fun dexGlassSurfaceColor(
@@ -32,10 +34,23 @@ fun dexGlassSurfaceColor(
     budget: DexPerformanceBudget = LocalDexBudget.current,
 ): Color {
     val base = if (elevated) tokens.colors.surfaceElevated else tokens.colors.surface
-    return if (budget.allowOpticalBlur) {
-        base
-    } else {
-        val fallbackBg = if (elevated) tokens.colors.surfaceContainerHigh else tokens.colors.bgMid
-        fallbackBg.copy(alpha = budget.surfaceAlphaFallback)
+    return when {
+        budget.allowOpticalBlur && budget.allowTransparency -> base
+        budget.allowTransparency -> {
+            val fallbackBg = if (elevated) tokens.colors.surfaceContainerHigh else tokens.colors.bgMid
+            fallbackBg.copy(alpha = budget.surfaceAlphaFallback)
+        }
+        else -> {
+            val opaqueBg = if (elevated) tokens.colors.surfaceContainerHigh else tokens.colors.bgMid
+            opaqueBg.copy(alpha = 1f)
+        }
     }
 }
+
+/**
+ * Returns calibrated elevation only when hardware budget allows shadows.
+ */
+fun dexShadowElevation(
+    requested: Dp,
+    budget: DexPerformanceBudget,
+): Dp = if (budget.allowShadows) requested else 0.dp

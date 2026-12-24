@@ -18,15 +18,16 @@ interface DexPlaybackLauncher {
 }
 
 /**
- * Actions invoked by the Modo DEX settings UI without exposing repository internals.
+ * Simplified settings actions exposed to Modo DEX UI.
+ * Low-level rendering/performance flags are managed automatically by hardware profiles.
  */
 data class DexSettingsActions(
     val onUpdateManualPolicy: (DexManualPolicy) -> Unit,
     val onUpdateAutoDetectTv: (Boolean) -> Unit,
     val onUpdateAutoDetectDex: (Boolean) -> Unit,
     val onUpdateLandscapePolicy: (DexLandscapePolicy) -> Unit,
+    val onUpdateOrientationPolicy: (DexOrientationPolicy) -> Unit,
     val onUpdateProfileOverride: (DexProfileOverride) -> Unit,
-    val onUpdateEffectsMode: (DexEffectsMode) -> Unit,
     val onUpdateShowVirtualKeyboard: (Boolean) -> Unit,
     val onResetDefaults: () -> Unit,
 )

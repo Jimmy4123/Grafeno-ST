@@ -89,6 +89,8 @@ fun DexDetailScreen(
     onBack: () -> Unit,
     onPlayEpisode: (slug: String, episodeNumber: Int, title: String, posterUrl: String, categoryId: Int) -> Unit,
     enableHover: Boolean,
+    useStackedLayout: Boolean = false,
+    isCompactHeight: Boolean = false,
     lastPlayedEpisodeNumber: Int? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -229,7 +231,7 @@ fun DexDetailScreen(
                     ) {
                         Surface(
                             modifier = Modifier
-                                .width(136.dp)
+                                .width(if (isCompactHeight) 104.dp else 136.dp)
                                 .aspectRatio(2f / 3f),
                             shape = RoundedCornerShape(14.dp),
                             color = tokens.colors.surfaceContainerLow,
@@ -441,7 +443,9 @@ fun DexDetailScreen(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = tokens.colors.textPrimary,
                         )
-                        val watchedCount = progressMap.values.count { it.completed }
+                        val watchedCount = remember(progressMap) {
+                            progressMap.values.count { it.completed }
+                        }
                         if (watchedCount > 0) {
                             Text(
                                 text = "$watchedCount vistos",

@@ -9,10 +9,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -81,13 +83,13 @@ fun DexShell(
     onOpenFullSettings: () -> Unit,
     onOpenAppearanceStudio: () -> Unit,
     onExitApp: () -> Unit,
-    onToggleToMobile: (() -> Unit)? = null,
     resetToHomeSignal: Int = 0,
     onHomeReady: (() -> Unit)? = null,
+    onPlayerActiveChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val repository = app.container.animeRepository
-    val capabilities = remember(snapshot.activeProfile) {
+    val capabilities = remember(snapshot.activeProfile, snapshot.environment.hasHardwareKeyboard) {
         DexEntryPoint.capabilitiesFor(snapshot)
     }
     val coordinator = rememberDexFocusCoordinator()
@@ -96,6 +98,16 @@ fun DexShell(
     var subRouteStack by remember { mutableStateOf<List<DexRoute>>(emptyList()) }
     var lastPlayedEpisodeBySlug by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     val activeSubRoute = subRouteStack.lastOrNull()
+    val isDexPlayerRouteActive = activeSubRoute is DexRoute.Player
+    val latestOnPlayerActiveChanged by rememberUpdatedState(onPlayerActiveChanged)
+    LaunchedEffect(isDexPlayerRouteActive) {
+        latestOnPlayerActiveChanged(isDexPlayerRouteActive)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            latestOnPlayerActiveChanged(false)
+        }
+    }
     var isFocusInRail by remember { mutableStateOf(false) }
     var isSearchFilterDrawerOpen by remember { mutableStateOf(false) }
 
@@ -198,12 +210,29 @@ fun DexShell(
                     .testTag("dex_shell_root"),
             ) {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val widthDp = maxWidth.value.toInt().coerceAtLeast(320)
-                    val heightDp = maxHeight.value.toInt().coerceAtLeast(240)
-                    val metrics = remember(widthDp, heightDp, capabilities.profile) {
+                    val rootWidthDp = maxWidth.value.toInt().coerceAtLeast(320)
+                    val rootHeightDp = maxHeight.value.toInt().coerceAtLeast(240)
+                    val isPlayerActive = activeSubRoute is DexRoute.Player
+                    val contentWidthDp = if (isPlayerActive) {
+                        rootWidthDp
+                    } else {
+                        (
+                            rootWidthDp -
+                                (capabilities.overscanHorizontal.value * 2f).toInt() -
+                                capabilities.recommendedSideRailWidth.value.toInt() -
+                                capabilities.railContentGap.value.toInt()
+                            ).coerceAtLeast(240)
+                    }
+                    val contentHeightDp = if (isPlayerActive) {
+                        rootHeightDp
+                    } else {
+                        (rootHeightDp - (capabilities.overscanVertical.value * 2f).toInt())
+                            .coerceAtLeast(200)
+                    }
+                    val metrics = remember(contentWidthDp, contentHeightDp, capabilities.profile) {
                         DexWindowMetrics.compute(
-                            availableWidthDp = widthDp,
-                            availableHeightDp = heightDp,
+                            availableWidthDp = contentWidthDp,
+                            availableHeightDp = contentHeightDp,
                             profile = capabilities.profile,
                         )
                     }
@@ -262,7 +291,7 @@ fun DexShell(
                             },
                         )
                     } else {
-                        // Overscan-safe frame (48dp H / 27dp V on TV, 20dp/16dp on DeX)
+                        // Adaptive safe frame (TV overscan 48×27dp, DeX 20×14dp, compact landscape 14×10dp)
                         Row(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -270,7 +299,7 @@ fun DexShell(
                                     horizontal = capabilities.overscanHorizontal,
                                     vertical = capabilities.overscanVertical,
                                 ),
-                            horizontalArrangement = Arrangement.spacedBy(20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(capabilities.railContentGap),
                         ) {
                             DexSideRail(
                                 selectedDestination = currentTopTab,
@@ -284,7 +313,7 @@ fun DexShell(
                                 onFocusInRailChanged = { focused -> isFocusInRail = focused },
                                 enableHover = capabilities.enableHoverFeedback,
                                 useTenFootScale = capabilities.useTenFootScale,
-                                onToggleToMobile = onToggleToMobile,
+                                railWidth = capabilities.recommendedSideRailWidth,
                             )
 
                             Box(
@@ -302,6 +331,8 @@ fun DexShell(
                                         DexDetailScreen(
                                             viewModel = detailVm,
                                             enableHover = capabilities.enableHoverFeedback,
+                                            useStackedLayout = metrics.useStackedLayout,
+                                            isCompactHeight = metrics.isCompactHeight,
                                             lastPlayedEpisodeNumber = lastPlayedEpisodeBySlug[sub.slug],
                                             onBack = { subRouteStack = subRouteStack.dropLast(1) },
                                             onPlayEpisode = { slug, ep, title, poster, catId ->
@@ -323,7 +354,8 @@ fun DexShell(
                                             viewModel = searchViewModel,
                                             launcher = launcher,
                                             metrics = metrics,
-                                            showVirtualKeyboard = snapshot.config.showVirtualSearchKeyboard,
+                                            showVirtualKeyboard = snapshot.config.showVirtualSearchKeyboard &&
+                                                (capabilities.defaultVirtualKeyboard || !snapshot.environment.hasHardwareKeyboard),
                                             enableHover = capabilities.enableHoverFeedback,
                                             entryFocusRequester = coordinator.contentEntryRequester,
                                             onBackHandledByDrawer = { open -> isSearchFilterDrawerOpen = open },
@@ -343,6 +375,7 @@ fun DexShell(
                                             onOpenFullSettings = onOpenFullSettings,
                                             onOpenAppearanceStudio = onOpenAppearanceStudio,
                                             enableHover = capabilities.enableHoverFeedback,
+                                            useStackedLayout = metrics.useStackedLayout,
                                             entryFocusRequester = coordinator.contentEntryRequester,
                                         )
                                     }

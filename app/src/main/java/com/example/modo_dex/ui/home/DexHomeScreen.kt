@@ -106,6 +106,9 @@ fun DexHomeScreen(
     var heroIndex by remember(state.heroItems.size) { mutableIntStateOf(0) }
     val safeHeroIndex = if (state.heroItems.isEmpty()) 0 else heroIndex.coerceIn(0, state.heroItems.lastIndex)
     val activeHero = state.heroItems.getOrNull(safeHeroIndex)
+    val gridRows = remember(state.gridItems, metrics.gridColumns) {
+        state.gridItems.chunked(metrics.gridColumns)
+    }
 
     LazyColumn(
         state = listState,
@@ -175,6 +178,9 @@ fun DexHomeScreen(
                         heroIndex = safeHeroIndex,
                         heroCount = state.heroItems.size,
                         heroHeight = metrics.heroHeight,
+                        showSynopsis = metrics.showHeroSynopsis,
+                        showPoster = metrics.showHeroPoster,
+                        isCompact = metrics.isCompactHeight,
                         enableHover = enableHover,
                         playFocusRequester = entryFocusRequester,
                         onPlay = {
@@ -236,7 +242,7 @@ fun DexHomeScreen(
                                             categoryId = item.categoryId,
                                         )
                                     },
-                                    modifier = Modifier.width(166.dp),
+                                    modifier = Modifier.width(metrics.posterCardWidth),
                                 )
                             }
                         }
@@ -282,7 +288,7 @@ fun DexHomeScreen(
                                         onClick = {
                                             launcher.openDetail(anime.slug)
                                         },
-                                        modifier = Modifier.width(166.dp),
+                                        modifier = Modifier.width(metrics.posterCardWidth),
                                     )
                                 }
                             }
@@ -319,9 +325,8 @@ fun DexHomeScreen(
                     }
                 }
             } else {
-                val rows = state.gridItems.chunked(metrics.gridColumns)
                 itemsIndexed(
-                    items = rows,
+                    items = gridRows,
                     key = { rowIndex, rowItems -> "grid_row_${rowIndex}_${rowItems.firstOrNull()?.slug.orEmpty()}" },
                     contentType = { _, _ -> "grid_row" },
                 ) { rowIndex, rowItems ->
@@ -383,6 +388,9 @@ private fun DexHeroBanner(
     heroIndex: Int,
     heroCount: Int,
     heroHeight: androidx.compose.ui.unit.Dp,
+    showSynopsis: Boolean,
+    showPoster: Boolean,
+    isCompact: Boolean,
     enableHover: Boolean,
     playFocusRequester: FocusRequester,
     onPlay: () -> Unit,
@@ -448,14 +456,17 @@ private fun DexHeroBanner(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 28.dp, vertical = 22.dp),
+                    .padding(
+                        horizontal = if (isCompact) 18.dp else 28.dp,
+                        vertical = if (isCompact) 14.dp else 22.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(28.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isCompact) 16.dp else 28.dp),
             ) {
                 // Left column: Title, compact metadata, synopsis, wrapped buttons
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 12.dp),
                 ) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -507,20 +518,20 @@ private fun DexHeroBanner(
                         text = anime.title,
                         style = MaterialTheme.typography.headlineLarge.copy(
                             fontWeight = FontWeight.Bold,
-                            fontSize = 30.sp,
-                            lineHeight = 36.sp,
+                            fontSize = if (isCompact) 21.sp else 28.sp,
+                            lineHeight = if (isCompact) 25.sp else 34.sp,
                         ),
                         color = tokens.colors.textPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
 
-                    if (anime.synopsis.isNotBlank()) {
+                    if (showSynopsis && anime.synopsis.isNotBlank()) {
                         Text(
                             text = anime.synopsis,
-                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 19.sp),
                             color = tokens.colors.textSecondary,
-                            maxLines = 3,
+                            maxLines = if (isCompact) 2 else 3,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -575,21 +586,23 @@ private fun DexHeroBanner(
                     }
                 }
 
-                // Right column: sharp unstretched 2:3 vertical poster card
-                Surface(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .aspectRatio(2f / 3f),
-                    shape = RoundedCornerShape(16.dp),
-                    color = tokens.colors.surfaceContainerLow,
-                    border = BorderStroke(1.dp, tokens.colors.borderStrong.copy(alpha = 0.7f)),
-                ) {
-                    AsyncImage(
-                        model = posterRequest,
-                        contentDescription = anime.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                if (showPoster) {
+                    // Right column: sharp unstretched 2:3 vertical poster card
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .aspectRatio(2f / 3f),
+                        shape = RoundedCornerShape(if (isCompact) 12.dp else 16.dp),
+                        color = tokens.colors.surfaceContainerLow,
+                        border = BorderStroke(1.dp, tokens.colors.borderStrong.copy(alpha = 0.7f)),
+                    ) {
+                        AsyncImage(
+                            model = posterRequest,
+                            contentDescription = anime.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             }
         }

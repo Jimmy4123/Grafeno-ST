@@ -60,7 +60,11 @@ fun Modifier.dexFocusable(
 
     val scale by animateFloatAsState(
         targetValue = targetScale,
-        animationSpec = tween(durationMillis = budget.animationDurationMs),
+        animationSpec = if (budget.animationDurationMs <= 0) {
+            androidx.compose.animation.core.snap()
+        } else {
+            tween(durationMillis = budget.animationDurationMs)
+        },
         label = "dex_focus_scale",
     )
 

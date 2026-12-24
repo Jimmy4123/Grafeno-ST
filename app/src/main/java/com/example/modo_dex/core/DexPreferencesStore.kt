@@ -29,10 +29,12 @@ class DexPreferencesStore(context: Context) {
         val AUTO_DETECT_TV = booleanPreferencesKey("dex_auto_detect_tv")
         val AUTO_DETECT_DEX = booleanPreferencesKey("dex_auto_detect_dex")
         val LANDSCAPE_POLICY = stringPreferencesKey("dex_landscape_policy")
+        val ORIENTATION_POLICY = stringPreferencesKey("dex_orientation_policy")
         val PROFILE_OVERRIDE = stringPreferencesKey("dex_profile_override")
-        val EFFECTS_MODE = stringPreferencesKey("dex_effects_mode")
         val SHOW_VIRTUAL_KEYBOARD = booleanPreferencesKey("dex_show_virtual_keyboard")
         val LEGACY_OVERRIDE_MIGRATED_V1 = booleanPreferencesKey("dex_legacy_override_migrated_v1")
+        // Legacy key removed from UI; cleaned silently on migration if present.
+        val LEGACY_EFFECTS_MODE = stringPreferencesKey("dex_effects_mode")
     }
 
     val configFlow: Flow<DexModeConfig> = appContext.dexModeDataStore.data
@@ -60,12 +62,12 @@ class DexPreferencesStore(context: Context) {
                 landscapePolicy = prefs[Keys.LANDSCAPE_POLICY]
                     ?.let { raw -> runCatching { DexLandscapePolicy.valueOf(raw) }.getOrNull() }
                     ?: DexLandscapePolicy.ALWAYS_LANDSCAPE,
+                orientationPolicy = prefs[Keys.ORIENTATION_POLICY]
+                    ?.let { raw -> runCatching { DexOrientationPolicy.valueOf(raw) }.getOrNull() }
+                    ?: DexOrientationPolicy.AUTO_LANDSCAPE,
                 profileOverride = prefs[Keys.PROFILE_OVERRIDE]
                     ?.let { raw -> runCatching { DexProfileOverride.valueOf(raw) }.getOrNull() }
                     ?: DexProfileOverride.AUTO,
-                effectsMode = prefs[Keys.EFFECTS_MODE]
-                    ?.let { raw -> runCatching { DexEffectsMode.valueOf(raw) }.getOrNull() }
-                    ?: DexEffectsMode.AUTO,
                 showVirtualSearchKeyboard = prefs[Keys.SHOW_VIRTUAL_KEYBOARD] ?: true,
             )
         }
@@ -78,8 +80,8 @@ class DexPreferencesStore(context: Context) {
     }
 
     /**
-     * One-time migration clearing stale FORCE_ON overrides from pre-Smart-DeX builds so
-     * opening the app on a portrait phone always loads the mobile experience.
+     * One-time migration clearing stale FORCE_ON overrides and retired manual effectsMode key
+     * so hardware-managed performance profiles apply cleanly.
      */
     suspend fun migrateLegacyManualOverrideIfNeeded() {
         appContext.dexModeDataStore.edit { prefs ->
@@ -89,6 +91,9 @@ class DexPreferencesStore(context: Context) {
                     prefs[Keys.MANUAL_POLICY] = DexManualPolicy.AUTO.name
                 }
                 prefs[Keys.LEGACY_OVERRIDE_MIGRATED_V1] = true
+            }
+            if (prefs.contains(Keys.LEGACY_EFFECTS_MODE)) {
+                prefs.remove(Keys.LEGACY_EFFECTS_MODE)
             }
         }
     }
@@ -105,12 +110,12 @@ class DexPreferencesStore(context: Context) {
         appContext.dexModeDataStore.edit { it[Keys.LANDSCAPE_POLICY] = policy.name }
     }
 
-    suspend fun updateProfileOverride(override: DexProfileOverride) {
-        appContext.dexModeDataStore.edit { it[Keys.PROFILE_OVERRIDE] = override.name }
+    suspend fun updateOrientationPolicy(policy: DexOrientationPolicy) {
+        appContext.dexModeDataStore.edit { it[Keys.ORIENTATION_POLICY] = policy.name }
     }
 
-    suspend fun updateEffectsMode(mode: DexEffectsMode) {
-        appContext.dexModeDataStore.edit { it[Keys.EFFECTS_MODE] = mode.name }
+    suspend fun updateProfileOverride(override: DexProfileOverride) {
+        appContext.dexModeDataStore.edit { it[Keys.PROFILE_OVERRIDE] = override.name }
     }
 
     suspend fun updateShowVirtualKeyboard(show: Boolean) {

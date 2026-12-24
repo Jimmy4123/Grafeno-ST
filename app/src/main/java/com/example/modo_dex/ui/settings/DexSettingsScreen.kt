@@ -3,6 +3,8 @@ package com.example.modo_dex.ui.settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,13 +17,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -34,17 +37,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.example.modo_dex.core.DexActivationReason
-import com.example.modo_dex.core.DexEffectsMode
 import com.example.modo_dex.core.DexLandscapePolicy
 import com.example.modo_dex.core.DexManualPolicy
+import com.example.modo_dex.core.DexOrientationPolicy
+import com.example.modo_dex.core.DexProfile
 import com.example.modo_dex.core.DexProfileOverride
 import com.example.modo_dex.core.DexRuntimeSnapshot
 import com.example.modo_dex.core.DexSessionMode
@@ -58,9 +59,12 @@ import com.example.modo_dex.ui.components.DexGlassPanel
 import com.example.ui.theme.LocalAppDesign
 
 /**
- * Dedicated 2-column D-pad-friendly Settings view for Modo DEX.
- * Also allows opening the classic vertical settings screen for account/server/appearance tasks.
+ * Simplified, autonomous Settings screen for Modo DEX.
+ * Exposes only meaningful user choices (activation, detection, orientation preference,
+ * environment profile, virtual keyboard) and presents a clean, human-readable status card.
+ * Internal rendering/memory/blur parameters are governed automatically by hardware profiles.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DexSettingsScreen(
     snapshot: DexRuntimeSnapshot,
@@ -69,6 +73,7 @@ fun DexSettingsScreen(
     onOpenAppearanceStudio: () -> Unit,
     enableHover: Boolean,
     entryFocusRequester: FocusRequester,
+    useStackedLayout: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalAppDesign.current
@@ -76,259 +81,502 @@ fun DexSettingsScreen(
     val config = snapshot.config
     val env = snapshot.environment
 
-    val statusText = when (val mode = snapshot.sessionMode) {
-        is DexSessionMode.Active -> "${mode.profile.name} • ${mode.reason.label}"
-        DexSessionMode.MobilePortrait -> "Inactivo (vista móvil vertical)"
-    }
-
-    Row(
-        modifier = modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        // Left column: live diagnostics + quick links
-        LazyColumn(
-            modifier = Modifier
-                .weight(0.36f),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            contentPadding = PaddingValues(bottom = 24.dp),
-        ) {
-            item {
+    val headerBlock: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column {
                 Text(
                     text = "Ajustes",
                     style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                     color = tokens.colors.textPrimary,
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "Modo DEX y experiencia horizontal / TV",
+                    text = "Modo DEX, TV y adaptación de pantalla",
                     style = MaterialTheme.typography.bodyMedium,
                     color = tokens.colors.textSecondary,
                 )
             }
 
-            item {
-                DexGlassPanel(elevated = true) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (env.isTelevision) Icons.Rounded.Tv else Icons.Rounded.DesktopWindows,
-                                contentDescription = null,
-                                tint = tokens.colors.primaryAccent,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = "Estado actual",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = tokens.colors.textPrimary,
-                            )
-                        }
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                            color = tokens.colors.primaryAccent,
-                        )
-                        Text(
-                            text = "Entorno: TV=${if (env.isTelevision) "Sí" else "No"} • " +
-                                "DeX=${if (env.isDeskMode) "Sí" else "No"} • " +
-                                "Horiz=${if (env.isLandscape) "Sí" else "No"} • " +
-                                "Ext=${if (env.hasExternalDisplay) "Sí" else "No"} • " +
-                                "Ventana=${env.widthDp}×${env.heightDp} dp",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tokens.colors.textSecondary,
-                        )
-                        Text(
-                            text = "Perfil rendimiento: ${budget.tier.name} • Blur=${if (budget.allowOpticalBlur) "On" else "Off"} • " +
-                                "Cap=${budget.maxVideoHeightPx?.let { "${it}p" } ?: "Auto"}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tokens.colors.textMuted,
-                        )
-                    }
-                }
-            }
+            DexEnvironmentStatusCard(
+                snapshot = snapshot,
+                tierName = budget.tier.displayName,
+                tierSummary = budget.tier.summary,
+            )
 
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    DexActionButton(
-                        label = "Apariencia y estilos",
-                        icon = Icons.Rounded.Palette,
-                        onClick = onOpenAppearanceStudio,
-                        enableHover = enableHover,
-                        testTag = "dex_settings_open_appearance",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    DexActionButton(
-                        label = "Todos los ajustes",
-                        icon = Icons.Rounded.Settings,
-                        onClick = onOpenFullSettings,
-                        enableHover = enableHover,
-                        testTag = "dex_settings_open_full",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    DexActionButton(
-                        label = "Restablecer Modo DEX",
-                        icon = Icons.Rounded.RestartAlt,
-                        onClick = actions.onResetDefaults,
-                        enableHover = enableHover,
-                        testTag = "dex_settings_reset",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DexActionButton(
+                    label = "Apariencia y estilos",
+                    icon = Icons.Rounded.Palette,
+                    onClick = onOpenAppearanceStudio,
+                    enableHover = enableHover,
+                    testTag = "dex_settings_open_appearance",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                DexActionButton(
+                    label = "Todos los ajustes",
+                    icon = Icons.Rounded.Settings,
+                    onClick = onOpenFullSettings,
+                    enableHover = enableHover,
+                    testTag = "dex_settings_open_full",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                DexActionButton(
+                    label = "Restablecer Modo DEX",
+                    icon = Icons.Rounded.RestartAlt,
+                    onClick = actions.onResetDefaults,
+                    enableHover = enableHover,
+                    testTag = "dex_settings_reset",
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
+    }
 
-        // Right column: interactive Modo DEX controls
+    if (useStackedLayout) {
         LazyColumn(
-            modifier = Modifier.weight(0.64f),
+            modifier = modifier
+                .fillMaxSize()
+                .testTag("dex_settings_screen"),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             contentPadding = PaddingValues(bottom = 28.dp),
         ) {
-            item {
-                DexGlassPanel {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = "Activación",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = tokens.colors.textPrimary,
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            DexManualPolicy.entries.forEachIndexed { idx, policy ->
-                                DexFilterPill(
-                                    label = policy.label,
-                                    selected = config.manualPolicy == policy,
-                                    enableHover = enableHover,
-                                    testTag = "dex_manual_${policy.name.lowercase()}",
-                                    onClick = { actions.onUpdateManualPolicy(policy) },
-                                    modifier = if (idx == 0) {
-                                        Modifier.focusRequester(entryFocusRequester)
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                            }
-                        }
-                        Text(
-                            text = config.manualPolicy.description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tokens.colors.textSecondary,
-                        )
-                    }
-                }
+            item(key = "header") { headerBlock() }
+            item(key = "activation") {
+                ActivationCard(config.manualPolicy, enableHover, entryFocusRequester, actions.onUpdateManualPolicy)
+            }
+            item(key = "detection") {
+                DetectionCard(
+                    autoDetectTv = config.autoDetectTv,
+                    autoDetectDex = config.autoDetectDex,
+                    enableHover = enableHover,
+                    onToggleTv = { actions.onUpdateAutoDetectTv(!config.autoDetectTv) },
+                    onToggleDex = { actions.onUpdateAutoDetectDex(!config.autoDetectDex) },
+                )
+            }
+            item(key = "orientation") {
+                OrientationCard(
+                    orientationPolicy = config.orientationPolicy,
+                    landscapePolicy = config.landscapePolicy,
+                    isSystemManaged = env.isOrientationManagedBySystem,
+                    enableHover = enableHover,
+                    onUpdateOrientation = actions.onUpdateOrientationPolicy,
+                    onUpdateLandscape = actions.onUpdateLandscapePolicy,
+                )
+            }
+            item(key = "profile") {
+                ProfileCard(
+                    profileOverride = config.profileOverride,
+                    enableHover = enableHover,
+                    onUpdateProfile = actions.onUpdateProfileOverride,
+                )
+            }
+            item(key = "preferences") {
+                InputPreferencesCard(
+                    showVirtualKeyboard = config.showVirtualSearchKeyboard,
+                    enableHover = enableHover,
+                    onToggleKeyboard = { actions.onUpdateShowVirtualKeyboard(!config.showVirtualSearchKeyboard) },
+                )
+            }
+        }
+    } else {
+        Row(
+            modifier = modifier
+                .fillMaxSize()
+                .testTag("dex_settings_screen"),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            LazyColumn(
+                modifier = Modifier.weight(0.35f),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(bottom = 24.dp),
+            ) {
+                item(key = "header") { headerBlock() }
             }
 
-            item {
-                DexGlassPanel {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = "Detección automática",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = tokens.colors.textPrimary,
-                        )
-                        DexToggleRow(
-                            icon = Icons.Rounded.Tv,
-                            title = "Detectar Android TV / Google TV",
-                            subtitle = "Activa perfil 10 pies con márgenes de overscan y D-pad.",
-                            checked = config.autoDetectTv,
-                            enableHover = enableHover,
-                            testTag = "dex_toggle_auto_tv",
-                            onToggle = { actions.onUpdateAutoDetectTv(!config.autoDetectTv) },
-                        )
-                        DexToggleRow(
-                            icon = Icons.Rounded.DesktopWindows,
-                            title = "Detectar Samsung DeX / Escritorio",
-                            subtitle = "Activa perfil de escritorio con hover y atajos de teclado.",
-                            checked = config.autoDetectDex,
-                            enableHover = enableHover,
-                            testTag = "dex_toggle_auto_dex",
-                            onToggle = { actions.onUpdateAutoDetectDex(!config.autoDetectDex) },
-                        )
-                        DexToggleRow(
-                            icon = Icons.Rounded.Keyboard,
-                            title = "Teclado virtual en Buscador TV",
-                            subtitle = "Muestra un teclado en pantalla navegable con control remoto.",
-                            checked = config.showVirtualSearchKeyboard,
-                            enableHover = enableHover,
-                            testTag = "dex_toggle_virtual_kb",
-                            onToggle = {
-                                actions.onUpdateShowVirtualKeyboard(!config.showVirtualSearchKeyboard)
-                            },
-                        )
-                    }
+            LazyColumn(
+                modifier = Modifier.weight(0.65f),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(bottom = 28.dp),
+            ) {
+                item(key = "activation") {
+                    ActivationCard(config.manualPolicy, enableHover, entryFocusRequester, actions.onUpdateManualPolicy)
                 }
-            }
-
-            item {
-                DexGlassPanel {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = "Adaptar en orientación horizontal",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = tokens.colors.textPrimary,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            DexLandscapePolicy.entries.forEach { policy ->
-                                DexFilterPill(
-                                    label = policy.label,
-                                    selected = config.landscapePolicy == policy,
-                                    enableHover = enableHover,
-                                    testTag = "dex_landscape_${policy.name.lowercase()}",
-                                    onClick = { actions.onUpdateLandscapePolicy(policy) },
-                                )
-                            }
-                        }
-                        Text(
-                            text = config.landscapePolicy.description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tokens.colors.textSecondary,
-                        )
-                    }
+                item(key = "detection") {
+                    DetectionCard(
+                        autoDetectTv = config.autoDetectTv,
+                        autoDetectDex = config.autoDetectDex,
+                        enableHover = enableHover,
+                        onToggleTv = { actions.onUpdateAutoDetectTv(!config.autoDetectTv) },
+                        onToggleDex = { actions.onUpdateAutoDetectDex(!config.autoDetectDex) },
+                    )
                 }
-            }
-
-            item {
-                DexGlassPanel {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = "Perfil visual y rendimiento",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = tokens.colors.textPrimary,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            DexProfileOverride.entries.forEach { profile ->
-                                DexFilterPill(
-                                    label = profile.label,
-                                    selected = config.profileOverride == profile,
-                                    enableHover = enableHover,
-                                    testTag = "dex_profile_${profile.name.lowercase()}",
-                                    onClick = { actions.onUpdateProfileOverride(profile) },
-                                )
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            DexEffectsMode.entries.forEach { mode ->
-                                DexFilterPill(
-                                    label = mode.label,
-                                    selected = config.effectsMode == mode,
-                                    enableHover = enableHover,
-                                    testTag = "dex_effects_${mode.name.lowercase()}",
-                                    onClick = { actions.onUpdateEffectsMode(mode) },
-                                )
-                            }
-                        }
-                    }
+                item(key = "orientation") {
+                    OrientationCard(
+                        orientationPolicy = config.orientationPolicy,
+                        landscapePolicy = config.landscapePolicy,
+                        isSystemManaged = env.isOrientationManagedBySystem,
+                        enableHover = enableHover,
+                        onUpdateOrientation = actions.onUpdateOrientationPolicy,
+                        onUpdateLandscape = actions.onUpdateLandscapePolicy,
+                    )
+                }
+                item(key = "profile") {
+                    ProfileCard(
+                        profileOverride = config.profileOverride,
+                        enableHover = enableHover,
+                        onUpdateProfile = actions.onUpdateProfileOverride,
+                    )
+                }
+                item(key = "preferences") {
+                    InputPreferencesCard(
+                        showVirtualKeyboard = config.showVirtualSearchKeyboard,
+                        enableHover = enableHover,
+                        onToggleKeyboard = { actions.onUpdateShowVirtualKeyboard(!config.showVirtualSearchKeyboard) },
+                    )
                 }
             }
         }
     }
 }
 
+@Composable
+private fun DexEnvironmentStatusCard(
+    snapshot: DexRuntimeSnapshot,
+    tierName: String,
+    tierSummary: String,
+) {
+    val tokens = LocalAppDesign.current
+    val env = snapshot.environment
+    val mode = snapshot.sessionMode
+
+    val activeIcon = when (mode) {
+        DexSessionMode.MobilePortrait -> Icons.Rounded.Smartphone
+        is DexSessionMode.Active -> when (mode.profile) {
+            DexProfile.TV_10FT -> Icons.Rounded.Tv
+            DexProfile.DEX_DESKTOP -> Icons.Rounded.DesktopWindows
+            DexProfile.LANDSCAPE_COMPACT -> Icons.Rounded.ScreenRotation
+        }
+    }
+    val activeTitle = when (mode) {
+        DexSessionMode.MobilePortrait -> "Experiencia móvil"
+        is DexSessionMode.Active -> mode.profile.displayName
+    }
+    val activeReason = when (mode) {
+        DexSessionMode.MobilePortrait -> "Vista vertical activa en este dispositivo"
+        is DexSessionMode.Active -> mode.reason.label
+    }
+
+    DexGlassPanel(elevated = true) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = tokens.colors.primaryAccent.copy(alpha = 0.16f),
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = activeIcon,
+                            contentDescription = null,
+                            tint = tokens.colors.primaryAccent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = activeTitle,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = tokens.colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = activeReason,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.colors.primaryAccent,
+                        maxLines = 2,
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = tokens.colors.surfaceContainerLow.copy(alpha = 0.55f),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "${env.aspectRatioLabel} • ${env.widthDp}×${env.heightDp} dp",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = tokens.colors.textPrimary,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Speed,
+                            contentDescription = null,
+                            tint = tokens.colors.textSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Rendimiento automático: $tierName",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.colors.textSecondary,
+                        )
+                    }
+                    Text(
+                        text = tierSummary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.colors.textMuted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ActivationCard(
+    manualPolicy: DexManualPolicy,
+    enableHover: Boolean,
+    entryFocusRequester: FocusRequester,
+    onUpdateManualPolicy: (DexManualPolicy) -> Unit,
+) {
+    val tokens = LocalAppDesign.current
+    DexGlassPanel {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "Activación",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = tokens.colors.textPrimary,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DexManualPolicy.entries.forEachIndexed { idx, policy ->
+                    DexFilterPill(
+                        label = policy.label,
+                        selected = manualPolicy == policy,
+                        enableHover = enableHover,
+                        testTag = "dex_manual_${policy.name.lowercase()}",
+                        onClick = { onUpdateManualPolicy(policy) },
+                        modifier = if (idx == 0) {
+                            Modifier.focusRequester(entryFocusRequester)
+                        } else {
+                            Modifier
+                        },
+                    )
+                }
+            }
+            Text(
+                text = manualPolicy.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.colors.textSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetectionCard(
+    autoDetectTv: Boolean,
+    autoDetectDex: Boolean,
+    enableHover: Boolean,
+    onToggleTv: () -> Unit,
+    onToggleDex: () -> Unit,
+) {
+    val tokens = LocalAppDesign.current
+    DexGlassPanel {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "Detección automática",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = tokens.colors.textPrimary,
+            )
+            DexToggleRow(
+                icon = Icons.Rounded.Tv,
+                title = "Android TV / Google TV",
+                subtitle = "Aplica el perfil de TV con márgenes seguros y control remoto.",
+                checked = autoDetectTv,
+                enableHover = enableHover,
+                testTag = "dex_toggle_auto_tv",
+                onToggle = onToggleTv,
+            )
+            DexToggleRow(
+                icon = Icons.Rounded.DesktopWindows,
+                title = "Samsung DeX / Escritorio",
+                subtitle = "Aplica el perfil de escritorio con ventanas, ratón y teclado.",
+                checked = autoDetectDex,
+                enableHover = enableHover,
+                testTag = "dex_toggle_auto_dex",
+                onToggle = onToggleDex,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OrientationCard(
+    orientationPolicy: DexOrientationPolicy,
+    landscapePolicy: DexLandscapePolicy,
+    isSystemManaged: Boolean,
+    enableHover: Boolean,
+    onUpdateOrientation: (DexOrientationPolicy) -> Unit,
+    onUpdateLandscape: (DexLandscapePolicy) -> Unit,
+) {
+    val tokens = LocalAppDesign.current
+    DexGlassPanel {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                text = "Orientación",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = tokens.colors.textPrimary,
+            )
+            if (!isSystemManaged) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Al activar Modo DEX",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = tokens.colors.textSecondary,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DexOrientationPolicy.entries.forEach { policy ->
+                            DexFilterPill(
+                                label = policy.label,
+                                selected = orientationPolicy == policy,
+                                enableHover = enableHover,
+                                testTag = "dex_orientation_${policy.name.lowercase()}",
+                                onClick = { onUpdateOrientation(policy) },
+                            )
+                        }
+                    }
+                    Text(
+                        text = orientationPolicy.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.colors.textSecondary,
+                    )
+                }
+            } else {
+                Text(
+                    text = "La orientación de ventana la administra el sistema en este entorno.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.colors.textSecondary,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Activación al girar a horizontal",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = tokens.colors.textSecondary,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DexLandscapePolicy.entries.forEach { policy ->
+                        DexFilterPill(
+                            label = policy.label,
+                            selected = landscapePolicy == policy,
+                            enableHover = enableHover,
+                            testTag = "dex_landscape_${policy.name.lowercase()}",
+                            onClick = { onUpdateLandscape(policy) },
+                        )
+                    }
+                }
+                Text(
+                    text = landscapePolicy.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.colors.textSecondary,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProfileCard(
+    profileOverride: DexProfileOverride,
+    enableHover: Boolean,
+    onUpdateProfile: (DexProfileOverride) -> Unit,
+) {
+    val tokens = LocalAppDesign.current
+    DexGlassPanel {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "Perfil de entorno",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = tokens.colors.textPrimary,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DexProfileOverride.entries.forEach { profile ->
+                    DexFilterPill(
+                        label = profile.label,
+                        selected = profileOverride == profile,
+                        enableHover = enableHover,
+                        testTag = "dex_profile_${profile.name.lowercase()}",
+                        onClick = { onUpdateProfile(profile) },
+                    )
+                }
+            }
+            Text(
+                text = profileOverride.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.colors.textSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun InputPreferencesCard(
+    showVirtualKeyboard: Boolean,
+    enableHover: Boolean,
+    onToggleKeyboard: () -> Unit,
+) {
+    val tokens = LocalAppDesign.current
+    DexGlassPanel {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "Preferencias de entrada",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = tokens.colors.textPrimary,
+            )
+            DexToggleRow(
+                icon = Icons.Rounded.Keyboard,
+                title = "Teclado en pantalla en Buscador",
+                subtitle = "Útil con control remoto cuando no hay teclado físico.",
+                checked = showVirtualKeyboard,
+                enableHover = enableHover,
+                testTag = "dex_toggle_virtual_kb",
+                onToggle = onToggleKeyboard,
+            )
+        }
+    }
+}
+
 /**
- * Reusable compact dialog opened from classic Settings (`Ajustes → Modo DEX`).
+ * Reusable compact dialog opened when needed from classic Settings.
  */
 @Composable
 fun DexSettingsDialog(
@@ -366,14 +614,14 @@ fun DexSettingsDialog(
                         )
                         Column {
                             Text(
-                                text = "Modo DEX (TV y Horizontal)",
+                                text = "Modo DEX",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = tokens.colors.textPrimary,
                             )
                             Text(
                                 text = when (val mode = snapshot.sessionMode) {
-                                    is DexSessionMode.Active -> "Activo: ${mode.profile.name} (${mode.reason.label})"
-                                    DexSessionMode.MobilePortrait -> "Inactivo en esta pantalla"
+                                    is DexSessionMode.Active -> "${mode.profile.displayName} • ${mode.reason.label}"
+                                    DexSessionMode.MobilePortrait -> "Experiencia móvil activa"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = tokens.colors.primaryAccent,
@@ -395,47 +643,6 @@ fun DexSettingsDialog(
                                 label = "${policy.label} — ${policy.description}",
                                 selected = config.manualPolicy == policy,
                                 onClick = { actions.onUpdateManualPolicy(policy) },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                }
-
-                item {
-                    DexToggleRow(
-                        icon = Icons.Rounded.Tv,
-                        title = "Detección automática de TV",
-                        subtitle = "Android TV / Google TV",
-                        checked = config.autoDetectTv,
-                        enableHover = true,
-                        testTag = "dex_dlg_auto_tv",
-                        onToggle = { actions.onUpdateAutoDetectTv(!config.autoDetectTv) },
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    DexToggleRow(
-                        icon = Icons.Rounded.DesktopWindows,
-                        title = "Detección automática de DeX",
-                        subtitle = "Samsung DeX / escritorio",
-                        checked = config.autoDetectDex,
-                        enableHover = true,
-                        testTag = "dex_dlg_auto_dex",
-                        onToggle = { actions.onUpdateAutoDetectDex(!config.autoDetectDex) },
-                    )
-                }
-
-                item {
-                    Text(
-                        text = "Orientación horizontal",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = tokens.colors.textPrimary,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        DexLandscapePolicy.entries.forEach { policy ->
-                            DexFilterPill(
-                                label = policy.label,
-                                selected = config.landscapePolicy == policy,
-                                onClick = { actions.onUpdateLandscapePolicy(policy) },
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }

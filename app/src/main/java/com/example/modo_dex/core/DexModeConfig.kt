@@ -3,15 +3,15 @@ package com.example.modo_dex.core
 import kotlinx.serialization.Serializable
 
 /**
- * Manual override state for Modo DEX.
+ * Manual activation override for Modo DEX.
  * - [AUTO]: Evaluate TV, DeX/Desktop, and landscape policies automatically.
- * - [FORCE_ON]: Always activate Modo DEX regardless of device form factor or orientation.
+ * - [FORCE_ON]: Always activate Modo DEX (and request landscape on handheld devices if allowed).
  * - [FORCE_OFF]: Always keep the standard mobile portrait interface.
  */
 @Serializable
 enum class DexManualPolicy(val label: String, val description: String) {
-    AUTO("Automático", "Detecta TV, DeX u orientación según tus reglas."),
-    FORCE_ON("Siempre activo", "Activa la experiencia horizontal/TV manualmente."),
+    AUTO("Automático", "Detecta TV, DeX u orientación horizontal según tu entorno."),
+    FORCE_ON("Siempre activo", "Mantiene Modo DEX activo y gira a horizontal en móviles."),
     FORCE_OFF("Desactivado", "Mantiene siempre la experiencia móvil vertical."),
 }
 
@@ -20,34 +20,49 @@ enum class DexManualPolicy(val label: String, val description: String) {
  */
 @Serializable
 enum class DexLandscapePolicy(val label: String, val description: String) {
-    NEVER("Nunca", "No cambiar al girar el móvil o tablet."),
-    TABLETS_ONLY("Solo tablets (≥ 600 dp)", "Activa al usar pantalla ancha en horizontal."),
-    ALWAYS_LANDSCAPE("Siempre en horizontal", "Activa en cualquier dispositivo en horizontal."),
+    NEVER("Nunca", "No cambiar automáticamente al girar el móvil o tablet."),
+    TABLETS_ONLY("Solo tablets (≥ 600 dp)", "Activa al usar pantallas anchas en horizontal."),
+    ALWAYS_LANDSCAPE("Siempre en horizontal", "Activa en cualquier dispositivo al estar en horizontal."),
 }
 
 /**
- * Visual & interaction profile selection when Modo DEX is active.
+ * Preferred orientation behavior when Modo DEX is activated on a handheld device.
+ * On Android TV, Samsung DeX, and free-form/multi-window environments the OS always
+ * owns window orientation and this setting is safely bypassed.
+ */
+@Serializable
+enum class DexOrientationPolicy(val label: String, val description: String) {
+    AUTO_LANDSCAPE("Horizontal automática", "Cambia a horizontal al activar y restaura al salir."),
+    FOLLOW_SYSTEM("Según el sistema", "Respeta la orientación física o bloqueo del dispositivo."),
+}
+
+/**
+ * Environment presentation profile selection when Modo DEX is active.
+ * Users can leave [AUTO] so the system chooses the exact profile for the real screen.
  */
 @Serializable
 enum class DexProfileOverride(val label: String, val description: String) {
-    AUTO("Automático", "TV (10ft) en televisores y Escritorio en DeX/horizontal."),
-    TV_10FT("TV (10 pies)", "Márgenes seguros de overscan, tarjetas amplias y foco D-pad."),
-    DEX_DESKTOP("DeX / Escritorio", "Mayor densidad útil, hover de ratón y atajos de teclado."),
+    AUTO("Automático", "Elige TV, Escritorio o Horizontal compacto según el dispositivo."),
+    TV_10FT("TV", "Diseño a distancia, márgenes overscan y foco D-pad amplio."),
+    DEX_DESKTOP("DeX / Escritorio", "Mayor densidad útil, hover de ratón y ventanas redimensionables."),
+    LANDSCAPE_COMPACT("Horizontal compacto", "Optimizado para teléfonos en horizontal y reproductor directo."),
 }
 
 /**
- * Rendering effects policy for Modo DEX.
+ * Legacy enum retained solely for decoding old preference values without crashing.
+ * Performance and visual effects are now governed autonomously by [DexPerformancePolicy].
  */
 @Serializable
 enum class DexEffectsMode(val label: String, val description: String) {
-    AUTO("Automático según hardware", "Desactiva efectos pesados en TVs o RAM limitada."),
+    AUTO("Automático según hardware", "Ajustado automáticamente por el perfil de rendimiento."),
     PERFORMANCE("Rendimiento (sin blur)", "Prioriza fluidez constante con superficies opacas."),
     STANDARD("Estándar", "Mantiene transparencias y transiciones según el estilo visual."),
 }
 
 /**
  * Immutable user configuration for Modo DEX.
- * Device-local (not synced to cloud) so a TV and a phone keep independent settings.
+ * Stored device-locally (`dex_mode_preferences`) so phones, tablets, DeX docks,
+ * and TVs preserve independent configurations without cloud sync conflicts.
  */
 @Serializable
 data class DexModeConfig(
@@ -55,8 +70,8 @@ data class DexModeConfig(
     val autoDetectTv: Boolean = true,
     val autoDetectDex: Boolean = true,
     val landscapePolicy: DexLandscapePolicy = DexLandscapePolicy.ALWAYS_LANDSCAPE,
+    val orientationPolicy: DexOrientationPolicy = DexOrientationPolicy.AUTO_LANDSCAPE,
     val profileOverride: DexProfileOverride = DexProfileOverride.AUTO,
-    val effectsMode: DexEffectsMode = DexEffectsMode.AUTO,
     val showVirtualSearchKeyboard: Boolean = true,
 ) {
     val isManuallyEnabled: Boolean

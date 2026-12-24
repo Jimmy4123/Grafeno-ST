@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -283,7 +284,7 @@ fun DexSearchScreen(
             }
 
             // Right results grid
-            val resultsColumns = (metrics.gridColumns - 1).coerceAtLeast(3)
+            val resultsColumns = (metrics.gridColumns - 1).coerceAtLeast(if (metrics.useStackedLayout) 2 else 3)
             Box(
                 modifier = Modifier
                     .weight(0.64f)
@@ -435,7 +436,7 @@ fun DexSearchScreen(
                     onClose = { isFilterDrawerOpen = false },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .fillMaxWidth(0.42f),
+                        .width(metrics.filterDrawerWidth),
                 )
             }
         }
