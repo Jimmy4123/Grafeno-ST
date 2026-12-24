@@ -151,6 +151,11 @@ class RemoteNotificationCoordinator(
         }.ifBlank { null }
 
         for (index in 1..repeats) {
+            if (!campaign.allowInFullscreenPlayer) {
+                while (com.example.core.runtime.RuntimeExecutionCoordinator.isPlayerPriorityActive.value) {
+                    delay(1_500L)
+                }
+            }
             val stepSuffix = if (repeats > 1) "_$index" else ""
             notificationHub.post(
                 title = resolvedTitle,

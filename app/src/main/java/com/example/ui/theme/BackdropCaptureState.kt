@@ -32,6 +32,10 @@ class BackdropCaptureState(
     var rootOriginInWindow by mutableStateOf(Offset.Unspecified)
         internal set
 
+    @Volatile
+    var isActive: Boolean = layer != null
+        internal set
+
     /** Phase-deferred reader for draw scopes so position changes never trigger recomposition. */
     val rootOriginProvider: () -> Offset = { rootOriginInWindow }
 }
@@ -54,19 +58,31 @@ fun rememberSupportsRealtimeBlur(enabled: Boolean = LocalAppDesign.current.eleva
 fun rememberBackdropCaptureState(enabled: Boolean): BackdropCaptureState? {
     if (!rememberSupportsRealtimeBlur(enabled)) return null
     val layer = rememberGraphicsLayer()
-    return remember(layer) { BackdropCaptureState(layer) }
+    val state = remember(layer) { BackdropCaptureState(layer) }
+    androidx.compose.runtime.DisposableEffect(state) {
+        state.isActive = true
+        onDispose {
+            state.isActive = false
+        }
+    }
+    return state
 }
 
 fun Modifier.backdropSource(captureState: BackdropCaptureState?): Modifier {
     val layer = captureState?.layer ?: return this
     return this
         .onGloballyPositioned { coords ->
+            if (!captureState.isActive) return@onGloballyPositioned
             val pos = coords.positionInWindow()
             if (captureState.rootOriginInWindow != pos) {
                 captureState.rootOriginInWindow = pos
             }
         }
         .drawWithContent {
+            if (!captureState.isActive) {
+                drawContent()
+                return@drawWithContent
+            }
             layer.record {
                 this@drawWithContent.drawContent()
             }

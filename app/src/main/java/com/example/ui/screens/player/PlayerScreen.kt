@@ -41,8 +41,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Refresh
@@ -255,7 +258,12 @@ fun PlayerScreen(
         initialValue = PlayerNetworkMonitor.isOnline(context),
     )
 
+    var isCommentsExpanded by rememberSaveable(state.episodeNumber) { mutableStateOf(false) }
     val hasActivePlaybackSession = state.resolvedPlayback != null
+    val suppressSecondaryCommentMedia = isMainPlaybackActivelyPlaying ||
+        state.isLoadingSources ||
+        state.isProbingServers ||
+        hasActivePlaybackSession
     LaunchedEffect(hasActivePlaybackSession) {
         viewModel.setPlaybackSessionActive(hasActivePlaybackSession)
         if (!hasActivePlaybackSession) {
@@ -264,6 +272,18 @@ fun PlayerScreen(
     }
     LaunchedEffect(isOnline) {
         viewModel.setWaitingForNetwork(!isOnline && state.resolvedPlayback != null)
+    }
+    DisposableEffect(Unit) {
+        com.example.core.runtime.RuntimeExecutionCoordinator.enterPlayer("player_screen_enter")
+        com.example.ui.components.releaseWarmBannerPlayer()
+        com.example.ui.components.CommentBannerVideoPool.releaseAll()
+        onDispose {
+            com.example.core.runtime.RuntimeExecutionCoordinator.setPlayerCommentsOpen(false)
+        }
+    }
+    LaunchedEffect(isCommentsExpanded, isFullscreen, isInPipMode) {
+        val visibleComments = isCommentsExpanded && !isFullscreen && !isInPipMode
+        com.example.core.runtime.RuntimeExecutionCoordinator.setPlayerCommentsOpen(visibleComments)
     }
     DisposableEffect(viewModel) {
         onDispose {
@@ -371,15 +391,26 @@ fun PlayerScreen(
     }
 
     val pipSubtitle = "Episodio ${state.episodeNumber}"
-    LaunchedEffect(
+    val lastPipSignatureRef = remember { mutableStateOf<String?>(null) }
+    val roundedPipBoundsKey = remember(videoBoundsRect) {
+        val r = videoBoundsRect ?: return@remember "none"
+        "${r.left / 4}_${r.top / 4}_${r.right / 4}_${r.bottom / 4}"
+    }
+    val pipSignature = remember(
         isMainPlaybackActivelyPlaying,
         pipCanSeek,
         state.seekSeconds,
-        videoBoundsRect,
+        roundedPipBoundsKey,
         videoAspectRatio,
         animeTitle,
         pipSubtitle,
     ) {
+        val ratioBucket = (videoAspectRatio * 100f).toInt()
+        "$isMainPlaybackActivelyPlaying|$pipCanSeek|${state.seekSeconds}|$roundedPipBoundsKey|$ratioBucket|$animeTitle|$pipSubtitle"
+    }
+    LaunchedEffect(pipSignature) {
+        if (lastPipSignatureRef.value == pipSignature) return@LaunchedEffect
+        lastPipSignatureRef.value = pipSignature
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val act = context.findActivity() ?: return@LaunchedEffect
             runCatching {
@@ -674,6 +705,7 @@ fun PlayerScreen(
                             isLocked = isLocked,
                             isInPipMode = isInPipMode,
                             directTouchPassthrough = state.useDirectIframeTouch,
+                            isOnlineState = isOnline,
                             isResumePending = { viewModel.isResumePending(activeEpForEmbed) },
                             onClearPendingResume = { viewModel.clearPendingResume(activeEpForEmbed) },
                             onBrightnessChange = ::updateWindowBrightness,
@@ -992,7 +1024,23 @@ fun PlayerScreen(
                         .weight(0.38f)
                         .fillMaxHeight(),
                 ) {
-                    movableComments(state.episodeNumber, isMainPlaybackActivelyPlaying)
+                    if (isCommentsExpanded) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            LazyCommentsToggleBar(
+                                isExpanded = true,
+                                onToggle = { isCommentsExpanded = false },
+                            )
+                            StyledDivider()
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                movableComments(state.episodeNumber, suppressSecondaryCommentMedia)
+                            }
+                        }
+                    } else {
+                        LazyCommentsCollapsedPane(
+                            onOpen = { isCommentsExpanded = true },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             }
         } else {
@@ -1038,8 +1086,20 @@ fun PlayerScreen(
                         StyledDivider()
 
                         // M13: testTag("player_comments_slot") reside únicamente en EpisodeCommentsSection.
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            movableComments(state.episodeNumber, isMainPlaybackActivelyPlaying)
+                        // Lazy comments: solo se inicializan y abren listeners Firestore cuando el usuario toca abrir.
+                        if (commentsContent != null) {
+                            LazyCommentsToggleBar(
+                                isExpanded = isCommentsExpanded,
+                                onToggle = { isCommentsExpanded = !isCommentsExpanded },
+                            )
+                            if (isCommentsExpanded) {
+                                StyledDivider()
+                                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                    movableComments(state.episodeNumber, suppressSecondaryCommentMedia)
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }
@@ -1238,17 +1298,22 @@ private fun NativeExoPlayerSurface(
     var waitingForOnlineRetry by remember(playback.streamUrl, episodeNumber) { mutableStateOf(false) }
 
     // H18: Una única instancia de ExoPlayer reutilizada entre cambios de servidor/episodio.
+    val dynamicMediaBudget by com.example.core.runtime.RuntimeExecutionCoordinator
+        .playbackMediaBudget
+        .collectAsStateWithLifecycle()
     val exoPlayer = remember(appContext) {
         val profile = DevicePerformance.profile(appContext)
+        val runtimeBudget = dynamicMediaBudget
+        val minBuf = runtimeBudget?.exoMinBufferMs ?: profile.exoMinBufferMs
+        val maxBuf = runtimeBudget?.exoMaxBufferMs ?: profile.exoMaxBufferMs
+        val playBuf = runtimeBudget?.exoBufferForPlaybackMs ?: profile.exoBufferForPlaybackMs
+        val rebufBuf = runtimeBudget?.exoBufferForPlaybackAfterRebufferMs ?: profile.exoBufferForPlaybackAfterRebufferMs
+        val targetBytes = runtimeBudget?.exoTargetBufferBytes ?: profile.exoTargetBufferBytes
+        val backBuf = runtimeBudget?.exoBackBufferMs ?: profile.exoBackBufferMs
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                profile.exoMinBufferMs,
-                profile.exoMaxBufferMs,
-                profile.exoBufferForPlaybackMs,
-                profile.exoBufferForPlaybackAfterRebufferMs,
-            )
-            .setTargetBufferBytes(profile.exoTargetBufferBytes)
-            .setBackBuffer(profile.exoBackBufferMs, false)
+            .setBufferDurationsMs(minBuf, maxBuf, playBuf, rebufBuf)
+            .setTargetBufferBytes(targetBytes)
+            .setBackBuffer(backBuf, false)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
@@ -1267,13 +1332,30 @@ private fun NativeExoPlayerSurface(
             .setHandleAudioBecomingNoisy(true)
             .build()
             .also { player ->
-                if (DevicePerformance.isLowRamDevice(appContext)) {
+                val capW = runtimeBudget?.maxVideoWidthPx ?: if (DevicePerformance.isLowRamDevice(appContext)) 1280 else null
+                val capH = runtimeBudget?.maxVideoHeightPx ?: if (DevicePerformance.isLowRamDevice(appContext)) 720 else null
+                if (capW != null && capH != null) {
                     player.trackSelectionParameters = player.trackSelectionParameters
                         .buildUpon()
-                        .setMaxVideoSize(1280, 720)
+                        .setMaxVideoSize(capW, capH)
                         .build()
                 }
             }
+    }
+    LaunchedEffect(exoPlayer, dynamicMediaBudget?.maxVideoWidthPx, dynamicMediaBudget?.maxVideoHeightPx) {
+        val capW = dynamicMediaBudget?.maxVideoWidthPx
+        val capH = dynamicMediaBudget?.maxVideoHeightPx
+        if (capW != null && capH != null) {
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .setMaxVideoSize(capW, capH)
+                .build()
+        } else if (!DevicePerformance.isLowRamDevice(appContext)) {
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .clearVideoSizeConstraints()
+                .build()
+        }
     }
 
     // H23: Métricas de reproducción sin URLs ni cabeceras sensibles.
@@ -1681,6 +1763,107 @@ private fun NativeExoPlayerSurface(
                 autoPlayNext = autoPlayNext,
                 directTouchPassthrough = false,
             )
+        }
+    }
+}
+
+@Composable
+private fun LazyCommentsToggleBar(
+    isExpanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val design = LocalAppDesign.current
+    Surface(
+        color = design.colors.bgMid,
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle)
+            .testTag("player_comments_toggle_bar"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Forum,
+                contentDescription = null,
+                tint = design.colors.primaryAccent,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isExpanded) "Ocultar comentarios" else "Comentarios",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = KoriPalette.TextPrimary,
+                )
+                if (!isExpanded) {
+                    Text(
+                        text = "Toca para cargar · En pausa durante el vídeo",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = KoriPalette.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Icon(
+                imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                contentDescription = if (isExpanded) "Ocultar comentarios" else "Mostrar comentarios",
+                tint = KoriPalette.TextSecondary,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LazyCommentsCollapsedPane(
+    onOpen: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val design = LocalAppDesign.current
+    Box(
+        modifier = modifier
+            .background(design.colors.bgMid)
+            .padding(20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Forum,
+                contentDescription = null,
+                tint = design.colors.primaryAccent,
+                modifier = Modifier.size(32.dp),
+            )
+            Text(
+                text = "Comentarios pausados",
+                style = MaterialTheme.typography.titleSmall,
+                color = KoriPalette.TextPrimary,
+            )
+            Text(
+                text = "Se cargan únicamente al abrirlos para priorizar el reproductor.",
+                style = MaterialTheme.typography.bodySmall,
+                color = KoriPalette.TextSecondary,
+            )
+            Button(
+                onClick = onOpen,
+                shape = design.shapes.button,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = design.colors.primaryAccent,
+                    contentColor = design.colors.onPrimaryAccent,
+                ),
+                modifier = Modifier.testTag("player_comments_open_button"),
+            ) {
+                Text("Abrir comentarios")
+            }
         }
     }
 }

@@ -66,8 +66,15 @@ class AnimeRepository(
     private val persistenceScope = CoroutineScope(SupervisorJob() + AppDispatchers.io)
     private val accountEpoch = java.util.concurrent.atomic.AtomicLong(0L)
 
+    private val _activeEconomyConfigFlow = kotlinx.coroutines.flow.MutableStateFlow(EconomyConfig())
+    val activeEconomyConfigFlow: StateFlow<EconomyConfig> = _activeEconomyConfigFlow
+
     @Volatile
     var activeEconomyConfig: EconomyConfig = EconomyConfig()
+        set(value) {
+            field = value
+            _activeEconomyConfigFlow.value = value
+        }
 
     @Volatile
     var activePointEarningBlocked: Boolean = false
@@ -259,12 +266,25 @@ class AnimeRepository(
         videoPreloadManager.cancelPendingPreloads()
     }
 
+    fun cancelPendingServerProbes(
+        activeSlug: String? = null,
+        activeEpisodeNumber: Int? = null,
+        cancelActiveEpisodeRemaining: Boolean = false,
+    ) {
+        prewarmEngine.cancelPendingProbes(
+            activeSlug = activeSlug,
+            activeEpisodeNumber = activeEpisodeNumber,
+            cancelActiveEpisodeRemaining = cancelActiveEpisodeRemaining,
+        )
+    }
+
     fun setActivePlaybackUrl(streamUrl: String?) {
         videoPreloadManager.setActivePlaybackUrl(streamUrl)
     }
 
     fun setPlaybackSessionActive(active: Boolean) {
         videoPreloadManager.setPlaybackSessionActive(active)
+        com.example.core.media.BannerMediaCache.setPlaybackPriorityActive(active)
     }
 
     fun preloadPreparedDirectStreams(

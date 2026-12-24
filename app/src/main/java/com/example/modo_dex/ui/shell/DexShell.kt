@@ -240,7 +240,7 @@ fun DexShell(
                     val activePlayer = activeSubRoute as? DexRoute.Player
                     if (activePlayer != null) {
                         val playerVm: PlayerViewModel = viewModel(
-                            key = "dex_player_${activePlayer.slug}_${activePlayer.episodeNumber}",
+                            key = "player_${activePlayer.slug}_${activePlayer.episodeNumber}",
                             factory = PlayerViewModel.factory(
                                 slug = activePlayer.slug,
                                 episodeNumber = activePlayer.episodeNumber,
@@ -273,7 +273,7 @@ fun DexShell(
                             commentsContent = { activeEp ->
                                 // Composed ONLY when the user manually opens Comments inside DexPlayerSidePanelHost!
                                 val commentsVm: EpisodeCommentsViewModel = viewModel(
-                                    key = "dex_comments_${currentUserId}_${activePlayer.slug}",
+                                    key = "comments_${currentUserId}_${activePlayer.slug}",
                                     factory = EpisodeCommentsViewModel.factory(
                                         currentUserId = currentUserId,
                                         commentsRepo = app.container.episodeCommentsRepository,

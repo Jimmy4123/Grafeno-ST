@@ -52,11 +52,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
@@ -84,7 +81,6 @@ import com.example.ui.theme.KoriPalette
 import com.example.ui.theme.LocalAppDesign
 import com.example.ui.theme.LocalArcticTheme
 import com.example.ui.theme.StyledDivider
-import com.example.ui.theme.rememberSupportsRealtimeBlur
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -116,8 +112,7 @@ fun EpisodeCommentsSection(
     var signInError by remember { mutableStateOf<String?>(null) }
     val authCancelledMessage = stringResource(R.string.auth_error_cancelled)
     var timeTick by remember { mutableLongStateOf(0L) }
-    val supportsRealtimeBlur = rememberSupportsRealtimeBlur()
-    val backdropLayer = if (supportsRealtimeBlur) rememberGraphicsLayer() else null
+    val backdropLayer: androidx.compose.ui.graphics.layer.GraphicsLayer? = null
     var commentsAreaOriginInWindow by remember { mutableStateOf(Offset.Unspecified) }
     val composerClearance = when {
         state.showEmojiPanel -> 272.dp
@@ -163,10 +158,11 @@ fun EpisodeCommentsSection(
         }
     }
 
-    DisposableEffect(slug, episodeNumber) {
+    DisposableEffect(viewModel) {
         onDispose {
             settledActiveVideoIds = emptySet()
             CommentBannerVideoPool.releaseAll()
+            viewModel.suspendObservers()
         }
     }
 
@@ -205,28 +201,36 @@ fun EpisodeCommentsSection(
                     }
                     delay(CommentBannerPlaybackPolicy.DEFAULT_SCROLL_SETTLE_DELAY_MS)
                     val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2
-                    val commentsById = state.allComments.associateBy { it.commentId }
-                    val candidates = buildList {
-                        layoutInfo.visibleItemsInfo.forEach { info ->
-                            val rawKey = info.key as? String ?: return@forEach
-                            val commentId = when {
-                                rawKey.startsWith("reply_") -> rawKey.removePrefix("reply_")
-                                rawKey.startsWith("toggle_") || rawKey == "load_more_comments" -> return@forEach
-                                else -> rawKey
-                            }
-                            val comment = commentsById[commentId] ?: return@forEach
-                            val profile = state.profilesByUserId[comment.authorId] ?: return@forEach
-                            if (profile.isVideoCommentBanner) {
-                                val itemCenter = info.offset + (info.size / 2)
-                                add(
-                                    CommentVideoCandidate(
-                                        commentId = comment.commentId,
-                                        mediaKey = BannerMediaCache.canonicalCacheKey(profile.commentBannerValue),
-                                        distanceFromCenterPx = itemCenter - viewportCenter,
-                                    ),
-                                )
+                    val visibleItemsSnapshot = layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                        val rawKey = info.key as? String ?: return@mapNotNull null
+                        val commentId = when {
+                            rawKey.startsWith("reply_") -> rawKey.removePrefix("reply_")
+                            rawKey.startsWith("toggle_") || rawKey == "load_more_comments" -> return@mapNotNull null
+                            else -> rawKey
+                        }
+                        Triple(commentId, info.offset, info.size)
+                    }
+                    val allCommentsSnapshot = state.allComments
+                    val profilesSnapshot = state.profilesByUserId
+                    val (commentsById, candidates) = kotlinx.coroutines.withContext(com.example.core.concurrency.AppDispatchers.compute) {
+                        val map = allCommentsSnapshot.associateBy { it.commentId }
+                        val list = buildList {
+                            visibleItemsSnapshot.forEach { (commentId, offset, size) ->
+                                val comment = map[commentId] ?: return@forEach
+                                val profile = profilesSnapshot[comment.authorId] ?: return@forEach
+                                if (profile.isVideoCommentBanner) {
+                                    val itemCenter = offset + (size / 2)
+                                    add(
+                                        CommentVideoCandidate(
+                                            commentId = comment.commentId,
+                                            mediaKey = BannerMediaCache.canonicalCacheKey(profile.commentBannerValue),
+                                            distanceFromCenterPx = itemCenter - viewportCenter,
+                                        ),
+                                    )
+                                }
                             }
                         }
+                        map to list
                     }
                     val selected = CommentBannerPlaybackPolicy.selectActiveCommentVideoSlots(
                         candidates = candidates,
@@ -331,22 +335,7 @@ fun EpisodeCommentsSection(
                 .fillMaxWidth()
                 .onGloballyPositioned { commentsAreaOriginInWindow = it.positionInWindow() },
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (backdropLayer != null) {
-                            Modifier.drawWithContent {
-                                backdropLayer.record {
-                                    this@drawWithContent.drawContent()
-                                }
-                                drawLayer(backdropLayer)
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ),
-            ) {
+            Box(modifier = Modifier.fillMaxSize()) {
                 when {
                     state.isLoading -> {
                         CommentsLoadingSkeleton(modifier = Modifier.fillMaxSize())

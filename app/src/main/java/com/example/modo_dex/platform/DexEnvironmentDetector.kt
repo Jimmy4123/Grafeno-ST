@@ -221,21 +221,45 @@ fun rememberPlatformEnvironment(): PlatformEnvironment {
 
     DisposableEffect(context) {
         val displayManager = context.applicationContext.getSystemService(DisplayManager::class.java)
-        val listener = object : DisplayManager.DisplayListener {
-            override fun onDisplayAdded(displayId: Int) {
-                displayChangeToken.intValue++
-            }
-
-            override fun onDisplayRemoved(displayId: Int) {
-                displayChangeToken.intValue++
-            }
-
-            override fun onDisplayChanged(displayId: Int) {
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        fun displaySignature(): String {
+            val presCount = runCatching {
+                displayManager?.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)?.size ?: 0
+            }.getOrDefault(0)
+            val defaultDisplay = runCatching {
+                displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
+            }.getOrNull()
+            val rot = defaultDisplay?.rotation ?: 0
+            val hzBucket = ((defaultDisplay?.refreshRate ?: 60f) / 15f).toInt()
+            return "$presCount|$rot|$hzBucket"
+        }
+        var lastSignature = displaySignature()
+        val pendingEmit = Runnable {
+            val current = displaySignature()
+            if (current != lastSignature) {
+                lastSignature = current
                 displayChangeToken.intValue++
             }
         }
-        runCatching { displayManager?.registerDisplayListener(listener, null) }
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) {
+                mainHandler.removeCallbacks(pendingEmit)
+                mainHandler.postDelayed(pendingEmit, 120L)
+            }
+
+            override fun onDisplayRemoved(displayId: Int) {
+                mainHandler.removeCallbacks(pendingEmit)
+                mainHandler.postDelayed(pendingEmit, 120L)
+            }
+
+            override fun onDisplayChanged(displayId: Int) {
+                mainHandler.removeCallbacks(pendingEmit)
+                mainHandler.postDelayed(pendingEmit, 220L)
+            }
+        }
+        runCatching { displayManager?.registerDisplayListener(listener, mainHandler) }
         onDispose {
+            mainHandler.removeCallbacks(pendingEmit)
             runCatching { displayManager?.unregisterDisplayListener(listener) }
         }
     }

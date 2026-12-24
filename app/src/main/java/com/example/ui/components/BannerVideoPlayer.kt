@@ -48,26 +48,18 @@ import com.example.core.media.BannerMediaCache
 import com.example.core.media.ProfileMediaFormatUtils
 import com.example.core.media.ProfileMediaLimits
 import com.example.core.network.UrlSecurity
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.security.MessageDigest
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 private val posterExtractSemaphore = Semaphore(permits = 2)
-private val posterThreadCounter = AtomicInteger(1)
-private val posterExtractDispatcher = Executors.newFixedThreadPool(2) { runnable ->
-    Thread(runnable, "kori-poster-extract-${posterThreadCounter.getAndIncrement()}").apply {
-        isDaemon = true
-        priority = Thread.NORM_PRIORITY - 1
-    }
-}.asCoroutineDispatcher()
+@kotlin.OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val posterExtractDispatcher = AppDispatchers.io.limitedParallelism(2)
 private const val POSTER_EXTRACT_TIMEOUT_MS = 4_500L
 private const val BANNER_VIDEO_MAX_WIDTH = 1280
 private const val BANNER_VIDEO_MAX_HEIGHT = 720
@@ -104,11 +96,22 @@ private object VideoPosterCache {
  */
 @OptIn(UnstableApi::class)
 private object WarmBannerPlayerHolder {
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var player: ExoPlayer? = null
     private var mediaKey: String? = null
     private var inUse: Boolean = false
+    private var evictWhenReleased: Boolean = false
     private var lastWidth: Int = 0
     private var lastHeight: Int = 0
+    private var boundTextureView: java.lang.ref.WeakReference<TextureView>? = null
+
+    private fun runOnMain(block: () -> Unit) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
 
     @Synchronized
     fun acquire(
@@ -165,39 +168,97 @@ private object WarmBannerPlayerHolder {
     }
 
     @Synchronized
+    fun bindTextureView(target: ExoPlayer, view: TextureView) {
+        if (player === target) {
+            boundTextureView = java.lang.ref.WeakReference(view)
+        }
+    }
+
+    @Synchronized
+    fun isEvicted(target: ExoPlayer): Boolean {
+        return player !== target || evictWhenReleased
+    }
+
+    @Synchronized
+    fun unbindTextureView(target: ExoPlayer, view: TextureView) {
+        if (player === target && boundTextureView?.get() === view) {
+            boundTextureView = null
+        }
+    }
+
+    @Synchronized
     fun releaseToPool(target: ExoPlayer, evict: Boolean) {
         if (player === target) {
-            runCatching { target.pause() }
+            val shouldEvict = evict || evictWhenReleased
+            val tv = boundTextureView?.get()
+            boundTextureView = null
             inUse = false
-            if (evict) {
-                runCatching {
-                    target.stop()
-                    target.release()
-                }
+            evictWhenReleased = false
+            if (shouldEvict) {
                 player = null
                 mediaKey = null
                 lastWidth = 0
                 lastHeight = 0
+                runOnMain {
+                    runCatching {
+                        if (tv != null) target.clearVideoTextureView(tv)
+                        target.stop()
+                        target.clearMediaItems()
+                        target.release()
+                    }
+                }
+            } else {
+                runOnMain {
+                    runCatching {
+                        if (tv != null) target.clearVideoTextureView(tv)
+                        target.pause()
+                    }
+                }
             }
         } else {
-            runCatching {
-                target.stop()
-                target.release()
+            runOnMain {
+                runCatching {
+                    target.stop()
+                    target.clearMediaItems()
+                    target.release()
+                }
             }
         }
     }
 
     @Synchronized
     fun releaseAll() {
-        val current = player
+        val current = player ?: return
+        val tv = boundTextureView?.get()
+        boundTextureView = null
+        if (inUse) {
+            // Composable is still mounted (e.g. NavHost exit animation): stop decoding now and
+            // defer final player.release() until onDispose to avoid use-after-release.
+            evictWhenReleased = true
+            mediaKey = null
+            lastWidth = 0
+            lastHeight = 0
+            runOnMain {
+                runCatching {
+                    if (tv != null) current.clearVideoTextureView(tv)
+                    current.pause()
+                    current.stop()
+                    current.clearMediaItems()
+                }
+            }
+            return
+        }
         player = null
         mediaKey = null
         inUse = false
+        evictWhenReleased = false
         lastWidth = 0
         lastHeight = 0
-        if (current != null) {
+        runOnMain {
             runCatching {
+                if (tv != null) current.clearVideoTextureView(tv)
                 current.stop()
+                current.clearMediaItems()
                 current.release()
             }
         }
@@ -216,6 +277,10 @@ internal fun getVideoPosterFromMemory(key: String): ImageBitmap? = VideoPosterCa
 
 internal fun putVideoPosterInMemory(key: String, value: ImageBitmap) {
     VideoPosterCache.put(key, value)
+}
+
+internal fun releaseWarmBannerPlayer() {
+    WarmBannerPlayerHolder.releaseAll()
 }
 
 internal fun clearVideoPosterCache() {
@@ -506,6 +571,10 @@ fun ProfileBannerVideoSurface(
             }
         }
 
+        if (acquired.isWarmPool && WarmBannerPlayerHolder.isEvicted(player)) {
+            return@LaunchedEffect
+        }
+
         if (resolvedUri == null) {
             player.stop()
             player.clearMediaItems()
@@ -583,6 +652,7 @@ fun ProfileBannerVideoSurface(
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                         if (boundTextureViewRef.getAndSet(this@apply) !== this@apply) {
+                            WarmBannerPlayerHolder.bindTextureView(player, this@apply)
                             player.setVideoTextureView(this@apply)
                         }
                         applyCenterCropMatrix(
@@ -608,6 +678,7 @@ fun ProfileBannerVideoSurface(
 
                     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
                         if (boundTextureViewRef.compareAndSet(this@apply, null)) {
+                            WarmBannerPlayerHolder.unbindTextureView(player, this@apply)
                             runCatching { player.clearVideoTextureView(this@apply) }
                         }
                         return true
@@ -620,6 +691,7 @@ fun ProfileBannerVideoSurface(
         update = { textureView ->
             if (textureView.isAvailable) {
                 if (boundTextureViewRef.getAndSet(textureView) !== textureView) {
+                    WarmBannerPlayerHolder.bindTextureView(player, textureView)
                     player.setVideoTextureView(textureView)
                 }
                 applyCenterCropMatrix(textureView, videoWidth, videoHeight, alignX, alignY, zoom)

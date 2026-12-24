@@ -205,9 +205,10 @@ class AnimeAv1HttpClient(context: Context) {
      * - Dispatcher y ConnectionPool aislados para que scraping, Coil o sondas no saturen el streaming.
      */
     val mediaStreamingOkHttpClient: OkHttpClient by lazy {
+        val isLow = deviceProfile.tier == com.example.core.device.DeviceTier.LOW
         val mediaDispatcher = Dispatcher().apply {
-            maxRequests = 16
-            maxRequestsPerHost = 8
+            maxRequests = if (isLow) 8 else 16
+            maxRequestsPerHost = if (isLow) 4 else 8
         }
         okHttpClient.newBuilder()
             .cache(null)

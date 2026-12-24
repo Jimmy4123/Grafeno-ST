@@ -66,6 +66,10 @@ private class WebViewBridgeSlot {
     val scriptHandlerRef = AtomicReference<ScriptHandler?>(null)
     val registeredOriginsRef = AtomicReference<Set<String>>(emptySet())
     val listenerAttachedRef = AtomicBoolean(false)
+    val isDestroyedRef = AtomicBoolean(false)
+    val isRenderProcessGoneRef = AtomicBoolean(false)
+    val destroyScheduledRef = AtomicBoolean(false)
+    val cleanupDoneRef = AtomicBoolean(false)
 
     fun retireActiveProxies() {
         retiredProxies.addAll(replyProxies)
@@ -73,13 +77,54 @@ private class WebViewBridgeSlot {
         primaryVideoProxyRef.set(null)
     }
 
-    fun clearAll() {
-        runCatching { scriptHandlerRef.getAndSet(null)?.remove() }
+    fun clearAll(removeScript: Boolean = true) {
+        val handler = scriptHandlerRef.getAndSet(null)
+        if (removeScript && !isRenderProcessGoneRef.get()) {
+            runCatching { handler?.remove() }
+        }
         retiredProxies.clear()
         replyProxies.clear()
         primaryVideoProxyRef.set(null)
         registeredOriginsRef.set(emptySet())
         listenerAttachedRef.set(false)
+    }
+}
+
+private fun cleanupAndScheduleDestroyWebView(
+    targetWebView: WebView,
+    slot: WebViewBridgeSlot,
+) {
+    slot.isDestroyedRef.set(true)
+    if (slot.cleanupDoneRef.compareAndSet(false, true)) {
+        val renderGone = slot.isRenderProcessGoneRef.get()
+        slot.clearAll(removeScript = !renderGone)
+        if (!renderGone && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            runCatching {
+                WebViewCompat.removeWebMessageListener(targetWebView, WebEmbedBridge.CHANNEL_OBJECT_NAME)
+            }
+        }
+        runCatching {
+            targetWebView.onPause()
+            targetWebView.stopLoading()
+            targetWebView.webChromeClient = null
+            targetWebView.webViewClient = WebViewClient()
+            if (!renderGone && Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                targetWebView.loadUrl("about:blank")
+            }
+            if (!renderGone) {
+                targetWebView.clearHistory()
+            }
+            (targetWebView.parent as? ViewGroup)?.removeView(targetWebView)
+            targetWebView.removeAllViews()
+        }
+    }
+    if (slot.destroyScheduledRef.compareAndSet(false, true)) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            runCatching {
+                (targetWebView.parent as? ViewGroup)?.removeView(targetWebView)
+                targetWebView.destroy()
+            }
+        }
     }
 }
 
@@ -107,6 +152,7 @@ fun EmbedIframeWebView(
     isLocked: Boolean,
     isInPipMode: Boolean,
     directTouchPassthrough: Boolean,
+    isOnlineState: Boolean? = null,
     isResumePending: () -> Boolean = { false },
     onClearPendingResume: () -> Unit = {},
     onBrightnessChange: (Float) -> Unit,
@@ -207,17 +253,19 @@ fun EmbedIframeWebView(
 
     val watchdogTracker = remember { EmbedWatchdogTracker() }
     val bridgeSlot = remember(renderRecoveryCount, embedUrl, episodeNumber) { WebViewBridgeSlot() }
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
 
     val allowedOriginRules = remember(refererBase, embedUrl) {
         EmbedNavigationPolicy.buildAllowedOriginRules(refererBase, embedUrl)
     }
 
     fun registerBridgeForOrigins(targetWebView: WebView, slot: WebViewBridgeSlot, origins: Set<String>) {
+        if (slot.isDestroyedRef.get() || slot.isRenderProcessGoneRef.get()) return
         if (origins.isEmpty()) return
         if (slot.listenerAttachedRef.get() && slot.registeredOriginsRef.get() == origins) return
 
         val messageListener = WebViewCompat.WebMessageListener { _, message, sourceOrigin, isMainFrame, replyProxy ->
-            if (isDisposedRef.get() || slot.retiredProxies.contains(replyProxy)) {
+            if (isDisposedRef.get() || slot.isDestroyedRef.get() || slot.retiredProxies.contains(replyProxy)) {
                 return@WebMessageListener
             }
             val parsed = WebEmbedBridge.parseIncomingMessage(
@@ -426,7 +474,7 @@ fun EmbedIframeWebView(
                         lastMediaActivityMonoMsRef.set(SystemClock.elapsedRealtime())
                         if (hits >= 2) {
                             view?.post {
-                                if (!isDisposedRef.get() && activeEmbedUrlRef.get() == currentEmbedUrl) {
+                                if (!isDisposedRef.get() && !bridgeSlot.isDestroyedRef.get() && activeEmbedUrlRef.get() == currentEmbedUrl) {
                                     hasActiveMediaTraffic = true
                                     if (reportedStartedForLoadRef.compareAndSet(false, true)) {
                                         currentOnLoaded()
@@ -443,7 +491,7 @@ fun EmbedIframeWebView(
                             defaultUserAgent = currentUserAgent,
                         )?.let { observed ->
                             view?.post {
-                                if (!isDisposedRef.get() && activeEmbedUrlRef.get() == currentEmbedUrl) {
+                                if (!isDisposedRef.get() && !bridgeSlot.isDestroyedRef.get() && activeEmbedUrlRef.get() == currentEmbedUrl) {
                                     currentOnPassiveStreamDetected(observed)
                                 }
                             }
@@ -536,24 +584,34 @@ fun EmbedIframeWebView(
                     view: WebView?,
                     detail: RenderProcessGoneDetail?,
                 ): Boolean {
+                    bridgeSlot.isRenderProcessGoneRef.set(true)
+                    bridgeSlot.isDestroyedRef.set(true)
                     bridgeSlot.retireActiveProxies()
                     bridgeSlot.registeredOriginsRef.set(emptySet())
                     bridgeSlot.listenerAttachedRef.set(false)
+                    val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        detail?.didCrash() == true
+                    } else {
+                        false
+                    }
+                    val attempt = renderRecoveryCount
                     PlayerLogger.w(
                         "webview_render_gone",
                         mapOf(
-                            "didCrash" to (
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) detail?.didCrash() == true
-                                else false
-                            ),
-                            "attempt" to renderRecoveryCount,
+                            "didCrash" to didCrash,
+                            "attempt" to attempt,
                         ),
                     )
-                    if (renderRecoveryCount < 2) {
-                        renderRecoveryCount++
-                    } else if (!didTriggerError) {
-                        didTriggerError = true
-                        currentOnEmbedFailed("Renderizador WebView detenido", 500)
+                    // Defer Compose state change until after Chromium unwinds this native callback.
+                    mainHandler.post {
+                        if (!isDisposedRef.get()) {
+                            if (renderRecoveryCount < 2) {
+                                renderRecoveryCount++
+                            } else if (!didTriggerError) {
+                                didTriggerError = true
+                                currentOnEmbedFailed("Renderizador WebView detenido", 500)
+                            }
+                        }
                     }
                     return true
                 }
@@ -568,7 +626,7 @@ fun EmbedIframeWebView(
     }
 
     fun sendBridgeCommand(command: WebEmbedBridge.Command) {
-        if (isDisposedRef.get()) return
+        if (isDisposedRef.get() || bridgeSlot.isDestroyedRef.get() || bridgeSlot.isRenderProcessGoneRef.get()) return
         val json = command.toJsonString()
         val primary = bridgeSlot.primaryVideoProxyRef.get()
         if (primary != null && !bridgeSlot.retiredProxies.contains(primary)) {
@@ -579,8 +637,10 @@ fun EmbedIframeWebView(
                     runCatching { proxy.postMessage(json) }
                 }
             }
-        } else {
-            webView.evaluateJavascript(WebEmbedBridge.buildEvaluateJsCommand(command), null)
+        } else if (webView.isAttachedToWindow) {
+            runCatching {
+                webView.evaluateJavascript(WebEmbedBridge.buildEvaluateJsCommand(command), null)
+            }
         }
     }
 
@@ -691,12 +751,16 @@ fun EmbedIframeWebView(
             }
             val postPlay = latestBridgeStateRef.get()
             if (postPlay.isPaused && !postPlay.isWaiting && !currentHasActiveMediaTraffic) {
-                WebEmbedBridge.dispatchHumanTap(webView)
+                WebEmbedBridge.dispatchHumanTap(
+                    webView = webView,
+                    isCancelled = { isDisposedRef.get() || bridgeSlot.isDestroyedRef.get() },
+                )
             }
         }
         delay(3_500L)
         val afterWait = latestBridgeStateRef.get()
         if (!didTriggerError &&
+            !bridgeSlot.isDestroyedRef.get() &&
             !afterWait.hasVideo &&
             afterWait.isPaused &&
             !afterWait.isWaiting &&
@@ -704,11 +768,15 @@ fun EmbedIframeWebView(
             !directTouchPassthrough &&
             currentShouldAutoPlay
         ) {
-            WebEmbedBridge.dispatchHumanTap(webView)
+            WebEmbedBridge.dispatchHumanTap(
+                webView = webView,
+                isCancelled = { isDisposedRef.get() || bridgeSlot.isDestroyedRef.get() },
+            )
             sendBridgeCommand(WebEmbedBridge.Command.Sync)
         }
     }
 
+    val currentIsOnlineState by rememberUpdatedState(isOnlineState)
     // H11: Watchdog consciente de ciclo de vida, conectividad y toque directo (detecta timeout y stalled)
     LaunchedEffect(embedUrl, loadGeneration, didTriggerError) {
         if (didTriggerError) return@LaunchedEffect
@@ -716,7 +784,7 @@ fun EmbedIframeWebView(
         while (!didTriggerError && !isDisposedRef.get()) {
             delay(1_000L)
             val isStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            val isOnline = PlayerNetworkMonitor.isOnline(context)
+            val isOnline = currentIsOnlineState ?: PlayerNetworkMonitor.isOnline(context)
             val latest = latestBridgeStateRef.get()
             val recentMedia = (SystemClock.elapsedRealtime() - lastMediaActivityMonoMsRef.get()) in 0L..16_000L &&
                 observedMediaHitsRef.get() >= 2
@@ -770,8 +838,9 @@ fun EmbedIframeWebView(
     }
 
     // H08: Pausar/silenciar en ON_STOP (no ON_PAUSE para multiventana/diálogos), restaurar en ON_START
-    DisposableEffect(lifecycleOwner, webView) {
+    DisposableEffect(lifecycleOwner, webView, bridgeSlot) {
         val observer = LifecycleEventObserver { _, event ->
+            if (bridgeSlot.isDestroyedRef.get() || bridgeSlot.isRenderProcessGoneRef.get()) return@LifecycleEventObserver
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
                     if (!currentIsInPipMode) {
@@ -787,11 +856,11 @@ fun EmbedIframeWebView(
                         if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
                             runCatching { WebViewCompat.setAudioMuted(webView, true) }
                         }
-                        webView.onPause()
+                        runCatching { webView.onPause() }
                     }
                 }
                 Lifecycle.Event.ON_START -> {
-                    webView.onResume()
+                    runCatching { webView.onResume() }
                     if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
                         runCatching { WebViewCompat.setAudioMuted(webView, false) }
                     }
@@ -806,8 +875,9 @@ fun EmbedIframeWebView(
         }
     }
 
-    LaunchedEffect(webView, embedUrl, refererBase, episodeNumber, renderRecoveryCount) {
-        webView.stopLoading()
+    LaunchedEffect(webView, bridgeSlot, embedUrl, refererBase, episodeNumber, renderRecoveryCount) {
+        if (bridgeSlot.isDestroyedRef.get() || bridgeSlot.isRenderProcessGoneRef.get()) return@LaunchedEffect
+        runCatching { webView.stopLoading() }
         activeEmbedUrlRef.set(embedUrl)
         loadGeneration++
         didTriggerError = false
@@ -882,11 +952,16 @@ fun EmbedIframeWebView(
         webView.loadDataWithBaseURL(refererBase, iframeDocument, "text/html", "UTF-8", refererBase)
     }
 
-    DisposableEffect(webView) {
+    DisposableEffect(Unit) {
         isDisposedRef.set(false)
         onDispose {
             isDisposedRef.set(true)
             currentOnIsPlayingChanged(false)
+        }
+    }
+
+    DisposableEffect(webView, bridgeSlot) {
+        onDispose {
             val latestState = latestBridgeStateRef.get()
             if (!currentIsResumePending() && latestState.durationSec > 0f && latestState.currentTimeSec > 0f) {
                 currentOnPersistProgress(
@@ -895,28 +970,14 @@ fun EmbedIframeWebView(
                 )
             }
             currentOnFlushTelemetry()
-            customViewCallback?.onCustomViewHidden()
+            if (!bridgeSlot.isRenderProcessGoneRef.get() && !bridgeSlot.isDestroyedRef.get()) {
+                runCatching { customViewCallback?.onCustomViewHidden() }
+            }
             customFullscreenView = null
             customViewCallback = null
-            bridgeSlot.clearAll()
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-                runCatching {
-                    WebViewCompat.removeWebMessageListener(webView, WebEmbedBridge.CHANNEL_OBJECT_NAME)
-                }
-            }
-            runCatching {
-                webView.onPause()
-                webView.stopLoading()
-                webView.webChromeClient = null
-                webView.webViewClient = WebViewClient()
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-                    webView.loadUrl("about:blank")
-                }
-                webView.clearHistory()
-                (webView.parent as? ViewGroup)?.removeView(webView)
-                webView.removeAllViews()
-                webView.destroy()
-            }
+            // Mark destroyed immediately so no queued callbacks touch this WebView; actual
+            // destroy() is scheduled on the main handler (and also triggered via AndroidView.onRelease).
+            cleanupAndScheduleDestroyWebView(webView, bridgeSlot)
         }
     }
 
@@ -947,11 +1008,15 @@ fun EmbedIframeWebView(
                 delay(450L)
                 val after = latestBridgeStateRef.get()
                 if (!isDisposedRef.get() &&
+                    !bridgeSlot.isDestroyedRef.get() &&
                     webView.isAttachedToWindow &&
                     after.isPaused &&
                     !after.isWaiting
                 ) {
-                    WebEmbedBridge.dispatchHumanTap(webView)
+                    WebEmbedBridge.dispatchHumanTap(
+                        webView = webView,
+                        isCancelled = { isDisposedRef.get() || bridgeSlot.isDestroyedRef.get() },
+                    )
                 }
             }
         }
@@ -998,11 +1063,20 @@ fun EmbedIframeWebView(
 
     Box(modifier = Modifier.fillMaxSize()) {
         // M08: Mantener WebView montado detrás de customFullscreenView para evitar recreación/desync.
-        key(webView) {
+        key(webView, bridgeSlot) {
             AndroidView(
-                factory = {
-                    (webView.parent as? ViewGroup)?.removeView(webView)
-                    webView
+                factory = { ctx ->
+                    if (bridgeSlot.isDestroyedRef.get() || bridgeSlot.isRenderProcessGoneRef.get()) {
+                        FrameLayout(ctx).apply { setBackgroundColor(android.graphics.Color.BLACK) }
+                    } else {
+                        (webView.parent as? ViewGroup)?.removeView(webView)
+                        webView
+                    }
+                },
+                onRelease = { releasedView ->
+                    if (releasedView === webView) {
+                        cleanupAndScheduleDestroyWebView(webView, bridgeSlot)
+                    }
                 },
                 modifier = Modifier.fillMaxSize(),
             )

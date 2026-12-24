@@ -235,6 +235,11 @@ class PlayerViewModel(
         probeJob?.cancel()
         captureVerifyJob?.cancel()
         repository.cancelPendingVideoPreloads()
+        repository.cancelPendingServerProbes(
+            activeSlug = slug,
+            activeEpisodeNumber = episodeNumber,
+            cancelActiveEpisodeRemaining = false,
+        )
         repository.setActivePlaybackUrl(null)
         failedUrlsThisSession.clear()
         probedCapturedUrlsThisSession.clear()
@@ -916,6 +921,13 @@ class PlayerViewModel(
         }
 
     fun onPlaybackStarted(source: VideoSource) {
+        val currentEp = _uiState.value.episodeNumber
+        // Stop remaining server probes immediately once a server is actively playing.
+        repository.cancelPendingServerProbes(
+            activeSlug = slug,
+            activeEpisodeNumber = currentEp,
+            cancelActiveEpisodeRemaining = true,
+        )
         viewModelScope.launch {
             repository.reportServerSuccess(source)
         }
@@ -978,8 +990,10 @@ class PlayerViewModel(
             maybePrewarmAlternateAudio()
         }
         val currentEp = _uiState.value.episodeNumber
-        viewModelScope.launch {
-            sessionTracker.onTick(currentEp, deltaMs, playbackSpeed)
+        if (sessionTracker.recordTickNeedsFlush(currentEp, deltaMs, playbackSpeed)) {
+            viewModelScope.launch {
+                sessionTracker.drainPendingFlush()
+            }
         }
     }
 

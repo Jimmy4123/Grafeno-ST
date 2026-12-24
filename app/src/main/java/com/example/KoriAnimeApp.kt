@@ -130,6 +130,7 @@ class AppContainer(application: Application) {
         if (aggressive) {
             videoPreloadManager.cancelPendingPreloads()
             com.example.core.media.BannerMediaCache.clearRedirectAndPrefetchState()
+            com.example.ui.components.releaseWarmBannerPlayer()
             com.example.ui.components.CommentBannerVideoPool.releaseAll()
             com.example.ui.components.clearCosmeticCaches()
         }
@@ -158,7 +159,8 @@ class AppContainer(application: Application) {
             scopeFlow
                 .flatMapLatest { uid -> preferencesRepository.localProfileFlowFor(uid) }
                 .collect { profile ->
-                    if (profile.bannerType == com.example.domain.model.MediaSourceType.HTTPS_URL &&
+                    if (!com.example.core.runtime.RuntimeExecutionCoordinator.isPlayerPriorityActive.value &&
+                        profile.bannerType == com.example.domain.model.MediaSourceType.HTTPS_URL &&
                         com.example.core.media.ProfileMediaFormatUtils.isVideoUrl(profile.bannerValue)
                     ) {
                         com.example.core.media.BannerMediaCache.prefetchBannerAsync(

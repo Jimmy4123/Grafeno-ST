@@ -468,6 +468,44 @@ class ServerPrewarmEngine(
         }
     }
 
+    /**
+     * Cancels in-flight background server probes once playback starts so remaining servers
+     * stop competing for network, CPU, and Room writes while ExoPlayer/WebView decodes.
+     * Snapshots already received remain available in UI; cancelled runs are NOT cached as partial lists.
+     */
+    fun cancelPendingProbes(
+        activeSlug: String? = null,
+        activeEpisodeNumber: Int? = null,
+        cancelActiveEpisodeRemaining: Boolean = false,
+    ) {
+        val sourcesIter = inFlightSources.entries.iterator()
+        while (sourcesIter.hasNext()) {
+            val (key, deferred) = sourcesIter.next()
+            val matchesActive = activeSlug != null && activeEpisodeNumber != null &&
+                key.slug == activeSlug && key.episodeNumber == activeEpisodeNumber
+            if (!matchesActive) {
+                deferred.cancel()
+                sourcesIter.remove()
+            }
+        }
+        val preparedIter = inFlightPrepared.entries.iterator()
+        while (preparedIter.hasNext()) {
+            val (key, active) = preparedIter.next()
+            val matchesActive = activeSlug != null && activeEpisodeNumber != null &&
+                key.slug == activeSlug && key.episodeNumber == activeEpisodeNumber
+            if (!matchesActive || cancelActiveEpisodeRemaining) {
+                val snapshot = active.latestSnapshot.get()
+                if (cancelActiveEpisodeRemaining && snapshot.any { it.isPlayable }) {
+                    // Preserve playable entries discovered so far without losing fallback options.
+                    preparedCache.putIfAbsent(key, CachedPreparedList(snapshot, System.currentTimeMillis()))
+                    trimPreparedCache()
+                }
+                active.deferred.cancel()
+                preparedIter.remove()
+            }
+        }
+    }
+
     fun clearMemoryCaches() {
         sourcesCache.clear()
         preparedCache.clear()

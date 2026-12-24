@@ -2,6 +2,7 @@ package com.example.modo_dex.core
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -67,23 +68,66 @@ object DexEntryPoint {
         val context = LocalContext.current
         val deviceProfile = remember(context) { DevicePerformance.profile(context) }
         val prefersReducedMotion = rememberPrefersReducedMotion()
+        val isPlayerPriority by com.example.core.runtime.RuntimeExecutionCoordinator
+            .isPlayerPriorityActive
+            .collectAsStateWithLifecycle()
         val activeProfile = snapshot.activeProfile ?: DexProfile.TV_10FT
+
+        // Quantize volatile RAM and VRR refresh rate into discrete buckets so minor ticks
+        // never invalidate the entire DexShell Compose subtree.
+        val ramPressureBucket = when {
+            snapshot.environment.availableRamBytes <= 0L -> 0
+            snapshot.environment.availableRamBytes <= 350L * 1024L * 1024L -> 1
+            else -> 2
+        }
+        val refreshRateBucket = if (snapshot.environment.refreshRateHz >= 90f) 1 else 0
 
         val budget = remember(
             activeProfile,
             deviceProfile.tier,
             snapshot.environment.isLowRamDevice,
             snapshot.environment.supportsRenderEffect,
-            snapshot.environment.availableRamBytes,
+            ramPressureBucket,
             snapshot.environment.memoryClassMb,
-            snapshot.environment.refreshRateHz,
+            refreshRateBucket,
             prefersReducedMotion,
+            isPlayerPriority,
         ) {
-            DexPerformancePolicy.resolve(
+            val base = DexPerformancePolicy.resolve(
                 profile = activeProfile,
                 deviceTier = deviceProfile.tier,
                 environment = snapshot.environment,
                 prefersReducedMotion = prefersReducedMotion,
+            )
+            if (isPlayerPriority) {
+                base.copy(
+                    allowOpticalBlur = false,
+                    allowInfiniteDecorativeMotion = false,
+                    allowShadows = false,
+                )
+            } else {
+                base
+            }
+        }
+
+        androidx.compose.runtime.LaunchedEffect(budget, deviceProfile) {
+            val isConstrained = budget.tier == com.example.modo_dex.performance.DexPerformanceTier.TV_LOW
+            com.example.core.runtime.RuntimeExecutionCoordinator.updatePlaybackMediaBudget(
+                com.example.core.runtime.PlaybackMediaBudget(
+                    exoMinBufferMs = budget.exoMinBufferMs,
+                    exoMaxBufferMs = budget.exoMaxBufferMs,
+                    exoBufferForPlaybackMs = budget.exoBufferForPlaybackMs,
+                    exoBufferForPlaybackAfterRebufferMs = budget.exoBufferForPlaybackAfterRebufferMs,
+                    exoTargetBufferBytes = if (isConstrained) {
+                        minOf(deviceProfile.exoTargetBufferBytes, 16 * 1024 * 1024)
+                    } else {
+                        deviceProfile.exoTargetBufferBytes
+                    },
+                    exoBackBufferMs = deviceProfile.exoBackBufferMs,
+                    maxVideoWidthPx = budget.maxVideoWidthPx,
+                    maxVideoHeightPx = budget.maxVideoHeightPx,
+                    isConstrained = isConstrained,
+                ),
             )
         }
 

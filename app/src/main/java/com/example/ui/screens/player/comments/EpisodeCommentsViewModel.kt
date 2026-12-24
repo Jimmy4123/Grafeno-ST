@@ -115,9 +115,16 @@ class EpisodeCommentsViewModel(
     val uiState: StateFlow<EpisodeCommentsUiState> = _uiState.asStateFlow()
 
     private var episodeListenerJob: Job? = null
+    private var leaderboardListenerJob: Job? = null
+    private var selfProfileListenerJob: Job? = null
+    private var moderationMetadataJob: Job? = null
     private var threadsBuildJob: Job? = null
     private var cooldownJob: Job? = null
     private var activeEpisodeKey: String = ""
+    private var boundSlug: String = ""
+    private var boundEpisodeNumber: Int = 0
+    private var isSuspended: Boolean = true
+    private var moderationLoadedForUser: String? = null
 
     private val draftStore = EpisodeDraftStore()
     private val inFlightProfileIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -125,30 +132,33 @@ class EpisodeCommentsViewModel(
     private val pendingLikeStates = ConcurrentHashMap<String, Boolean>()
     private val likeMutexes = ConcurrentHashMap<String, Mutex>()
 
-    init {
-        if (economyLedgerRepo != null) {
-            viewModelScope.launch {
+    private fun startAuxiliaryObserversIfNeeded() {
+        if (economyLedgerRepo != null && leaderboardListenerJob?.isActive != true) {
+            leaderboardListenerJob = viewModelScope.launch {
                 economyLedgerRepo.observeAllLeaderboardsMap(limit = 120L).collect { statsMap ->
                     _uiState.update { it.copy(economyStatsByUserId = statsMap) }
                 }
             }
         }
         if (currentUserId.isNotBlank() && currentUserId != "guest" && commentsRepo != null) {
-            viewModelScope.launch {
-                val restriction = commentsRepo.getActiveCommentRestriction(currentUserId)
-                val moderator = commentsRepo.canCurrentUserModerate()
-                val anyAdmin = commentsRepo.isCurrentUserAnyAdmin()
-                _uiState.update {
-                    it.copy(
-                        isBanned = restriction != null,
-                        commentRestriction = restriction,
-                        canModerate = moderator,
-                        isCurrentUserAdmin = anyAdmin,
-                    )
+            if (moderationLoadedForUser != currentUserId && moderationMetadataJob?.isActive != true) {
+                moderationMetadataJob = viewModelScope.launch {
+                    val restriction = commentsRepo.getActiveCommentRestriction(currentUserId)
+                    val moderator = commentsRepo.canCurrentUserModerate()
+                    val anyAdmin = commentsRepo.isCurrentUserAnyAdmin()
+                    moderationLoadedForUser = currentUserId
+                    _uiState.update {
+                        it.copy(
+                            isBanned = restriction != null,
+                            commentRestriction = restriction,
+                            canModerate = moderator,
+                            isCurrentUserAdmin = anyAdmin,
+                        )
+                    }
                 }
             }
-            if (communityRepo != null) {
-                viewModelScope.launch {
+            if (communityRepo != null && selfProfileListenerJob?.isActive != true) {
+                selfProfileListenerJob = viewModelScope.launch {
                     communityRepo.observePublicProfile(currentUserId).collect { loadState ->
                         if (loadState is CommunityLoadState.Success) {
                             val profile = loadState.data
@@ -170,6 +180,24 @@ class EpisodeCommentsViewModel(
         }
     }
 
+    /**
+     * Suspends all active Firestore listeners and background thread rebuilds while keeping
+     * loaded comments, hydrated profiles, drafts, and expansion states cached in memory.
+     */
+    fun suspendObservers() {
+        isSuspended = true
+        episodeListenerJob?.cancel()
+        episodeListenerJob = null
+        leaderboardListenerJob?.cancel()
+        leaderboardListenerJob = null
+        selfProfileListenerJob?.cancel()
+        selfProfileListenerJob = null
+        moderationMetadataJob?.cancel()
+        moderationMetadataJob = null
+        threadsBuildJob?.cancel()
+        threadsBuildJob = null
+    }
+
     fun bindEpisode(slug: String, episodeNumber: Int) {
         val repo = commentsRepo ?: run {
             _uiState.update {
@@ -182,52 +210,66 @@ class EpisodeCommentsViewModel(
             }
             return
         }
-        val key = repo.buildEpisodeKey(slug, episodeNumber)
-        if (key == activeEpisodeKey && episodeListenerJob?.isActive == true) return
+        isSuspended = false
+        boundSlug = slug
+        boundEpisodeNumber = episodeNumber
+        startAuxiliaryObserversIfNeeded()
 
-        // H12: Guardar borrador del episodio saliente (solo si no estaba editando) y restaurar el del entrante.
-        val previousState = _uiState.value
-        if (activeEpisodeKey.isNotBlank() && previousState.editingComment == null) {
-            draftStore.save(activeEpisodeKey, previousState.draftText, previousState.isSpoiler)
+        val key = repo.buildEpisodeKey(slug, episodeNumber)
+        val sameEpisode = (key == activeEpisodeKey)
+        if (sameEpisode && episodeListenerJob?.isActive == true) return
+
+        val hasCachedSameEpisode = sameEpisode &&
+            (_uiState.value.allComments.isNotEmpty() || _uiState.value.errorMessage == null && !_uiState.value.isLoading)
+
+        if (!sameEpisode) {
+            // H12: Guardar borrador del episodio saliente (solo si no estaba editando) y restaurar el del entrante.
+            val previousState = _uiState.value
+            if (activeEpisodeKey.isNotBlank() && previousState.editingComment == null) {
+                draftStore.save(activeEpisodeKey, previousState.draftText, previousState.isSpoiler)
+            }
+            val restoredDraft = draftStore.get(key)
+            activeEpisodeKey = key
+
+            syncedLikeIds.clear()
+            pendingLikeStates.clear()
+
+            _uiState.update {
+                it.copy(
+                    episodeKey = key,
+                    slug = slug,
+                    episodeNumber = episodeNumber,
+                    isLoading = true,
+                    errorMessage = null,
+                    allComments = emptyList(),
+                    threads = emptyList(),
+                    totalVisibleCount = 0,
+                    visibleRootLimit = 20,
+                    hasMoreRoots = false,
+                    likedCommentIds = emptySet(),
+                    revealedSpoilerIds = emptySet(),
+                    expandedReplyParentIds = emptySet(),
+                    draftText = restoredDraft.text,
+                    isSpoiler = restoredDraft.isSpoiler,
+                    replyTarget = null,
+                    replyToAuthorLabel = "",
+                    editingComment = null,
+                    inputError = null,
+                    showEmojiPanel = false,
+                )
+            }
         }
-        val restoredDraft = draftStore.get(key)
-        activeEpisodeKey = key
 
         episodeListenerJob?.cancel()
         threadsBuildJob?.cancel()
-        syncedLikeIds.clear()
-        pendingLikeStates.clear()
-
-        _uiState.update {
-            it.copy(
-                episodeKey = key,
-                slug = slug,
-                episodeNumber = episodeNumber,
-                isLoading = true,
-                errorMessage = null,
-                allComments = emptyList(),
-                threads = emptyList(),
-                totalVisibleCount = 0,
-                visibleRootLimit = 20,
-                hasMoreRoots = false,
-                likedCommentIds = emptySet(),
-                revealedSpoilerIds = emptySet(),
-                expandedReplyParentIds = emptySet(),
-                draftText = restoredDraft.text,
-                isSpoiler = restoredDraft.isSpoiler,
-                replyTarget = null,
-                replyToAuthorLabel = "",
-                editingComment = null,
-                inputError = null,
-                showEmojiPanel = false,
-            )
-        }
 
         episodeListenerJob = viewModelScope.launch {
             repo.observeEpisodeComments(key).collect { loadState ->
                 when (loadState) {
                     CommunityLoadState.Loading -> {
-                        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+                        if (!hasCachedSameEpisode) {
+                            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+                        }
                     }
                     is CommunityLoadState.Error -> {
                         _uiState.update {
@@ -791,8 +833,7 @@ class EpisodeCommentsViewModel(
 
     override fun onCleared() {
         super.onCleared()
-        episodeListenerJob?.cancel()
-        threadsBuildJob?.cancel()
+        suspendObservers()
         cooldownJob?.cancel()
     }
 

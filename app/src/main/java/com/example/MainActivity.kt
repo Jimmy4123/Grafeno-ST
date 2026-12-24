@@ -1,7 +1,5 @@
 package com.example
 
-import android.graphics.RenderEffect
-import android.graphics.Shader
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -35,7 +33,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -53,6 +50,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -378,6 +376,20 @@ private fun KoriAnimeRoot(
         )
         baseDexSnapshot.copy(sessionMode = resolvedMode)
     }
+    LaunchedEffect(isPlayerActive, transitionState.isDexShellMounted) {
+        if (isPlayerActive) {
+            com.example.core.runtime.RuntimeExecutionCoordinator.enterPlayer("main_activity_player_active")
+        } else {
+            com.example.core.runtime.RuntimeExecutionCoordinator.exitPlayer(
+                returnToDexOrTv = transitionState.isDexShellMounted,
+                reason = "main_activity_browse",
+            )
+            // Restore mobile default playback budget when leaving DeX/TV shell.
+            if (!transitionState.isDexShellMounted) {
+                com.example.core.runtime.RuntimeExecutionCoordinator.updatePlaybackMediaBudget(null)
+            }
+        }
+    }
     val latestDexEnvironment by rememberUpdatedState(dexSnapshot.environment)
     val handlePlayerFullscreenOrientation: (Boolean) -> Unit = remember(hostActivity, orientationManager) {
         { requested ->
@@ -408,7 +420,7 @@ private fun KoriAnimeRoot(
         transitionState.committedMode,
     ) {
         val override = sessionManualOverride
-        if (override == null) {
+        if (override == null || override == dexSnapshot.config.manualPolicy) {
             dexSnapshot
         } else {
             val overriddenConfig = dexSnapshot.config.copy(manualPolicy = override)
@@ -600,17 +612,12 @@ private fun KoriAnimeRoot(
                 transitionController.onExitAnimationComplete(phase.request.epoch)
             }
             is com.example.modo_dex.core.SmartDexTransitionPhase.Loading -> {
-                // Readiness gate: waits until target shell commits & draws a frame, plus Home hero settled/cached.
+                // Event-driven readiness gate (zero busy frame loop): waits for target frame + hero settled/cached.
                 withTimeoutOrNull(4_000L) {
-                    while (homeFrameReadyEpoch != phase.request.epoch) {
-                        withFrameNanos { }
-                    }
-                    while (
-                        homeViewModel.uiState.value.isHeroLoading &&
-                        homeViewModel.uiState.value.heroItems.isEmpty() &&
-                        homeViewModel.uiState.value.heroErrorMessage == null
-                    ) {
-                        withFrameNanos { }
+                    androidx.compose.runtime.snapshotFlow { homeFrameReadyEpoch == phase.request.epoch }
+                        .first { it }
+                    homeViewModel.uiState.first { st ->
+                        !(st.isHeroLoading && st.heroItems.isEmpty() && st.heroErrorMessage == null)
                     }
                 }
                 transitionController.onTargetReady(phase.request.epoch)
@@ -661,18 +668,6 @@ private fun KoriAnimeRoot(
         },
         animationSpec = shellAnimSpec,
         label = "smart_dex_shell_shift",
-    )
-    val shellBlurRadiusDp by animateFloatAsState(
-        targetValue = if (
-            allowTransitionBlur &&
-            transitionPhase is com.example.modo_dex.core.SmartDexTransitionPhase.Exiting
-        ) {
-            10f
-        } else {
-            0f
-        },
-        animationSpec = shellAnimSpec,
-        label = "smart_dex_shell_blur",
     )
 
     // Restore dock visibility whenever user switches tab, IME closes, or reducedMotion is active.
@@ -869,7 +864,7 @@ private fun KoriAnimeRoot(
     }
 
     val backdropCapture = rememberBackdropCaptureState(
-        enabled = tokens.elevation.useOpticalBlur && shouldShowChrome,
+        enabled = tokens.elevation.useOpticalBlur && shouldShowChrome && !transitionState.isDexShellMounted && !isPlayerActive,
     )
     // No simulated badges: populated only when a real reactive unread source is wired.
     val dockBadges: Map<TopLevelTab, DockBadge> = remember { emptyMap() }
@@ -883,13 +878,6 @@ private fun KoriAnimeRoot(
                     scaleX = shellScale
                     scaleY = shellScale
                     translationY = with(density) { shellShiftDp.dp.toPx() }
-                    renderEffect = if (allowTransitionBlur && shellBlurRadiusDp > 0.5f) {
-                        val px = with(density) { shellBlurRadiusDp.dp.toPx() }
-                        RenderEffect.createBlurEffect(px, px, Shader.TileMode.CLAMP)
-                            .asComposeRenderEffect()
-                    } else {
-                        null
-                    }
                 },
         ) {
             if (transitionState.isDexShellMounted && dexClassicOverlay == null) {
@@ -1403,16 +1391,6 @@ private fun KoriAnimeRoot(
                         ),
                     )
                     val playerState by playerVm.uiState.collectAsStateWithLifecycle()
-                    val commentsVm: EpisodeCommentsViewModel = viewModel(
-                        key = "comments_${currentUserId}_${route.slug}",
-                        factory = EpisodeCommentsViewModel.factory(
-                            currentUserId = currentUserId,
-                            commentsRepo = app.container.episodeCommentsRepository,
-                            communityRepo = app.container.communityProfileRepository,
-                            notificationHub = app.container.notificationHub,
-                            economyLedgerRepo = app.container.economyLedgerRepository,
-                        ),
-                    )
                     PlayerScreen(
                         animeTitle = playerState.displayTitle,
                         viewModel = playerVm,
@@ -1440,6 +1418,17 @@ private fun KoriAnimeRoot(
                             )
                         },
                         commentsContent = { activeEpisodeNumber ->
+                            // Lazy: EpisodeCommentsViewModel is instantiated ONLY when the user opens comments.
+                            val commentsVm: EpisodeCommentsViewModel = viewModel(
+                                key = "comments_${currentUserId}_${route.slug}",
+                                factory = EpisodeCommentsViewModel.factory(
+                                    currentUserId = currentUserId,
+                                    commentsRepo = app.container.episodeCommentsRepository,
+                                    communityRepo = app.container.communityProfileRepository,
+                                    notificationHub = app.container.notificationHub,
+                                    economyLedgerRepo = app.container.economyLedgerRepository,
+                                ),
+                            )
                             EpisodeCommentsSection(
                                 slug = route.slug,
                                 episodeNumber = activeEpisodeNumber,

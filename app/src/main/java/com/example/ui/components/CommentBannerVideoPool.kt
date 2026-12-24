@@ -56,18 +56,30 @@ import java.util.concurrent.atomic.AtomicReference
 @OptIn(UnstableApi::class)
 object CommentBannerVideoPool {
     private const val MAX_POOL_PLAYERS = 2
-    private const val COMMENT_VIDEO_MAX_WIDTH = 960
-    private const val COMMENT_VIDEO_MAX_HEIGHT = 540
-    private const val COMMENT_VIDEO_MAX_FPS = 30
-    private const val COMMENT_VIDEO_BUFFER_BYTES = 2 * 1024 * 1024
+    private const val COMMENT_VIDEO_MAX_WIDTH = 480
+    private const val COMMENT_VIDEO_MAX_HEIGHT = 160
+    private const val COMMENT_VIDEO_MAX_FPS = 24
+    private const val COMMENT_VIDEO_BUFFER_BYTES = 512 * 1024
     private const val COMMENT_POSTER_WIDTH_PX = 360
     private const val COMMENT_POSTER_HEIGHT_PX = 110
 
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
     private class Slot(val player: ExoPlayer) {
         var inUse: Boolean = false
+        var evictWhenReleased: Boolean = false
         var lastMediaKey: String? = null
         var lastWidth: Int = 0
         var lastHeight: Int = 0
+        var boundTextureView: java.lang.ref.WeakReference<TextureView>? = null
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
     }
 
     private val slots = ArrayList<Slot>(MAX_POOL_PLAYERS)
@@ -144,40 +156,103 @@ object CommentBannerVideoPool {
     }
 
     @Synchronized
+    fun bindTextureView(target: ExoPlayer, view: TextureView) {
+        slots.firstOrNull { it.player === target }?.let {
+            it.boundTextureView = java.lang.ref.WeakReference(view)
+        }
+    }
+
+    @Synchronized
+    fun isEvicted(target: ExoPlayer): Boolean {
+        val slot = slots.firstOrNull { it.player === target } ?: return true
+        return slot.evictWhenReleased
+    }
+
+    @Synchronized
+    fun unbindTextureView(target: ExoPlayer, view: TextureView) {
+        slots.firstOrNull { it.player === target }?.let {
+            if (it.boundTextureView?.get() === view) {
+                it.boundTextureView = null
+            }
+        }
+    }
+
+    @Synchronized
     fun release(target: ExoPlayer, evict: Boolean = false) {
         val idx = slots.indexOfFirst { it.player === target }
         if (idx < 0) {
-            runCatching {
-                target.stop()
-                target.release()
+            runOnMain {
+                runCatching {
+                    target.stop()
+                    target.clearMediaItems()
+                    target.release()
+                }
             }
             return
         }
         val slot = slots[idx]
-        runCatching {
-            slot.player.pause()
-            if (evict) {
-                slot.player.stop()
-                slot.player.clearMediaItems()
-            }
-        }
-        if (evict) {
-            runCatching { slot.player.release() }
+        val tv = slot.boundTextureView?.get()
+        slot.boundTextureView = null
+        val shouldEvict = evict || slot.evictWhenReleased
+        if (shouldEvict) {
             slots.removeAt(idx)
+            runOnMain {
+                runCatching {
+                    if (tv != null) slot.player.clearVideoTextureView(tv)
+                    slot.player.stop()
+                    slot.player.clearMediaItems()
+                    slot.player.release()
+                }
+            }
         } else {
             slot.inUse = false
+            runOnMain {
+                runCatching {
+                    if (tv != null) slot.player.clearVideoTextureView(tv)
+                    slot.player.pause()
+                }
+            }
         }
     }
 
     @Synchronized
     fun releaseAll() {
-        val snapshot = slots.toList()
-        slots.clear()
-        snapshot.forEach { slot ->
-            runCatching {
-                slot.player.stop()
-                slot.player.clearMediaItems()
-                slot.player.release()
+        val toEvict = ArrayList<Pair<ExoPlayer, TextureView?>>()
+        val toPauseAndStop = ArrayList<Pair<ExoPlayer, TextureView?>>()
+        val iterator = slots.iterator()
+        while (iterator.hasNext()) {
+            val slot = iterator.next()
+            val tv = slot.boundTextureView?.get()
+            slot.boundTextureView = null
+            if (slot.inUse) {
+                // Stop decoding immediately while deferring release() until the composable disposes.
+                slot.evictWhenReleased = true
+                slot.lastMediaKey = null
+                slot.lastWidth = 0
+                slot.lastHeight = 0
+                toPauseAndStop.add(slot.player to tv)
+            } else {
+                iterator.remove()
+                toEvict.add(slot.player to tv)
+            }
+        }
+        if (toEvict.isEmpty() && toPauseAndStop.isEmpty()) return
+        runOnMain {
+            toPauseAndStop.forEach { (player, tv) ->
+                runCatching {
+                    if (tv != null) player.clearVideoTextureView(tv)
+                    player.pause()
+                    player.stop()
+                    player.clearMediaItems()
+                }
+            }
+            toEvict.forEach { (player, tv) ->
+                runCatching {
+                    if (tv != null) player.clearVideoTextureView(tv)
+                    player.stop()
+                    player.clearMediaItems()
+                    player.release()
+                }
             }
         }
     }
@@ -347,6 +422,10 @@ fun CommentBannerVideoSurface(
                 else -> null
             }
         }
+        if (CommentBannerVideoPool.isEvicted(player)) {
+            return@LaunchedEffect
+        }
+
         if (resolvedUri == null) {
             player.stop()
             player.clearMediaItems()
@@ -410,6 +489,7 @@ fun CommentBannerVideoSurface(
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                         if (boundTextureViewRef.getAndSet(this@apply) !== this@apply) {
+                            CommentBannerVideoPool.bindTextureView(player, this@apply)
                             player.setVideoTextureView(this@apply)
                         }
                         applyCenterCropMatrix(
@@ -435,6 +515,7 @@ fun CommentBannerVideoSurface(
 
                     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
                         if (boundTextureViewRef.compareAndSet(this@apply, null)) {
+                            CommentBannerVideoPool.unbindTextureView(player, this@apply)
                             runCatching { player.clearVideoTextureView(this@apply) }
                         }
                         return true
@@ -455,6 +536,7 @@ fun CommentBannerVideoSurface(
         update = { textureView ->
             if (textureView.isAvailable) {
                 if (boundTextureViewRef.getAndSet(textureView) !== textureView) {
+                    CommentBannerVideoPool.bindTextureView(player, textureView)
                     player.setVideoTextureView(textureView)
                 }
                 applyCenterCropMatrix(textureView, videoWidth, videoHeight, alignX, alignY, zoom)

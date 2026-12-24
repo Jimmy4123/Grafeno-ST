@@ -63,6 +63,8 @@ object BannerMediaCache {
     private var prefetchGateConfigured = false
     private val inFlightPrefetch = ConcurrentHashMap<String, Job>()
     private val recentlyPrefetchedAt = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var playbackPriorityActive: Boolean = false
     private val cacheLock = Any()
     private val posterDiskLock = Any()
 
@@ -214,6 +216,7 @@ object BannerMediaCache {
         rawUrl: String,
         isHighPriority: Boolean = false,
     ) {
+        if (playbackPriorityActive) return
         if (!ProfileMediaFormatUtils.isVideoUrl(rawUrl)) return
         val appContext = context.applicationContext
         val key = canonicalCacheKey(rawUrl)
@@ -267,6 +270,13 @@ object BannerMediaCache {
         inFlightPrefetch[key] = job
     }
 
+    fun setPlaybackPriorityActive(active: Boolean) {
+        playbackPriorityActive = active
+        if (active) {
+            cancelPendingPrefetches()
+        }
+    }
+
     fun cancelPendingPrefetches() {
         inFlightPrefetch.values.forEach { it.cancel() }
         inFlightPrefetch.clear()
@@ -281,17 +291,32 @@ object BannerMediaCache {
 
     fun savePosterToDisk(context: Context, mediaKeySource: String, bitmap: Bitmap) {
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return
-        val encodedBytes = runCatching {
-            val out = java.io.ByteArrayOutputStream()
-            if (bitmap.compress(Bitmap.CompressFormat.JPEG, POSTER_JPEG_QUALITY, out)) {
-                out.toByteArray()
-            } else {
-                null
-            }
+        // Copy into an isolated software Bitmap so async JPEG compression never races against
+        // Compose/Skia RenderThread reading the caller's Bitmap backing pixels.
+        val snapshot = runCatching {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
         }.getOrNull() ?: return
         val appContext = context.applicationContext
         val key = canonicalCacheKey(mediaKeySource)
         scope.launch {
+            val encodedBytes = try {
+                if (snapshot.isRecycled) {
+                    null
+                } else {
+                    runCatching {
+                        val out = java.io.ByteArrayOutputStream()
+                        if (snapshot.compress(Bitmap.CompressFormat.JPEG, POSTER_JPEG_QUALITY, out)) {
+                            out.toByteArray()
+                        } else {
+                            null
+                        }
+                    }.getOrNull()
+                }
+            } finally {
+                if (!snapshot.isRecycled) {
+                    runCatching { snapshot.recycle() }
+                }
+            } ?: return@launch
             synchronized(posterDiskLock) {
                 runCatching {
                     val dir = File(appContext.cacheDir, POSTER_CACHE_DIR).apply { mkdirs() }

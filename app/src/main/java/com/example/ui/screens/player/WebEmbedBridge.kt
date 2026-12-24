@@ -600,8 +600,9 @@ object WebEmbedBridge {
         webView: WebView,
         normalizedX: Float = 0.5f,
         normalizedY: Float = 0.5f,
+        isCancelled: () -> Boolean = { false },
     ): Boolean {
-        if (!webView.isAttachedToWindow) return false
+        if (isCancelled() || !webView.isAttachedToWindow) return false
         val width = webView.width
         val height = webView.height
         if (width <= 0 || height <= 0) return false
@@ -627,7 +628,7 @@ object WebEmbedBridge {
                 source = InputDevice.SOURCE_TOUCHSCREEN
             }
             try {
-                if (!webView.isAttachedToWindow) return false
+                if (isCancelled() || !webView.isAttachedToWindow) return false
                 webView.dispatchTouchEvent(downEvent)
                 sentDown = true
             } finally {
@@ -637,7 +638,7 @@ object WebEmbedBridge {
             val pressDurationMs = Random.nextLong(55L, 95L)
             delay(pressDurationMs / 2L)
 
-            if (!webView.isAttachedToWindow) return false
+            if (isCancelled() || !webView.isAttachedToWindow) return false
             val moveTime = SystemClock.uptimeMillis()
             val moveEvent = MotionEvent.obtain(
                 downTime,
@@ -657,7 +658,7 @@ object WebEmbedBridge {
 
             delay(pressDurationMs - (pressDurationMs / 2L))
 
-            if (!webView.isAttachedToWindow) return false
+            if (isCancelled() || !webView.isAttachedToWindow) return false
             val upTime = SystemClock.uptimeMillis()
             val upEvent = MotionEvent.obtain(
                 downTime,
@@ -677,7 +678,7 @@ object WebEmbedBridge {
                 upEvent.recycle()
             }
         } finally {
-            if (sentDown && !completed && webView.isAttachedToWindow) {
+            if (sentDown && !completed && !isCancelled() && webView.isAttachedToWindow) {
                 val cancelEvent = MotionEvent.obtain(
                     downTime,
                     SystemClock.uptimeMillis(),

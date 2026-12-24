@@ -161,10 +161,7 @@ class ProfileViewModel(
             communityRepo.observePointClaims(currentUserId)
         }
 
-    val economyConfig: StateFlow<EconomyConfig> =
-        (adminRepo?.observeEconomyConfig() ?: flowOf(CommunityLoadState.Success(EconomyConfig())))
-            .map { (it as? CommunityLoadState.Success)?.data ?: EconomyConfig() }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EconomyConfig())
+    val economyConfig: StateFlow<EconomyConfig> = animeRepository.activeEconomyConfigFlow
 
     val ownWalletExt: StateFlow<EconomyWalletExt> =
         if (isGuest || economyLedgerRepo == null) {

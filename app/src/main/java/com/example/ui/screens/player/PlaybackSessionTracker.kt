@@ -96,18 +96,22 @@ class PlaybackSessionTracker(
         }
     }
 
-    suspend fun onTick(episodeNumber: Int, deltaMs: Long, playbackSpeed: Float) {
-        if (deltaMs <= 0L || deltaMs > MAX_TICK_DELTA_MS) return
+    private var pendingFlushTask: FlushTask? = null
+    private var pendingRotateTask: FlushTask? = null
+
+    /**
+     * Lightweight synchronous tick recorder. Returns true only when a coroutine must be
+     * launched to call [drainPendingFlush] (episode/speed rotation or periodic 10 s flush).
+     */
+    fun recordTickNeedsFlush(episodeNumber: Int, deltaMs: Long, playbackSpeed: Float): Boolean {
+        if (deltaMs <= 0L || deltaMs > MAX_TICK_DELTA_MS) return false
         val nowMono = monotonicMs()
         val nowWall = wallClockMs()
-        var rotateTask: FlushTask? = null
-        var periodicTask: FlushTask? = null
-
         synchronized(stateLock) {
             val changedContext = activeSessionEpisode != episodeNumber ||
                 (activeSessionWatchedMs > 0L && abs(activeSessionSpeed - playbackSpeed) > 0.01f)
             if (changedContext) {
-                rotateTask = pendingWriteForLocked(nowMono, nowWall, resetAfter = true)
+                pendingRotateTask = pendingWriteForLocked(nowMono, nowWall, resetAfter = true)
                 activeSessionEpisode = episodeNumber
             }
             if (activeSessionStartWallMs == 0L) {
@@ -121,12 +125,27 @@ class PlaybackSessionTracker(
             activeSessionSpeed = playbackSpeed
 
             if (activeSessionWatchedMs >= MIN_PERSIST_MS && (nowMono - lastFlushMonoMs) >= PERIODIC_FLUSH_INTERVAL_MS) {
-                periodicTask = pendingWriteForLocked(nowMono, nowWall, resetAfter = false)
+                pendingFlushTask = pendingWriteForLocked(nowMono, nowWall, resetAfter = false)
             }
+            return pendingRotateTask != null || pendingFlushTask != null
         }
+    }
 
+    suspend fun drainPendingFlush() {
+        val (rotateTask, periodicTask) = synchronized(stateLock) {
+            val pair = pendingRotateTask to pendingFlushTask
+            pendingRotateTask = null
+            pendingFlushTask = null
+            pair
+        }
         rotateTask?.let { executeSerialized(it) }
         periodicTask?.let { executeSerialized(it) }
+    }
+
+    suspend fun onTick(episodeNumber: Int, deltaMs: Long, playbackSpeed: Float) {
+        if (recordTickNeedsFlush(episodeNumber, deltaMs, playbackSpeed)) {
+            drainPendingFlush()
+        }
     }
 
     suspend fun flush(resetSegment: Boolean) {
