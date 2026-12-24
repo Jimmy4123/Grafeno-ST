@@ -1,10 +1,17 @@
 package com.example
 
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
@@ -12,18 +19,23 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -33,9 +45,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -281,6 +298,219 @@ private fun KoriAnimeRoot(
     var lastAdminTab by remember { mutableStateOf<AdminConsoleTab?>(null) }
     val appContext = androidx.compose.ui.platform.LocalContext.current
     val tokens = LocalAppDesign.current
+    val dexStore = remember(app) { com.example.modo_dex.core.DexPreferencesStore(app) }
+    LaunchedEffect(dexStore) {
+        dexStore.migrateLegacyManualOverrideIfNeeded()
+    }
+    val dexSnapshot = com.example.modo_dex.core.DexEntryPoint.rememberRuntimeSnapshot(dexStore)
+    val baseDexSettingsActions = remember(dexStore, rootScope) {
+        com.example.modo_dex.core.DexEntryPoint.buildSettingsActions(dexStore, rootScope)
+    }
+    var sessionManualOverride by remember { mutableStateOf<com.example.modo_dex.core.DexManualPolicy?>(null) }
+    var lastEnvIsLandscape by remember { mutableStateOf(dexSnapshot.environment.isLandscape) }
+    val dexSettingsActions = remember(baseDexSettingsActions) {
+        baseDexSettingsActions.copy(
+            onUpdateManualPolicy = { policy ->
+                sessionManualOverride = null
+                baseDexSettingsActions.onUpdateManualPolicy(policy)
+            },
+        )
+    }
+    val effectiveSnapshot = remember(dexSnapshot, sessionManualOverride) {
+        val override = sessionManualOverride
+        if (override == null) {
+            dexSnapshot
+        } else {
+            val overriddenConfig = dexSnapshot.config.copy(manualPolicy = override)
+            val overriddenMode = com.example.modo_dex.core.DexModeResolver.resolve(
+                config = overriddenConfig,
+                env = dexSnapshot.environment,
+            )
+            dexSnapshot.copy(config = overriddenConfig, sessionMode = overriddenMode)
+        }
+    }
+
+    var dexClassicOverlay by remember { mutableStateOf<String?>(null) }
+    var dexResetToHomeSignal by remember { mutableIntStateOf(0) }
+    var mobileResetToHomePending by remember { mutableStateOf(false) }
+    var homeFrameReadyEpoch by remember { mutableLongStateOf(0L) }
+
+    val transitionController = remember {
+        com.example.modo_dex.core.SmartDexTransitionController(initialMode = effectiveSnapshot.sessionMode)
+    }
+    val transitionState by transitionController.state.collectAsStateWithLifecycle()
+    val transitionPhase = transitionState.phase
+    val isReducedMotion = tokens.reducedMotion ||
+        com.example.core.device.rememberPrefersReducedMotion()
+    val allowTransitionBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        !isReducedMotion &&
+        !effectiveSnapshot.environment.isLowRamDevice &&
+        !effectiveSnapshot.environment.isTelevision
+    val allowTransitionAmbient = !isReducedMotion &&
+        !effectiveSnapshot.environment.isLowRamDevice &&
+        !effectiveSnapshot.environment.isTelevision
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, transitionController) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                transitionController.recoverFromInterruption()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Clear any temporary session override when the device physically rotates so Smart DeX resumes naturally.
+    LaunchedEffect(dexSnapshot.environment.isLandscape) {
+        if (dexSnapshot.environment.isLandscape != lastEnvIsLandscape) {
+            lastEnvIsLandscape = dexSnapshot.environment.isLandscape
+            sessionManualOverride = null
+        }
+    }
+
+    // React to runtime orientation, DeX, TV, or external display changes without recreating Activity.
+    LaunchedEffect(effectiveSnapshot.sessionMode) {
+        transitionController.onEnvironmentChanged(effectiveSnapshot.sessionMode)
+    }
+
+    val triggerManualDexToggle: () -> Unit = {
+        val targetIsDex = !transitionState.isDexShellMounted
+        val baseAutoConfig = dexSnapshot.config.copy(
+            manualPolicy = com.example.modo_dex.core.DexManualPolicy.AUTO,
+        )
+        val nextOverride = com.example.modo_dex.core.DexModeResolver.manualPolicyForToggle(
+            targetIsDex = targetIsDex,
+            config = baseAutoConfig,
+            env = dexSnapshot.environment,
+        )
+        val targetMode = if (targetIsDex) {
+            val resolved = com.example.modo_dex.core.DexModeResolver.resolve(
+                config = dexSnapshot.config.copy(manualPolicy = nextOverride),
+                env = dexSnapshot.environment,
+            )
+            if (resolved.isActive) {
+                resolved
+            } else {
+                com.example.modo_dex.core.DexModeResolver.resolve(
+                    config = dexSnapshot.config.copy(
+                        manualPolicy = com.example.modo_dex.core.DexManualPolicy.FORCE_ON,
+                    ),
+                    env = dexSnapshot.environment,
+                )
+            }
+        } else {
+            com.example.modo_dex.core.DexSessionMode.MobilePortrait
+        }
+
+        val started = transitionController.requestManualToggle(targetMode)
+        if (started != null) {
+            dexClassicOverlay = null
+            // Keep manual toggle strictly session-scoped so closing and reopening on a portrait
+            // phone never stays trapped in DeX/TV mode.
+            sessionManualOverride = if (nextOverride == com.example.modo_dex.core.DexManualPolicy.AUTO) {
+                null
+            } else {
+                nextOverride
+            }
+            if (targetIsDex) {
+                dexResetToHomeSignal += 1
+            } else {
+                mobileResetToHomePending = true
+                // Also clear any legacy persisted FORCE_ON in DataStore if present.
+                if (dexSnapshot.config.manualPolicy == com.example.modo_dex.core.DexManualPolicy.FORCE_ON) {
+                    rootScope.launch {
+                        dexStore.updateManualPolicy(com.example.modo_dex.core.DexManualPolicy.AUTO)
+                    }
+                }
+            }
+        }
+    }
+
+    // Drive transition phases strictly by animation completion + real target Inicio readiness.
+    LaunchedEffect(transitionPhase, isReducedMotion, dexSnapshot.environment.isLowRamDevice) {
+        when (val phase = transitionPhase) {
+            com.example.modo_dex.core.SmartDexTransitionPhase.Idle -> Unit
+            is com.example.modo_dex.core.SmartDexTransitionPhase.Exiting -> {
+                val exitMs = if (isReducedMotion || dexSnapshot.environment.isLowRamDevice) 0L else 220L
+                if (exitMs > 0L) delay(exitMs)
+                transitionController.onExitAnimationComplete(phase.request.epoch)
+            }
+            is com.example.modo_dex.core.SmartDexTransitionPhase.Loading -> {
+                // Readiness gate: waits until target shell commits & draws a frame, plus Home hero settled/cached.
+                withTimeoutOrNull(4_000L) {
+                    while (homeFrameReadyEpoch != phase.request.epoch) {
+                        withFrameNanos { }
+                    }
+                    while (
+                        homeViewModel.uiState.value.isHeroLoading &&
+                        homeViewModel.uiState.value.heroItems.isEmpty() &&
+                        homeViewModel.uiState.value.heroErrorMessage == null
+                    ) {
+                        withFrameNanos { }
+                    }
+                }
+                transitionController.onTargetReady(phase.request.epoch)
+            }
+            is com.example.modo_dex.core.SmartDexTransitionPhase.Entering -> {
+                val enterMs = if (isReducedMotion || dexSnapshot.environment.isLowRamDevice) 0L else 260L
+                if (enterMs > 0L) delay(enterMs)
+                transitionController.onEnterAnimationComplete(phase.request.epoch)
+            }
+        }
+    }
+
+    val shellAnimSpec = if (isReducedMotion || dexSnapshot.environment.isLowRamDevice) {
+        snap<Float>()
+    } else {
+        tween<Float>(
+            durationMillis = when (transitionPhase) {
+                is com.example.modo_dex.core.SmartDexTransitionPhase.Exiting -> 220
+                is com.example.modo_dex.core.SmartDexTransitionPhase.Entering -> 260
+                else -> 140
+            },
+            easing = FastOutSlowInEasing,
+        )
+    }
+    val shellAlpha by animateFloatAsState(
+        targetValue = when (transitionPhase) {
+            is com.example.modo_dex.core.SmartDexTransitionPhase.Exiting -> 0.42f
+            is com.example.modo_dex.core.SmartDexTransitionPhase.Loading -> 0.85f
+            else -> 1f
+        },
+        animationSpec = shellAnimSpec,
+        label = "smart_dex_shell_alpha",
+    )
+    val shellScale by animateFloatAsState(
+        targetValue = when (transitionPhase) {
+            is com.example.modo_dex.core.SmartDexTransitionPhase.Exiting -> 0.965f
+            is com.example.modo_dex.core.SmartDexTransitionPhase.Loading -> 0.985f
+            else -> 1f
+        },
+        animationSpec = shellAnimSpec,
+        label = "smart_dex_shell_scale",
+    )
+    val shellShiftDp by animateFloatAsState(
+        targetValue = when (transitionPhase) {
+            is com.example.modo_dex.core.SmartDexTransitionPhase.Exiting -> 14f
+            is com.example.modo_dex.core.SmartDexTransitionPhase.Loading -> 6f
+            else -> 0f
+        },
+        animationSpec = shellAnimSpec,
+        label = "smart_dex_shell_shift",
+    )
+    val shellBlurRadiusDp by animateFloatAsState(
+        targetValue = if (
+            allowTransitionBlur &&
+            transitionPhase is com.example.modo_dex.core.SmartDexTransitionPhase.Exiting
+        ) {
+            10f
+        } else {
+            0f
+        },
+        animationSpec = shellAnimSpec,
+        label = "smart_dex_shell_blur",
+    )
 
     // Restore dock visibility whenever user switches tab, IME closes, or reducedMotion is active.
     LaunchedEffect(currentTab, isImeVisible, tokens.reducedMotion) {
@@ -481,42 +711,121 @@ private fun KoriAnimeRoot(
     // No simulated badges: populated only when a real reactive unread source is wired.
     val dockBadges: Map<TopLevelTab, DockBadge> = remember { emptyMap() }
 
-    CompositionLocalProvider(LocalBackdropCapture provides backdropCapture) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val useRail = shouldUseNavigationRail(maxWidth = maxWidth, maxHeight = maxHeight)
-            val dockReservedPadding = if (useRail) {
-                12.dp
-            } else if (measuredBottomDockHeightPx > 0) {
-                with(density) { measuredBottomDockHeightPx.toDp() }
-            } else {
-                92.dp
-            }
-            val railReservedStartPadding = if (useRail && shouldShowChrome) {
-                if (measuredSideRailWidthPx > 0) {
-                    with(density) { measuredSideRailWidthPx.toDp() }
-                } else {
-                    88.dp
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = shellAlpha
+                    scaleX = shellScale
+                    scaleY = shellScale
+                    translationY = with(density) { shellShiftDp.dp.toPx() }
+                    renderEffect = if (allowTransitionBlur && shellBlurRadiusDp > 0.5f) {
+                        val px = with(density) { shellBlurRadiusDp.dp.toPx() }
+                        RenderEffect.createBlurEffect(px, px, Shader.TileMode.CLAMP)
+                            .asComposeRenderEffect()
+                    } else {
+                        null
+                    }
+                },
+        ) {
+            if (transitionState.isDexShellMounted && dexClassicOverlay == null) {
+                val activeLoadingEpoch = (transitionPhase as? com.example.modo_dex.core.SmartDexTransitionPhase.Loading)
+                    ?.request
+                    ?.takeIf { it.targetIsDex }
+                    ?.epoch
+                com.example.modo_dex.ui.shell.DexShell(
+                    app = app,
+                    currentUserId = currentUserId,
+                    rootViewModelStoreOwner = rootViewModelStoreOwner,
+                    snapshot = effectiveSnapshot,
+                    settingsActions = dexSettingsActions,
+                    onOpenFullSettings = { dexClassicOverlay = "settings" },
+                    onOpenAppearanceStudio = { dexClassicOverlay = "appearance" },
+                    onExitApp = {
+                        (appContext as? ComponentActivity)?.finish()
+                    },
+                    onToggleToMobile = triggerManualDexToggle,
+                    resetToHomeSignal = dexResetToHomeSignal,
+                    onHomeReady = if (activeLoadingEpoch != null) {
+                        { homeFrameReadyEpoch = activeLoadingEpoch }
+                    } else {
+                        null
+                    },
+                )
+            } else if (transitionState.isDexShellMounted && dexClassicOverlay != null) {
+                val settingsViewModel: SettingsViewModel = viewModel(
+                    viewModelStoreOwner = rootViewModelStoreOwner,
+                    key = "settings_$currentUserId",
+                    factory = SettingsViewModel.factory(
+                        repository = repository,
+                        notificationHub = app.container.notificationHub,
+                    ),
+                )
+                ArcticBackdrop(modifier = Modifier.fillMaxSize()) {
+                    when (dexClassicOverlay) {
+                        "appearance" -> AppearanceStudioScreen(
+                            viewModel = settingsViewModel,
+                            contentBottomPadding = 24.dp,
+                            onBack = { dexClassicOverlay = null },
+                        )
+                        else -> SettingsScreen(
+                            viewModel = settingsViewModel,
+                            contentBottomPadding = 24.dp,
+                            onBack = { dexClassicOverlay = null },
+                            onOpenAppearanceStudio = { dexClassicOverlay = "appearance" },
+                            onOpenDexModeSettings = triggerManualDexToggle,
+                            dexModeSubtitle = "Activo — tocar para volver al modo móvil",
+                        )
+                    }
                 }
             } else {
-                0.dp
-            }
+                val activeMobileLoadingEpoch = (transitionPhase as? com.example.modo_dex.core.SmartDexTransitionPhase.Loading)
+                    ?.request
+                    ?.takeIf { !it.targetIsDex }
+                    ?.epoch
+                CompositionLocalProvider(LocalBackdropCapture provides backdropCapture) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val useRail = shouldUseNavigationRail(maxWidth = maxWidth, maxHeight = maxHeight)
+                        val dockReservedPadding = if (useRail) {
+                            12.dp
+                        } else if (measuredBottomDockHeightPx > 0) {
+                            with(density) { measuredBottomDockHeightPx.toDp() }
+                        } else {
+                            92.dp
+                        }
+                        val railReservedStartPadding = if (useRail && shouldShowChrome) {
+                            if (measuredSideRailWidthPx > 0) {
+                                with(density) { measuredSideRailWidthPx.toDp() }
+                            } else {
+                                88.dp
+                            }
+                        } else {
+                            0.dp
+                        }
 
-            // Recorded layer: atmospheric backdrop + screen content ONLY (never wraps overlays)
-            ArcticBackdrop(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .backdropSource(backdropCapture)
-                    .nestedScroll(nestedScrollHideConnection),
-            ) {
-                NavHost(
-                    navController = navController,
-                    startDestination = HomeRoute,
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                composable<HomeRoute> {
-                    HomeScreen(
-                        viewModel = homeViewModel,
-                        onOpenAnime = ::openAnimeSafe,
+                        // Recorded layer: atmospheric backdrop + screen content ONLY (never wraps overlays)
+                        ArcticBackdrop(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .backdropSource(backdropCapture)
+                                .nestedScroll(nestedScrollHideConnection),
+                        ) {
+                            NavHost(
+                                navController = navController,
+                                startDestination = HomeRoute,
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                            composable<HomeRoute> {
+                                LaunchedEffect(activeMobileLoadingEpoch) {
+                                    if (activeMobileLoadingEpoch != null) {
+                                        withFrameNanos { }
+                                        homeFrameReadyEpoch = activeMobileLoadingEpoch
+                                    }
+                                }
+                                HomeScreen(
+                                    viewModel = homeViewModel,
+                                    onOpenAnime = ::openAnimeSafe,
                         onOpenSearch = { handleTabSelection(TopLevelTab.SEARCH) },
                         onPlayEpisode = ::openPlayerSafe,
                         contentBottomPadding = dockReservedPadding,
@@ -837,6 +1146,8 @@ private fun KoriAnimeRoot(
                         onOpenAppearanceStudio = {
                             navigateSingleTopGuarded(AppearanceStudioRoute, "appearance_studio")
                         },
+                        onOpenDexModeSettings = triggerManualDexToggle,
+                        dexModeSubtitle = "Cambiar ahora al entorno de escritorio",
                         onOpenRedeemCode = {
                             if (currentUserId == "guest") {
                                 rootScope.launch {
@@ -1101,6 +1412,35 @@ private fun KoriAnimeRoot(
                 },
             )
         }
+
+                LaunchedEffect(mobileResetToHomePending, transitionState.isDexShellMounted) {
+                    if (mobileResetToHomePending && !transitionState.isDexShellMounted) {
+                        runCatching {
+                            navController.navigate(HomeRoute) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    inclusive = false
+                                    saveState = false
+                                }
+                                launchSingleTop = true
+                                restoreState = false
+                            }
+                        }
+                        isChromeScrollVisible = true
+                        mobileResetToHomePending = false
+                    }
+                }
+            }
+        }
+            }
+        }
+
+        if (transitionPhase.isTransitioning) {
+            com.example.modo_dex.ui.components.DexTransitionOverlay(
+                phase = transitionPhase,
+                reducedMotion = isReducedMotion,
+                allowAmbientMotion = allowTransitionAmbient,
+                modifier = Modifier.zIndex(100f),
+            )
         }
     }
 }

@@ -60,7 +60,12 @@ internal fun isFirebaseConfigured(context: Context): Boolean =
 
 private fun resolveDefaultWebClientId(context: Context): String? =
     runCatching {
-        context.getString(R.string.default_web_client_id)
+        val resId = context.resources.getIdentifier(
+            "default_web_client_id",
+            "string",
+            context.packageName,
+        )
+        if (resId != 0) context.getString(resId) else null
     }
         .getOrNull()
         ?.takeIf { it.isNotBlank() }

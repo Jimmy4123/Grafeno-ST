@@ -131,7 +131,9 @@ fun SearchScreen(
     val tokens = LocalAppDesign.current
     val focusManager = LocalFocusManager.current
     val density = LocalDensity.current
-    val searchBackdrop = rememberBackdropCaptureState(enabled = tokens.style == AppVisualStyle.GLASSMORPHISM)
+    val searchBackdrop = rememberBackdropCaptureState(
+        enabled = tokens.style == AppVisualStyle.GLASSMORPHISM && tokens.elevation.useOpticalBlur,
+    )
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     var activePickerSheet by remember { mutableStateOf<SearchPickerSheet?>(null) }

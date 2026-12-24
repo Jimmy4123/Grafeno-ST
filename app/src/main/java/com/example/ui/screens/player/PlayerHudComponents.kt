@@ -81,18 +81,8 @@ import kotlin.math.roundToInt
 internal const val HOLD_TO_UNLOCK_DURATION_MS = 1_200
 
 @Composable
-internal fun rememberReducedMotion(): Boolean {
-    val context = LocalContext.current
-    return remember(context) {
-        runCatching {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f,
-            ) == 0f
-        }.getOrDefault(false)
-    }
-}
+internal fun rememberReducedMotion(): Boolean =
+    com.example.core.device.rememberPrefersReducedMotion()
 
 /**
  * Hold-to-unlock pill requiring a continuous 1.2s single-finger press with an animated

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -107,6 +108,8 @@ fun SettingsScreen(
     contentBottomPadding: Dp,
     onBack: (() -> Unit)? = null,
     onOpenAppearanceStudio: (() -> Unit)? = null,
+    onOpenDexModeSettings: (() -> Unit)? = null,
+    dexModeSubtitle: String = "Cambiar ahora al entorno de escritorio",
     onOpenRedeemCode: (() -> Unit)? = null,
     onOpenSupportReport: (() -> Unit)? = null,
     onOpenEconomyHub: (() -> Unit)? = null,
@@ -477,6 +480,17 @@ fun SettingsScreen(
                         tag = "settings_appearance",
                         onClick = { onOpenAppearanceStudio?.invoke() },
                     )
+                    if (onOpenDexModeSettings != null) {
+                        SettingsRowDivider()
+                        SettingsMenuRow(
+                            icon = Icons.Rounded.Tv,
+                            badgeTint = KoriPalette.BadgeBlue,
+                            title = "Modo DeX",
+                            subtitle = dexModeSubtitle,
+                            tag = "settings_dex_mode",
+                            onClick = onOpenDexModeSettings,
+                        )
+                    }
                     SettingsRowDivider()
                     SettingsMenuRow(
                         icon = Icons.Rounded.GridView,

@@ -647,9 +647,26 @@ fun EmbedIframeWebView(
         currentOnIsPlayingChanged(effectiveIsPlaying)
     }
 
-    LaunchedEffect(showControls, bridgeState.isPlaying, interactionNonce, directTouchPassthrough, isLocked) {
-        if (showControls && bridgeState.isPlaying && !directTouchPassthrough && !isLocked) {
-            delay(3_800L)
+    val externalHudConfig = LocalPlayerHudExternalConfig.current
+    val externalPanelOpen = externalHudConfig?.externalPanelOpen == true
+    LaunchedEffect(externalHudConfig?.onRequestShowHudNonce) {
+        if ((externalHudConfig?.onRequestShowHudNonce ?: 0) > 0) {
+            showControls = true
+            interactionNonce++
+        }
+    }
+    LaunchedEffect(externalHudConfig?.onRequestHideHudNonce) {
+        if ((externalHudConfig?.onRequestHideHudNonce ?: 0) > 0) {
+            showControls = false
+        }
+    }
+    LaunchedEffect(showControls, externalHudConfig) {
+        externalHudConfig?.onHudVisibilityChanged?.invoke(showControls && !externalPanelOpen)
+    }
+
+    LaunchedEffect(showControls, bridgeState.isPlaying, interactionNonce, directTouchPassthrough, isLocked, externalPanelOpen) {
+        if (showControls && bridgeState.isPlaying && !directTouchPassthrough && !isLocked && !externalPanelOpen) {
+            delay(if (externalHudConfig?.dpadMode == true) 4_500L else 3_800L)
             showControls = false
         }
     }
@@ -1011,7 +1028,8 @@ fun EmbedIframeWebView(
             )
         }
 
-        PlayerHudOverlay(
+        if (!LocalSuppressTouchHud.current) {
+            PlayerHudOverlay(
             animeTitle = animeTitle,
             episodeNumber = episodeNumber,
             isPlaying = bridgeState.isPlaying || (!bridgeState.hasVideo && hasActiveMediaTraffic),
@@ -1052,10 +1070,16 @@ fun EmbedIframeWebView(
                 sendBridgeCommand(WebEmbedBridge.Command.SeekTo(safeTarget / 1000f))
             },
             onBrightnessChange = onBrightnessChange,
-            onOpenSpeedSheet = onOpenSpeedSheet,
+            onOpenSpeedSheet = {
+                externalHudConfig?.onOpenPanel?.invoke(PlayerModalSheet.SPEED) ?: onOpenSpeedSheet()
+            },
             onToggleLock = onToggleLock,
-            onOpenEpisodesSheet = onOpenEpisodesSheet,
-            onOpenAudioServersSheet = onOpenAudioServersSheet,
+            onOpenEpisodesSheet = {
+                externalHudConfig?.onOpenPanel?.invoke(PlayerModalSheet.EPISODES) ?: onOpenEpisodesSheet()
+            },
+            onOpenAudioServersSheet = {
+                externalHudConfig?.onOpenPanel?.invoke(PlayerModalSheet.AUDIO_AND_SERVERS) ?: onOpenAudioServersSheet()
+            },
             onToggleAspectRatio = onToggleAspectRatio,
             onToggleFullscreen = {
                 if (customFullscreenView != null && isFullscreen) {
@@ -1076,8 +1100,9 @@ fun EmbedIframeWebView(
             },
             onNextEpisode = onNextEpisode,
             autoPlayNext = autoPlayNext,
-            directTouchPassthrough = directTouchPassthrough,
-            onToggleDirectTouch = onToggleDirectTouch,
-        )
+                directTouchPassthrough = directTouchPassthrough,
+                onToggleDirectTouch = onToggleDirectTouch,
+            )
+        }
     }
 }

@@ -13,11 +13,16 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,10 +36,12 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Comment
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Forward10
@@ -51,6 +58,7 @@ import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Replay30
 import androidx.compose.material.icons.rounded.Replay5
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.VideoLibrary
@@ -78,11 +86,20 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -182,12 +199,28 @@ fun PlayerHudOverlay(
     var boundaryBounceNonce by remember { mutableIntStateOf(0) }
     var lastBoundaryHit by remember { mutableIntStateOf(0) }
 
+    val externalConfig = LocalPlayerHudExternalConfig.current
+    val isDpadMode = externalConfig?.dpadMode == true
+    val enableHover = externalConfig?.enableHover == true
+    val externalPanelOpen = externalConfig?.externalPanelOpen == true
+    val effectiveFullscreen = isFullscreen || isDpadMode
+    val overscanH = if (isDpadMode) externalConfig.overscanHorizontal else 0.dp
+    val overscanV = if (isDpadMode) externalConfig.overscanVertical else 0.dp
+    val effectiveShowControls = showControls && !externalPanelOpen
+    val playPauseFocusRequester = remember { FocusRequester() }
+
     val haptic = LocalHapticFeedback.current
     val isReducedMotion = rememberReducedMotion()
     val fadeMs = if (isReducedMotion) 0 else 160
     val effectiveAutoNextCancelled = autoNextCancelled || localAutoNextCancelled
 
     if (isInPipMode) return
+
+    LaunchedEffect(isDpadMode, effectiveShowControls, externalPanelOpen) {
+        if (isDpadMode && effectiveShowControls && !externalPanelOpen) {
+            runCatching { playPauseFocusRequester.requestFocus() }
+        }
+    }
 
     LaunchedEffect(doubleTapHideNonce) {
         if (doubleTapHideNonce > 0) {
@@ -582,9 +615,52 @@ fun PlayerHudOverlay(
             )
         }
 
+        // Instant debounced seek preview pill for D-pad / TV seeking (even when HUD is hidden)
+        val extSeekDeltaMs = externalConfig?.pendingSeekPreviewDeltaMs ?: 0L
+        AnimatedVisibility(
+            visible = isDpadMode && extSeekDeltaMs != 0L && !externalPanelOpen,
+            enter = fadeIn(tween(fadeMs)),
+            exit = fadeOut(tween(fadeMs)),
+            modifier = Modifier.align(Alignment.Center),
+        ) {
+            val sec = extSeekDeltaMs / 1000L
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = Color(0xDF101218),
+                border = BorderStroke(1.5.dp, design.colors.primaryAccent),
+                shadowElevation = 10.dp,
+                modifier = Modifier.testTag("dex_player_seek_preview"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = if (sec > 0L) "+${sec}s" else "${sec}s",
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = design.colors.primaryAccent,
+                    )
+                    if (durationMs > 0L) {
+                        val previewPos = (currentPositionMs + extSeekDeltaMs).coerceIn(0L, durationMs)
+                        Text(
+                            text = formatHudDuration(previewPos),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+        }
+
         // Discrete buffering spinner when HUD is hidden
         AnimatedVisibility(
-            visible = isBuffering && !showControls && !isLocked && !directTouchPassthrough,
+            visible = isBuffering && !effectiveShowControls && !isLocked && !directTouchPassthrough && !externalPanelOpen,
             enter = fadeIn(tween(fadeMs)),
             exit = fadeOut(tween(fadeMs)),
             modifier = Modifier.align(Alignment.Center),
@@ -656,17 +732,17 @@ fun PlayerHudOverlay(
 
         // Auto-next countdown badge
         AnimatedVisibility(
-            visible = showAutoNextOverlay && !isLocked && !directTouchPassthrough,
+            visible = showAutoNextOverlay && !isLocked && !directTouchPassthrough && !externalPanelOpen,
             enter = fadeIn(tween(fadeMs)),
             exit = fadeOut(tween(fadeMs)),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .then(cutoutModifier)
                 .padding(
-                    end = 18.dp,
-                    bottom = when {
-                        isFullscreen && showControls -> 114.dp
-                        showControls -> 54.dp
+                    end = (if (isDpadMode) overscanH else 0.dp) + 18.dp,
+                    bottom = (if (isDpadMode) overscanV else 0.dp) + when {
+                        effectiveFullscreen && effectiveShowControls -> 114.dp
+                        effectiveShowControls -> 54.dp
                         else -> 18.dp
                     },
                 ),
@@ -688,14 +764,18 @@ fun PlayerHudOverlay(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
+                            .hudFocusRing(isDpadMode, enableHover, design.shapes.button, Color.White)
                             .clickable(onClick = onNextEpisode)
-                            .padding(vertical = 6.dp),
+                            .padding(vertical = 6.dp, horizontal = 4.dp),
                     )
-                    IconButton(onClick = {
-                        localAutoNextCancelled = true
-                        showAutoNextOverlay = false
-                        onCancelAutoNext?.invoke()
-                    }) {
+                    IconButton(
+                        onClick = {
+                            localAutoNextCancelled = true
+                            showAutoNextOverlay = false
+                            onCancelAutoNext?.invoke()
+                        },
+                        modifier = Modifier.hudFocusRing(isDpadMode, enableHover, CircleShape, Color.White),
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Cancelar siguiente episodio",
@@ -709,7 +789,7 @@ fun PlayerHudOverlay(
 
         // Main HUD: dual top/bottom cinema gradients leave the center of the anime untouched
         AnimatedVisibility(
-            visible = showControls && !isLocked && !directTouchPassthrough,
+            visible = effectiveShowControls && !isLocked && !directTouchPassthrough,
             enter = fadeIn(animationSpec = tween(fadeMs)),
             exit = fadeOut(animationSpec = tween(fadeMs)),
             modifier = Modifier.fillMaxSize(),
@@ -752,7 +832,8 @@ fun PlayerHudOverlay(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .then(cutoutModifier),
+                        .then(cutoutModifier)
+                        .padding(horizontal = overscanH, vertical = overscanV),
                 ) {
                     // Top bar
                     Row(
@@ -760,8 +841,8 @@ fun PlayerHudOverlay(
                             .fillMaxWidth()
                             .align(Alignment.TopCenter)
                             .padding(
-                                horizontal = if (isFullscreen) 12.dp else 4.dp,
-                                vertical = if (isFullscreen) 8.dp else 2.dp,
+                                horizontal = if (effectiveFullscreen) 12.dp else 4.dp,
+                                vertical = if (effectiveFullscreen) 8.dp else 2.dp,
                             ),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
@@ -770,7 +851,12 @@ fun PlayerHudOverlay(
                             modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            IconButton(onClick = onBack) {
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier
+                                    .hudFocusRing(isDpadMode, enableHover, CircleShape, design.colors.primaryAccent)
+                                    .testTag("player_back_button"),
+                            ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                     contentDescription = "Volver",
@@ -779,8 +865,8 @@ fun PlayerHudOverlay(
                             }
                             Column(modifier = Modifier.padding(end = 8.dp)) {
                                 Text(
-                                    text = if (isFullscreen) animeTitle else "$animeTitle • Ep. $episodeNumber",
-                                    style = if (isFullscreen) {
+                                    text = if (effectiveFullscreen) animeTitle else "$animeTitle • Ep. $episodeNumber",
+                                    style = if (effectiveFullscreen) {
                                         MaterialTheme.typography.titleMedium
                                     } else {
                                         MaterialTheme.typography.titleSmall
@@ -790,10 +876,14 @@ fun PlayerHudOverlay(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (isFullscreen) {
+                                if (effectiveFullscreen) {
+                                    val subtitleParts = buildList {
+                                        add("Episodio $episodeNumber")
+                                        if (!activeVideoQualityLabel.isNullOrBlank()) add(activeVideoQualityLabel)
+                                        if (isDpadMode && externalConfig?.hasComments == true) add("Pulsa C para comentarios")
+                                    }
                                     Text(
-                                        text = activeVideoQualityLabel?.let { "Episodio $episodeNumber · $it" }
-                                            ?: "Episodio $episodeNumber",
+                                        text = subtitleParts.joinToString(" · "),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color(0xCCFFFFFF),
                                         maxLines = 1,
@@ -803,7 +893,7 @@ fun PlayerHudOverlay(
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (isFullscreen) {
+                            if (effectiveFullscreen && !isDpadMode) {
                                 IconButton(
                                     onClick = {
                                         onToggleFullscreen()
@@ -823,7 +913,9 @@ fun PlayerHudOverlay(
                                     onEnterPip()
                                     onKeepControlsAlive()
                                 },
-                                modifier = Modifier.testTag("player_pip_button"),
+                                modifier = Modifier
+                                    .hudFocusRing(isDpadMode, enableHover, CircleShape, design.colors.primaryAccent)
+                                    .testTag("player_pip_button"),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.PictureInPictureAlt,
@@ -837,14 +929,17 @@ fun PlayerHudOverlay(
                     // Center transport controls (no dark veil behind them)
                     Row(
                         modifier = Modifier.align(Alignment.Center),
-                        horizontalArrangement = Arrangement.spacedBy(if (isFullscreen) 48.dp else 28.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (effectiveFullscreen) 48.dp else 28.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         SeekDeltaIconButton(
                             seekSeconds = seekSeconds,
                             isForward = false,
-                            isFullscreen = isFullscreen,
+                            isFullscreen = effectiveFullscreen,
                             enabled = canSeek,
+                            dpadMode = isDpadMode,
+                            enableHover = enableHover,
+                            accentColor = design.colors.primaryAccent,
                             onClick = {
                                 triggerSeekBySeconds(-seekSeconds)
                                 onKeepControlsAlive()
@@ -856,7 +951,7 @@ fun PlayerHudOverlay(
                                 CircularProgressIndicator(
                                     color = Color(0xCCFFFFFF),
                                     strokeWidth = 2.dp,
-                                    modifier = Modifier.size(if (isFullscreen) 64.dp else 52.dp),
+                                    modifier = Modifier.size(if (effectiveFullscreen) 64.dp else 52.dp),
                                 )
                             }
                             IconButton(
@@ -866,13 +961,15 @@ fun PlayerHudOverlay(
                                 },
                                 modifier = Modifier
                                     .size(64.dp)
+                                    .focusRequester(playPauseFocusRequester)
+                                    .hudFocusRing(isDpadMode, enableHover, CircleShape, design.colors.primaryAccent)
                                     .testTag("player_play_pause"),
                             ) {
                                 Icon(
                                     imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     contentDescription = if (isPlaying) "Pausar" else "Reproducir",
                                     tint = Color.White,
-                                    modifier = Modifier.size(if (isFullscreen) 56.dp else 44.dp),
+                                    modifier = Modifier.size(if (effectiveFullscreen) 56.dp else 44.dp),
                                 )
                             }
                         }
@@ -880,8 +977,11 @@ fun PlayerHudOverlay(
                         SeekDeltaIconButton(
                             seekSeconds = seekSeconds,
                             isForward = true,
-                            isFullscreen = isFullscreen,
+                            isFullscreen = effectiveFullscreen,
                             enabled = canSeek,
+                            dpadMode = isDpadMode,
+                            enableHover = enableHover,
+                            accentColor = design.colors.primaryAccent,
                             onClick = {
                                 triggerSeekBySeconds(seekSeconds)
                                 onKeepControlsAlive()
@@ -916,9 +1016,9 @@ fun PlayerHudOverlay(
                             .fillMaxWidth()
                             .align(Alignment.BottomCenter)
                             .padding(
-                                start = if (isFullscreen) 18.dp else 10.dp,
-                                end = if (isFullscreen) 18.dp else 10.dp,
-                                bottom = if (isFullscreen) 10.dp else 2.dp,
+                                start = if (effectiveFullscreen) 18.dp else 10.dp,
+                                end = if (effectiveFullscreen) 18.dp else 10.dp,
+                                bottom = if (effectiveFullscreen) 10.dp else 2.dp,
                             ),
                     ) {
                         val remainingMs = if (durationMs > 0L) (durationMs - effectivePositionMs).coerceAtLeast(0L) else 0L
@@ -934,7 +1034,7 @@ fun PlayerHudOverlay(
                             val indicatorEnterMs = if (isReducedMotion) 0 else 160
                             val indicatorExitMs = if (isReducedMotion) 0 else 120
                             val leftMarginPx = with(density) { 54.dp.toPx() }
-                            val rightMarginPx = with(density) { (if (isFullscreen) 58.dp else 112.dp).toPx() }
+                            val rightMarginPx = with(density) { (if (effectiveFullscreen) 58.dp else 112.dp).toPx() }
                             val trackWidthPx = (seekBarWidthPx - leftMarginPx - rightMarginPx).coerceAtLeast(0f)
                             val activeFrac = dragPreviewFraction ?: lastScrubFraction
                             val thumbXPx = leftMarginPx + activeFrac * trackWidthPx
@@ -998,6 +1098,21 @@ fun PlayerHudOverlay(
                                     bufferedProgress = bufferedFraction,
                                     enabled = canSeek && durationMs > 0L,
                                     isReducedMotion = isReducedMotion,
+                                    dpadMode = isDpadMode,
+                                    onDpadStep = { dir ->
+                                        val deltaSec = dir * seekSeconds.coerceIn(5, 30)
+                                        val extSeek = externalConfig?.onExternalSeekDelta
+                                        if (extSeek != null) {
+                                            extSeek(deltaSec)
+                                        } else {
+                                            triggerSeekBySeconds(deltaSec)
+                                        }
+                                        onKeepControlsAlive()
+                                    },
+                                    onDpadActivate = {
+                                        onPlayPause()
+                                        onKeepControlsAlive()
+                                    },
                                     onDragFractionChange = { frac ->
                                         val wasDragging = dragPreviewFraction != null
                                         if (frac != null && durationMs > 0L) {
@@ -1043,7 +1158,7 @@ fun PlayerHudOverlay(
                                     color = Color.White,
                                 )
 
-                                if (!isFullscreen) {
+                                if (!effectiveFullscreen) {
                                     IconButton(
                                         onClick = {
                                             onToggleFullscreen()
@@ -1062,7 +1177,7 @@ fun PlayerHudOverlay(
                             }
                         }
 
-                        if (isFullscreen) {
+                        if (effectiveFullscreen) {
                             Spacer(Modifier.height(4.dp))
                             Row(
                                 modifier = Modifier
@@ -1074,21 +1189,29 @@ fun PlayerHudOverlay(
                                 PlayerBottomActionItem(
                                     icon = Icons.Rounded.Speed,
                                     label = if (playbackSpeed != 1.0f) "${playbackSpeed}x" else "Velocidad",
+                                    dpadMode = isDpadMode,
+                                    enableHover = enableHover,
+                                    accentColor = design.colors.primaryAccent,
                                     onClick = {
                                         onOpenSpeedSheet()
                                         onKeepControlsAlive()
                                     },
                                     modifier = Modifier.testTag("player_speed_button"),
                                 )
-                                PlayerBottomActionItem(
-                                    icon = Icons.Rounded.LockOpen,
-                                    label = "Bloquear",
-                                    onClick = onToggleLock,
-                                    modifier = Modifier.testTag("player_lock_button"),
-                                )
+                                if (!isDpadMode) {
+                                    PlayerBottomActionItem(
+                                        icon = Icons.Rounded.LockOpen,
+                                        label = "Bloquear",
+                                        onClick = onToggleLock,
+                                        modifier = Modifier.testTag("player_lock_button"),
+                                    )
+                                }
                                 PlayerBottomActionItem(
                                     icon = Icons.Rounded.VideoLibrary,
                                     label = "Capítulos",
+                                    dpadMode = isDpadMode,
+                                    enableHover = enableHover,
+                                    accentColor = design.colors.primaryAccent,
                                     onClick = {
                                         onOpenEpisodesSheet()
                                         onKeepControlsAlive()
@@ -1098,6 +1221,9 @@ fun PlayerHudOverlay(
                                 PlayerBottomActionItem(
                                     icon = Icons.Rounded.Subtitles,
                                     label = "Audio y calidad",
+                                    dpadMode = isDpadMode,
+                                    enableHover = enableHover,
+                                    accentColor = design.colors.primaryAccent,
                                     onClick = {
                                         onOpenAudioServersSheet()
                                         onKeepControlsAlive()
@@ -1108,12 +1234,43 @@ fun PlayerHudOverlay(
                                     icon = Icons.Rounded.AspectRatio,
                                     label = if (useCropScale) "Original" else "Ajustar",
                                     tint = if (useCropScale) design.colors.primaryAccent else Color.White,
+                                    dpadMode = isDpadMode,
+                                    enableHover = enableHover,
+                                    accentColor = design.colors.primaryAccent,
                                     onClick = {
                                         onToggleAspectRatio()
                                         onKeepControlsAlive()
                                     },
                                     modifier = Modifier.testTag("player_aspect_button"),
                                 )
+                                if (isDpadMode && hasNextEpisode) {
+                                    PlayerBottomActionItem(
+                                        icon = Icons.Rounded.SkipNext,
+                                        label = "Siguiente",
+                                        dpadMode = true,
+                                        enableHover = enableHover,
+                                        accentColor = design.colors.primaryAccent,
+                                        onClick = {
+                                            onNextEpisode()
+                                            onKeepControlsAlive()
+                                        },
+                                        modifier = Modifier.testTag("player_next_episode_button"),
+                                    )
+                                }
+                                if (isDpadMode && externalConfig?.hasComments == true && externalConfig.onOpenCommentsPanel != null) {
+                                    PlayerBottomActionItem(
+                                        icon = Icons.AutoMirrored.Rounded.Comment,
+                                        label = "Comentarios",
+                                        dpadMode = true,
+                                        enableHover = enableHover,
+                                        accentColor = design.colors.primaryAccent,
+                                        onClick = {
+                                            externalConfig.onOpenCommentsPanel.invoke()
+                                            onKeepControlsAlive()
+                                        },
+                                        modifier = Modifier.testTag("player_comments_button"),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1124,11 +1281,52 @@ fun PlayerHudOverlay(
 }
 
 @Composable
+private fun Modifier.hudFocusRing(
+    dpadMode: Boolean,
+    enableHover: Boolean,
+    shape: Shape,
+    accentColor: Color,
+): Modifier {
+    if (!dpadMode) return this
+    var isFocused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val highlighted = isFocused || (enableHover && isHovered)
+    return this
+        .onFocusChanged { isFocused = it.isFocused }
+        .then(if (enableHover) Modifier.hoverable(interactionSource) else Modifier)
+        .graphicsLayer {
+            val scale = if (isFocused) 1.07f else if (highlighted) 1.03f else 1f
+            scaleX = scale
+            scaleY = scale
+        }
+        .then(
+            if (highlighted) {
+                Modifier
+                    .background(
+                        color = accentColor.copy(alpha = if (isFocused) 0.24f else 0.14f),
+                        shape = shape,
+                    )
+                    .border(
+                        width = if (isFocused) 2.dp else 1.dp,
+                        color = accentColor.copy(alpha = if (isFocused) 0.95f else 0.6f),
+                        shape = shape,
+                    )
+            } else {
+                Modifier
+            },
+        )
+}
+
+@Composable
 private fun SeekDeltaIconButton(
     seekSeconds: Int,
     isForward: Boolean,
     isFullscreen: Boolean,
     enabled: Boolean = true,
+    dpadMode: Boolean = false,
+    enableHover: Boolean = false,
+    accentColor: Color = Color.White,
     onClick: () -> Unit,
 ) {
     val icon = when (seekSeconds) {
@@ -1141,7 +1339,9 @@ private fun SeekDeltaIconButton(
     IconButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.size(56.dp),
+        modifier = Modifier
+            .size(56.dp)
+            .hudFocusRing(dpadMode, enableHover, CircleShape, accentColor),
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(
@@ -1173,6 +1373,9 @@ private fun PlayerSeekBar(
     bufferedProgress: Float,
     enabled: Boolean,
     isReducedMotion: Boolean,
+    dpadMode: Boolean = false,
+    onDpadStep: ((Int) -> Unit)? = null,
+    onDpadActivate: (() -> Unit)? = null,
     onDragFractionChange: (Float?) -> Unit,
     onSeekFraction: (Float) -> Unit,
     modifier: Modifier = Modifier,
@@ -1181,16 +1384,17 @@ private fun PlayerSeekBar(
     val accentStart = design.colors.primaryAccent
     val accentEnd = design.colors.secondaryAccent
     var isDragging by remember { mutableStateOf(false) }
+    var isSeekFocused by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(progress) }
     val displayFraction = if (isDragging) dragFraction else progress
 
     val trackHeightDp by animateDpAsState(
-        targetValue = if (isDragging) 5.dp else 3.dp,
+        targetValue = if (isDragging || isSeekFocused) 6.dp else 3.dp,
         animationSpec = tween(if (isReducedMotion) 0 else 120),
         label = "seekbar_track_height",
     )
     val thumbRadiusDp by animateDpAsState(
-        targetValue = if (isDragging) 9.5.dp else 6.5.dp,
+        targetValue = if (isDragging || isSeekFocused) 10.dp else 6.5.dp,
         animationSpec = tween(if (isReducedMotion) 0 else 120),
         label = "seekbar_thumb_radius",
     )
@@ -1201,6 +1405,39 @@ private fun PlayerSeekBar(
     Box(
         modifier = modifier
             .height(48.dp)
+            .then(
+                if (dpadMode && enabled) {
+                    Modifier
+                        .onFocusChanged { isSeekFocused = it.isFocused }
+                        .focusable()
+                        .onKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                            when (event.key) {
+                                Key.DirectionLeft -> {
+                                    onDpadStep?.invoke(-1)
+                                    true
+                                }
+                                Key.DirectionRight -> {
+                                    onDpadStep?.invoke(1)
+                                    true
+                                }
+                                Key.DirectionCenter, Key.Enter -> {
+                                    onDpadActivate?.invoke()
+                                    true
+                                }
+                                else -> false
+                            }
+                        }
+                        .border(
+                            width = if (isSeekFocused) 1.5.dp else 0.dp,
+                            color = if (isSeekFocused) accentStart.copy(alpha = 0.85f) else Color.Transparent,
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .padding(horizontal = if (isSeekFocused) 6.dp else 0.dp)
+                } else {
+                    Modifier
+                },
+            )
             .then(
                 if (enabled) {
                     Modifier
@@ -1290,10 +1527,10 @@ private fun PlayerSeekBar(
             }
             val thumbRadius = thumbRadiusDp.toPx()
             val thumbX = activeW.coerceIn(thumbRadius, (size.width - thumbRadius).coerceAtLeast(thumbRadius))
-            if (isDragging) {
+            if (isDragging || isSeekFocused) {
                 drawCircle(
-                    color = accentEnd.copy(alpha = 0.28f),
-                    radius = thumbRadius + 5.dp.toPx(),
+                    color = accentEnd.copy(alpha = 0.34f),
+                    radius = thumbRadius + 6.dp.toPx(),
                     center = Offset(thumbX, centerY),
                 )
             }
@@ -1311,15 +1548,20 @@ private fun PlayerBottomActionItem(
     icon: ImageVector,
     label: String,
     tint: Color = Color.White,
+    dpadMode: Boolean = false,
+    enableHover: Boolean = false,
+    accentColor: Color = Color.White,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val itemShape = RoundedCornerShape(10.dp)
     Row(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(8.dp))
+            .hudFocusRing(dpadMode, enableHover, itemShape, accentColor)
+            .clip(itemShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 10.dp),
+            .padding(horizontal = if (dpadMode) 12.dp else 6.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1333,7 +1575,7 @@ private fun PlayerBottomActionItem(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(
                 fontFamily = FontFamily.Monospace,
-                fontSize = 11.5.sp,
+                fontSize = if (dpadMode) 12.sp else 11.5.sp,
             ),
             color = tint,
             maxLines = 1,

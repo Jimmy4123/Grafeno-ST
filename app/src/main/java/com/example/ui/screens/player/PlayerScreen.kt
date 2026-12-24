@@ -90,6 +90,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.PictureInPictureModeChangedInfo
@@ -138,6 +139,66 @@ import java.util.concurrent.atomic.AtomicLong
  */
 val LocalMainPlaybackActive = compositionLocalOf { false }
 
+/** Allows an external TV/DeX HUD host to suppress the touch-driven [PlayerHudOverlay] when needed. */
+val LocalSuppressTouchHud = compositionLocalOf { false }
+
+/**
+ * Optional configuration provided via CompositionLocal so TV/DeX shells can reuse the
+ * exact same [PlayerHudOverlay] with D-pad focus rings, overscan margins, mouse hover,
+ * debounced seek previews, and external translucent side panels without duplicating the HUD.
+ */
+data class PlayerHudExternalConfig(
+    val dpadMode: Boolean = false,
+    val overscanHorizontal: Dp = 0.dp,
+    val overscanVertical: Dp = 0.dp,
+    val enableHover: Boolean = false,
+    val hasComments: Boolean = false,
+    val externalPanelOpen: Boolean = false,
+    val pendingSeekPreviewDeltaMs: Long = 0L,
+    val onOpenCommentsPanel: (() -> Unit)? = null,
+    val onOpenPanel: ((PlayerModalSheet) -> Unit)? = null,
+    val onRequestShowHudNonce: Int = 0,
+    val onRequestHideHudNonce: Int = 0,
+    val onHudVisibilityChanged: ((Boolean) -> Unit)? = null,
+    val onExternalSeekDelta: ((Int) -> Unit)? = null,
+)
+
+val LocalPlayerHudExternalConfig = compositionLocalOf<PlayerHudExternalConfig?> { null }
+
+/**
+ * Contract exposed to an optional external host (e.g., Modo DEX) so it can wrap the
+ * reused [PlayerScreen] engine and original [PlayerHudOverlay] with hardware keys and
+ * translucent right-side panels.
+ */
+data class PlayerExternalHudState(
+    val animeTitle: String,
+    val episodeNumber: Int,
+    val isPlaying: Boolean,
+    val isProbingServers: Boolean,
+    val activeVideoQualityLabel: String?,
+    val presentationMode: com.example.domain.model.PlayerPresentationMode,
+    val seekSeconds: Int,
+    val playbackSpeed: Float,
+    val useCropScale: Boolean,
+    val hasNextEpisode: Boolean,
+    val episodes: List<com.example.domain.model.EpisodeItem>,
+    val selectedAudio: com.example.domain.model.AudioTrackType,
+    val preparedServers: List<com.example.domain.model.PreparedServerEntry>,
+    val selectedSource: com.example.domain.model.VideoSource?,
+    val directTouchPassthrough: Boolean,
+    val onBack: () -> Unit,
+    val onTogglePlayPause: () -> Unit,
+    val onSeekBySeconds: (Int) -> Unit,
+    val onNextEpisode: () -> Unit,
+    val onSelectEpisode: (Int) -> Unit,
+    val onSelectAudio: (com.example.domain.model.AudioTrackType) -> Unit,
+    val onSelectServer: (com.example.domain.model.PreparedServerEntry) -> Unit,
+    val onSelectSpeed: (Float) -> Unit,
+    val onToggleAspectRatio: () -> Unit,
+    val onToggleDirectTouch: () -> Unit,
+    val commentsContent: (@Composable (episodeNumber: Int) -> Unit)?,
+)
+
 private val PlayerVideoBg = Color(0xFF000000)
 
 @Composable
@@ -147,6 +208,12 @@ fun PlayerScreen(
     onBack: () -> Unit,
     onReportEpisode: ((episodeNumber: Int, serverName: String) -> Unit)? = null,
     onPlaybackUiModeChanged: ((isFullscreen: Boolean, isInPipMode: Boolean) -> Unit)? = null,
+    externalHudHost: (
+        @Composable (
+            hudState: PlayerExternalHudState,
+            videoContent: @Composable (Modifier) -> Unit,
+        ) -> Unit
+    )? = null,
     commentsContent: (@Composable (episodeNumber: Int) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -403,18 +470,21 @@ fun PlayerScreen(
 
     val configuration = LocalConfiguration.current
     val isTabletWidth = configuration.smallestScreenWidthDp >= 600
-    LaunchedEffect(isFullscreen, isInPipMode, isTabletWidth) {
+    val isExternalHudActive = externalHudHost != null
+    LaunchedEffect(isFullscreen, isInPipMode, isTabletWidth, isExternalHudActive) {
         val activity = context.findActivity()
         if (activity != null && !isInPipMode) {
-            activity.requestedOrientation = if (isFullscreen && !isTabletWidth) {
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            } else {
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            if (!isExternalHudActive) {
+                activity.requestedOrientation = if (isFullscreen && !isTabletWidth) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
             }
             val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            if (isFullscreen) {
+            if (isFullscreen || isExternalHudActive) {
                 controller.hide(WindowInsetsCompat.Type.systemBars())
             } else {
                 controller.show(WindowInsetsCompat.Type.systemBars())
@@ -478,7 +548,7 @@ fun PlayerScreen(
             autoNextCancelled = state.autoNextCancelled,
             onCancelAutoNext = viewModel::cancelAutoNext,
             isOnline = isOnline,
-            isFullscreen = isFullscreen,
+            isFullscreen = isFullscreen || isExternalHudActive,
             isLocked = isLocked,
             isInPipMode = isInPipMode,
             onBrightnessChange = ::updateWindowBrightness,
@@ -587,7 +657,7 @@ fun PlayerScreen(
                             hasNextEpisode = hasNextEpisode,
                             autoNextCancelled = state.autoNextCancelled,
                             onCancelAutoNext = viewModel::cancelAutoNext,
-                            isFullscreen = isFullscreen,
+                            isFullscreen = isFullscreen || isExternalHudActive,
                             isLocked = isLocked,
                             isInPipMode = isInPipMode,
                             directTouchPassthrough = state.useDirectIframeTouch,
@@ -839,9 +909,45 @@ fun PlayerScreen(
             .fillMaxSize()
             .background(if (isFullscreen || isInPipMode) PlayerVideoBg else design.colors.bgBottom),
     ) {
-        val useTwoPaneLayout = !isFullscreen && !isInPipMode && maxWidth >= 840.dp && commentsContent != null
+        val useTwoPaneLayout = !isExternalHudActive &&
+            !isFullscreen &&
+            !isInPipMode &&
+            maxWidth >= 840.dp &&
+            commentsContent != null
 
-        if (useTwoPaneLayout) {
+        if (isExternalHudActive) {
+            val hudState = PlayerExternalHudState(
+                animeTitle = animeTitle,
+                episodeNumber = state.episodeNumber,
+                isPlaying = isMainPlaybackActivelyPlaying,
+                isProbingServers = state.isProbingServers,
+                activeVideoQualityLabel = nativeTrackSelections.activeVideoQualityLabel,
+                presentationMode = state.presentationMode,
+                seekSeconds = state.seekSeconds,
+                playbackSpeed = playbackSpeed,
+                useCropScale = useCropScale,
+                hasNextEpisode = hasNextEpisode,
+                episodes = state.episodes,
+                selectedAudio = state.selectedAudio,
+                preparedServers = state.preparedServers,
+                selectedSource = state.selectedSource,
+                directTouchPassthrough = state.useDirectIframeTouch,
+                onBack = onBack,
+                onTogglePlayPause = { pipPlaybackActions?.onTogglePlayPause?.invoke() },
+                onSeekBySeconds = { sec -> pipPlaybackActions?.onSeekBySeconds?.invoke(sec) },
+                onNextEpisode = { viewModel.advanceToNextEpisodeIfAvailable() },
+                onSelectEpisode = { epNum -> viewModel.loadEpisode(epNum) },
+                onSelectAudio = { audio -> viewModel.selectAudio(audio, playbackPositionMsRef.get()) },
+                onSelectServer = { entry -> viewModel.selectPreparedServer(entry, playbackPositionMsRef.get()) },
+                onSelectSpeed = { playbackSpeed = it },
+                onToggleAspectRatio = { useCropScale = !useCropScale },
+                onToggleDirectTouch = { viewModel.toggleDirectIframeTouch() },
+                commentsContent = commentsContent,
+            )
+            externalHudHost?.invoke(hudState) { videoModifier ->
+                videoViewportContent(videoModifier)
+            }
+        } else if (useTwoPaneLayout) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -927,7 +1033,9 @@ fun PlayerScreen(
             }
         }
 
-        sheetOverlayHost()
+        if (!isExternalHudActive) {
+            sheetOverlayHost()
+        }
     }
 }
 
@@ -1145,6 +1253,14 @@ private fun NativeExoPlayerSurface(
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .build()
+            .also { player ->
+                if (DevicePerformance.isLowRamDevice(appContext)) {
+                    player.trackSelectionParameters = player.trackSelectionParameters
+                        .buildUpon()
+                        .setMaxVideoSize(1280, 720)
+                        .build()
+                }
+            }
     }
 
     // H23: Métricas de reproducción sin URLs ni cabeceras sensibles.
@@ -1214,9 +1330,26 @@ private fun NativeExoPlayerSurface(
         exoPlayer.setPlaybackSpeed(playbackSpeed)
     }
 
-    LaunchedEffect(showControls, isPlaying, interactionNonce, isLocked, isScrubbing) {
-        if (showControls && isPlaying && !isLocked && !isScrubbing) {
-            delay(3_800L)
+    val externalHudConfig = LocalPlayerHudExternalConfig.current
+    val externalPanelOpen = externalHudConfig?.externalPanelOpen == true
+    LaunchedEffect(externalHudConfig?.onRequestShowHudNonce) {
+        if ((externalHudConfig?.onRequestShowHudNonce ?: 0) > 0) {
+            showControls = true
+            interactionNonce++
+        }
+    }
+    LaunchedEffect(externalHudConfig?.onRequestHideHudNonce) {
+        if ((externalHudConfig?.onRequestHideHudNonce ?: 0) > 0) {
+            showControls = false
+        }
+    }
+    LaunchedEffect(showControls, externalHudConfig) {
+        externalHudConfig?.onHudVisibilityChanged?.invoke(showControls && !externalPanelOpen)
+    }
+
+    LaunchedEffect(showControls, isPlaying, interactionNonce, isLocked, isScrubbing, externalPanelOpen) {
+        if (showControls && isPlaying && !isLocked && !isScrubbing && !externalPanelOpen) {
+            delay(if (externalHudConfig?.dpadMode == true) 4_500L else 3_800L)
             showControls = false
         }
     }
@@ -1475,7 +1608,8 @@ private fun NativeExoPlayerSurface(
             },
         )
 
-        PlayerHudOverlay(
+        if (!LocalSuppressTouchHud.current) {
+            PlayerHudOverlay(
             animeTitle = animeTitle,
             episodeNumber = episodeNumber,
             isPlaying = isPlaying,
@@ -1516,18 +1650,25 @@ private fun NativeExoPlayerSurface(
                 onExplicitSeek(clamped, dur)
             },
             onBrightnessChange = onBrightnessChange,
-            onOpenSpeedSheet = onOpenSpeedSheet,
+            onOpenSpeedSheet = {
+                externalHudConfig?.onOpenPanel?.invoke(PlayerModalSheet.SPEED) ?: onOpenSpeedSheet()
+            },
             onToggleLock = onToggleLock,
-            onOpenEpisodesSheet = onOpenEpisodesSheet,
-            onOpenAudioServersSheet = onOpenAudioServersSheet,
+            onOpenEpisodesSheet = {
+                externalHudConfig?.onOpenPanel?.invoke(PlayerModalSheet.EPISODES) ?: onOpenEpisodesSheet()
+            },
+            onOpenAudioServersSheet = {
+                externalHudConfig?.onOpenPanel?.invoke(PlayerModalSheet.AUDIO_AND_SERVERS) ?: onOpenAudioServersSheet()
+            },
             onToggleAspectRatio = onToggleAspectRatio,
             onToggleFullscreen = onToggleFullscreen,
             onEnterPip = onEnterPip,
             onBack = onBack,
             onNextEpisode = onNextEpisode,
-            autoPlayNext = autoPlayNext,
-            directTouchPassthrough = false,
-        )
+                autoPlayNext = autoPlayNext,
+                directTouchPassthrough = false,
+            )
+        }
     }
 }
 
